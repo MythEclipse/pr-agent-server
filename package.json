@@ -18,8 +18,8 @@
 		"db:studio": "pnpm -C apps/api drizzle-kit studio"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.8",
-		"@moonrepo/cli": "2.6.5",
+		"@biomejs/biome": "2.6.9",
+		"@moonrepo/cli": "2.6.6",
 		"typescript": "^7.0.2"
 	}
 }
