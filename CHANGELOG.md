@@ -1,3 +1,10 @@
+## [1.13.11](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.10...v1.13.11) (2026-12-02)
+
+
+### Bug Fixes
+
+* **disk:** a missing workdir base must not crash every tick ([#30](https://github.com/MythEclipse/pr-agent-server/issues/30)) ([a0d5722](https://github.com/MythEclipse/pr-agent-server/commit/a0d5722ceb69961823f3ab9a9e73c4e203007aaa))
+
 ## [1.13.10](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.9...v1.13.10) (2026-11-24)
 
 
