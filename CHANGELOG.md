@@ -1,3 +1,10 @@
+## [1.13.12](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.11...v1.13.12) (2026-12-02)
+
+
+### Bug Fixes
+
+* **api:** an idle pooled connection must not kill the server ([#31](https://github.com/MythEclipse/pr-agent-server/issues/31)) ([cd848a8](https://github.com/MythEclipse/pr-agent-server/commit/cd848a844526096941e031006568a8fd3b91efec))
+
 ## [1.13.11](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.10...v1.13.11) (2026-12-02)
 
 
