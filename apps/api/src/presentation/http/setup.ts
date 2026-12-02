@@ -9,7 +9,7 @@
 // Measured: the callback returned 200 and `credentials_callback.json` was
 // absent, so reviews failed later with `privateKey option is required`.
 
-import { writeFile } from "node:fs/promises"
+import { open } from "node:fs/promises"
 
 /** GitHub's current API version, so a future default cannot change the reply. */
 const GITHUB_API_VERSION = "2022-11-28"
@@ -24,7 +24,7 @@ export async function setupCallback(url: URL, appDir: string): Promise<Response 
 		return Response.json(
 			{
 				status: "error",
-				message: "missing code — open this URL from the GitHub App manifest flow",
+				message: "Missing setup code. Complete setup from the GitHub App manifest flow.",
 			},
 			{ status: 400 },
 		)
@@ -60,7 +60,7 @@ export async function setupCallback(url: URL, appDir: string): Promise<Response 
 				return Response.json(
 					{
 						status: "error",
-						message: "manifest conversion returned no private key — the app has no credentials",
+						message: "GitHub returned incomplete app credentials. Setup could not be completed.",
 					},
 					{ status: 502 },
 				)
@@ -71,7 +71,7 @@ export async function setupCallback(url: URL, appDir: string): Promise<Response 
 				webhook_secret: data.webhook_secret,
 				slug: data.slug,
 			}
-			await writeFile(`${appDir}/credentials_callback.json`, JSON.stringify(creds, null, 2), "utf8")
+			await writeSecret(`${appDir}/credentials_callback.json`, JSON.stringify(creds, null, 2))
 			// AND THE KEY WHERE THE PROCESS ACTUALLY LOOKS FOR IT.
 			//
 			// Nothing in this repository ever read `credentials_callback.json`;
@@ -81,7 +81,7 @@ export async function setupCallback(url: URL, appDir: string): Promise<Response 
 			// reviews failed with `[@octokit/auth-app] privateKey option is
 			// required` — the exact symptom the POST fix was supposed to cure.
 			// Mode 0600: a private key must not be world-readable.
-			await writeFile(`${appDir}/private-key.pem`, data.pem, { encoding: "utf8", mode: 0o600 })
+			await writeSecret(`${appDir}/private-key.pem`, data.pem)
 			return Response.json({
 				status: "success",
 				app_id: creds.app_id,
@@ -94,14 +94,26 @@ export async function setupCallback(url: URL, appDir: string): Promise<Response 
 		// flow had worked while the app had no credentials at all.
 		console.error(`[callback] manifest conversion failed: HTTP ${resp.status}`)
 		return Response.json(
-			{ status: "error", message: `manifest conversion failed (HTTP ${resp.status})` },
+			{ status: "error", message: `GitHub App setup failed (HTTP ${resp.status}).` },
 			{ status: 502 },
 		)
 	} catch (e) {
 		console.error("[callback] conversion failed:", e)
 		return Response.json(
-			{ status: "error", message: `manifest conversion failed: ${String(e)}` },
+			{ status: "error", message: `GitHub App setup failed: ${String(e)}` },
 			{ status: 502 },
 		)
+	}
+}
+
+/** Restrict both new and existing files before writing any credential bytes. */
+async function writeSecret(path: string, content: string): Promise<void> {
+	const file = await open(path, "w", 0o600)
+	try {
+		// The creation mode alone does not change permissions of existing files.
+		await file.chmod(0o600)
+		await file.writeFile(content, "utf8")
+	} finally {
+		await file.close()
 	}
 }

@@ -28,6 +28,7 @@ import { checkCiPassed } from "./ci.ts"
 import {
 	AI_FIX_BUDGET_CEILING,
 	AI_FIX_ENABLED,
+	AI_FIX_RETRY_CEILING,
 	type Ctx,
 	isBudgetExhaustion,
 	isInfra,
@@ -53,6 +54,7 @@ import { detectPackageManagers, fixLockfile, isTrivialPr } from "./lockfix.ts"
 import { mentionsLockfile, primaryLockfile } from "./managers.ts"
 import { closeToolchainPr, TOOLCHAIN_PINS, toolchainPinViolation } from "./pins.ts"
 import { findReviewComment, findTrivialNoReviewMarker, triggerReview } from "./review.ts"
+import { analyzeReviewSafety } from "./safety.ts"
 
 // ── STEP A0 — toolchain pin guard (1882-1899) ───────────────────────────────
 
@@ -76,7 +78,7 @@ export async function stepPinGuard(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 		deps.report.push(`   ✅ Closed #${c.prNum} (pin violation)`)
 		c.out.skipped = true // Python counts a skip ONLY on a 200 close.
 	} else {
-		deps.report.push(`   ⚠️  Close failed HTTP ${status} — leaving open`)
+		deps.report.push(`   ⚠️  Could not close PR (HTTP ${status}) — PR remains open`)
 	}
 	return true
 }
@@ -99,7 +101,7 @@ export async function stepReview(
 	// edits the persistent comment in place and stamps the marker.
 	const found = await findReviewComment(deps.api, c.token, c.repo, c.prNum, c.headSha)
 	if (found) {
-		deps.report.push("   📝 Review found")
+		deps.report.push("   📝 Review found for the current commit")
 		return found
 	}
 	// The trivial-PR branch (1912-1923) is a fix, not an optimisation: a
@@ -110,13 +112,11 @@ export async function stepReview(
 		isTrivialPr(c.title, c.author) &&
 		(await findTrivialNoReviewMarker(deps.api, c.token, c.repo, c.prNum))
 	) {
-		deps.report.push(
-			"   📝 PR-Agent assessed (no-code/lockfile PR) — no code to review, treating as reviewed",
-		)
+		deps.report.push("   📝 PR-Agent found no code to review; checking CI before merge")
 		c.noCodeReview = true
 		return NO_CODE_REVIEW
 	}
-	deps.report.push("   📡 No review → triggering PR-Agent...")
+	deps.report.push("   📡 No review for this commit — requesting PR-Agent review…")
 	const result = await triggerReview(
 		{
 			api: deps.api,
@@ -132,10 +132,10 @@ export async function stepReview(
 		c.baseRef,
 	)
 	if (typeof result === "number" && result >= 200 && result < 300) {
-		deps.report.push(`   ✅ PR-Agent triggered (HTTP ${result})`)
+		deps.report.push(`   ✅ PR-Agent review requested (HTTP ${result})`)
 		c.out.triggered = true
 	} else {
-		deps.report.push(`   ⚠️  Trigger result: ${result}`)
+		deps.report.push(`   ⚠️  Review request failed: ${result}`)
 	}
 	return null
 }
@@ -185,7 +185,7 @@ export async function stepLockPrefix(deps: WorkerDeps, c: Ctx): Promise<void> {
 		(pm) => !mentionsLockfile(early.msg, pm),
 	)
 	for (const pm of candidates) {
-		deps.report.push(`   🔧 CI failing: ${primaryLockfile(pm)} stale — pre-fixing...`)
+		deps.report.push(`   🔧 CI failed — checking whether ${primaryLockfile(pm)} needs repair…`)
 		if (deps.dry) {
 			deps.report.push("   🧪 dry run: would re-resolve and push the lockfile")
 			return
@@ -207,7 +207,7 @@ export async function stepLockPrefix(deps: WorkerDeps, c: Ctx): Promise<void> {
 		deps.report.push(`   ✅ ${summary}`)
 		const sha = movedSha(await refetchHead(deps, c), c.headSha)
 		if (sha) {
-			deps.report.push("   🔄 Head SHA updated")
+			deps.report.push("   🔄 Branch updated to a new commit")
 			c.headSha = sha
 		}
 		return
@@ -258,7 +258,7 @@ export async function stepBumpGuard(deps: WorkerDeps, c: Ctx): Promise<boolean> 
 	const status = await commentBadBump(deps.api, c.token, c.repo, c.prNum, bad)
 	deps.report.push(
 		status >= 200 && status < 300
-			? "   💬 Evidence commented — left open for a human, AI fix skipped"
+			? "   💬 Evidence posted — PR left open for manual review; AI repair skipped"
 			: `   ⚠️  Could not comment the evidence (HTTP ${status})`,
 	)
 	c.out.skipped = true
@@ -273,30 +273,20 @@ export async function stepBumpGuard(deps: WorkerDeps, c: Ctx): Promise<boolean> 
  * not paid for, and its NEW head is adopted (1998-2000) so the merge path
  * re-reads reality instead of a stale sha.
  */
-export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Promise<void> {
-	// THE DETERMINISTIC LOCKFILE REPAIR RUNS EVEN WHEN THE AGENT MAY NOT.
-	//
-	// It used to sit BELOW the `noCodeReview` guard, which is the one state the
-	// PRs it exists for always reach: a lockfile-only bump gets "No code
-	// suggestions found" from PR-Agent, `stepReview` sets `noCodeReview`, and
-	// this function returned before the pre-fix could run. So the deterministic
-	// repair never fired for its own target — the PR fell through to a red CI
-	// and either a stale close or a permanent wait, while `stepLockPrefix`'s
-	// whole dispatch matrix (bun/pnpm/npm/yarn/uv) was dead in production.
-	//
-	// `noCodeReview` means "there is no CODE for the agent to improve". A stale
-	// lockfile is not code, and re-resolving it is a toolchain command, not an
-	// agent run — so the two decisions are independent. The guard below still
-	// stops the agent.
-	//
-	// Python line 1956: `is_trivial_pr(title, author) and not already`.
+export async function stepAiFix(
+	deps: WorkerDeps,
+	c: Ctx,
+	already: boolean,
+	review = "",
+): Promise<void> {
+	// Repair lockfiles first, then decide from current CI and review evidence.
+	// A no-code verdict is not evidence that a failing install needs no repair.
+	const beforeLockRepair = c.headSha
 	if (isTrivialPr(c.title, c.author) && !already) await stepLockPrefix(deps, c)
-	if (!AI_FIX_ENABLED || c.noCodeReview) return
+	// The old review no longer describes a lockfile repair that just landed.
+	if (c.headSha !== beforeLockRepair) return
+	if (!AI_FIX_ENABLED) return
 
-	if (already) {
-		deps.report.push("   ⏭️  Already fixed at this SHA — skip AI fix")
-		return
-	}
 	// THE BUDGET CEILING. A run that ends by exhausting its own allowance (turn
 	// cap or wall clock) is retryable — see `isTransientInfra` — but it costs up
 	// to `AI_FIX_TIMEOUT` (1800s) of a paid model, so it cannot be retried
@@ -316,7 +306,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 		return
 	}
 	if (deps.dry) {
-		deps.report.push("   🧪 dry run: would run the Hermes AI fix")
+		deps.report.push("   🧪 dry run: would run AI repair")
 		return
 	}
 
@@ -349,16 +339,13 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 	// minutes of a paid model on a guess is worse than waiting one tick — the
 	// CI gate downstream refuses to merge on an unknown gate anyway.
 	const ciNow = await checkCiPassed(deps.api, c.token, c.repo, c.headSha, deps.fetchGhToken())
-	if (ciNow.ok) {
-		deps.report.push(
-			`   ✅ CI already green (${ciNow.msg}) — no fix needed, going to the merge gate`,
-		)
+	const reviewBlocked = review.length > 0 && !analyzeReviewSafety(review).safe
+	if (ciNow.ok && !reviewBlocked) {
+		deps.report.push(`   ✅ CI passed (${ciNow.msg}) — no repair needed; checking merge readiness`)
 		return
 	}
 	if (ciNow.unknown) {
-		deps.report.push(
-			`   ⏳ CI unknown (${ciNow.msg}) — not spending an agent run on an unreadable gate`,
-		)
+		deps.report.push(`   ⏳ Cannot read CI (${ciNow.msg}) — waiting before attempting repair`)
 		return
 	}
 	// PENDING is not RED. `checkCiPassed` answers `ok: false` for both, and the
@@ -367,10 +354,25 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 	// waste this block exists to stop. The downstream CI gate waits for pending
 	// too, so waiting here costs one tick and nothing else.
 	if (ciNow.pending) {
-		deps.report.push(`   ⏳ ${ciNow.msg} — waiting for it to settle before spending an agent run`)
+		deps.report.push(`   ⏳ ${ciNow.msg} — waiting for results before attempting repair`)
 		return
 	}
-	deps.report.push(`   🔧 CI is red (${ciNow.msg}) — offering the agent a fix`)
+	const entry = c.fixState[c.repo]?.[String(c.prNum)]
+	const repairRuns =
+		entry?.repair_sha === c.headSha && deps.now() < Number(entry.repair_after ?? 0)
+			? Number(entry.repair_runs ?? 0)
+			: 0
+	if (repairRuns >= AI_FIX_RETRY_CEILING) {
+		deps.report.push(
+			`   ⏭️  Repair attempts spent ${repairRuns}× at this SHA — cooling down before retrying`,
+		)
+		return
+	}
+	deps.report.push(
+		reviewBlocked
+			? "   🔧 Review found blockers — starting a repair from the findings"
+			: `   🔧 CI failed (${ciNow.msg}) — starting AI repair`,
+	)
 
 	// ── FIX UNTIL CI IS GREEN ────────────────────────────────────────────────
 	//
@@ -394,7 +396,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 			c.headSha,
 		)
 		if (!valid) {
-			deps.report.push(`   ⏭️  PR changed: ${reason}`)
+			deps.report.push(`   ⏭️  Repair paused: ${reason}`)
 			if (newSha) {
 				c.headSha = newSha
 				c.mergeable = typeof newMergeable === "boolean" ? newMergeable : null
@@ -402,6 +404,18 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 			return
 		}
 
+		c.fixState[c.repo] ??= {}
+		c.fixState[c.repo][String(c.prNum)] ??= {}
+		const repairEntry = c.fixState[c.repo][String(c.prNum)]
+		const priorRuns =
+			repairEntry.repair_sha === c.headSha && deps.now() < Number(repairEntry.repair_after ?? 0)
+				? Number(repairEntry.repair_runs ?? 0)
+				: 0
+		if (priorRuns >= AI_FIX_RETRY_CEILING) return
+		repairEntry.repair_sha = c.headSha
+		repairEntry.repair_runs = priorRuns + 1
+		repairEntry.repair_after = deps.now() + 30 * 60
+		persist(deps, c.fixState)
 		killOrphanedAgent(deps.procs, c.repo, c.prNum)
 		const { ok, summary, commits, tipSha } = await runAiFix(
 			subDeps(deps),
@@ -412,6 +426,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 			c.headRef,
 			c.baseRef,
 			c.token,
+			reviewBlocked ? review : "",
 		)
 
 		if (!ok) {
@@ -438,7 +453,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 			// and the notification can act on. It does NOT re-run the agent: the same
 			// tree with the same evidence would produce the same nothing, which is
 			// the loop the retry ceiling exists to prevent.
-			deps.report.push("   ⏭️  Agent committed nothing — no new head to verify")
+			deps.report.push("   ⏭️  Agent made no commit — checking CI on the current head")
 			const fresh = await refetchHead(deps, c)
 			const sha = movedSha(fresh, c.headSha)
 			if (sha) c.headSha = sha
@@ -448,7 +463,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 			// after a red build that does not exist.
 			if (!current.ok && !current.unknown && !current.pending) {
 				deps.report.push(`   ⚠️  CI is red and the agent could not fix it: ${current.msg}`)
-				deps.report.push("   ⏭️  Needs a human, or a wider change than this agent may make")
+				deps.report.push("   ⏭️  No repair landed; manual review may be needed")
 			}
 			return
 		}
@@ -457,7 +472,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 		const fresh = await refetchHead(deps, c)
 		const sha = movedSha(fresh, c.headSha)
 		if (sha) {
-			deps.report.push("   🔄 Head SHA updated for merge")
+			deps.report.push("   🔄 Branch updated — checking the new commit before merge")
 			c.headSha = sha
 			c.mergeable = typeof fresh?.mergeable === "boolean" ? fresh.mergeable : null
 		}
@@ -473,6 +488,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 			// `statuses` permission, so the combined-status read is a permanent 403.
 			pat: deps.fetchGhToken(),
 		})
+		if (reviewBlocked) return // A new review must judge the repaired head before another repair.
 		if (verdict.ci.ok) {
 			deps.report.push(`   ✅ CI green after iteration ${iteration} — ${verdict.ci.msg}`)
 			return
@@ -493,7 +509,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
 			deps.report.push(
 				`   ⚠️  CI still red after ${maxIterations} fix iteration(s) — ${verdict.ci.msg}`,
 			)
-			deps.report.push("   ⏭️  Leaving it to the CI gate; the next tick starts from the new head")
+			deps.report.push("   ⏭️  Repair paused — the next tick checks CI on the new head")
 			return
 		}
 		deps.report.push(iterationLine(iteration, maxIterations, verdict.ci))
@@ -507,7 +523,7 @@ export async function stepAiFix(deps: WorkerDeps, c: Ctx, already: boolean): Pro
  * tick" and "pin this SHA forever", and two copies of it would eventually drift.
  */
 async function reportAiFixFailure(deps: WorkerDeps, c: Ctx, summary: string): Promise<void> {
-	deps.report.push(`   ⏭️  AI fix skipped: ${summary}`)
+	deps.report.push(`   ⚠️  AI repair did not complete: ${summary}`)
 	// A run cut off by its own turn/time allowance is counted FIRST, because it
 	// is both retryable (never pinned — see `isTransientInfra`) and expensive
 	// (capped by `AI_FIX_BUDGET_CEILING`). The two arms below cannot express

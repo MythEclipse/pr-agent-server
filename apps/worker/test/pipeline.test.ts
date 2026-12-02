@@ -268,7 +268,7 @@ function harness(opts: Options = {}): Harness {
 	const pullReplySeq = [...(opts.pullReplySeq ?? [])]
 	let pullCall = 0
 	const agentReplies = [...(opts.agent ?? [{ ok: true, snippet: "done" }])]
-	const fixState: FixState = opts.fixState ?? {}
+	const fixState: FixState = structuredClone(opts.fixState ?? {})
 	let agentCall = 0
 
 	const api: GhAppClient = {
@@ -437,8 +437,8 @@ describe("case 1 — a PR with no review triggers one and stops for this tick", 
 		expect(approves(h.calls)).toBe(0)
 		expect(merges(h.calls)).toBe(0)
 		expect(h.agentPosts).toEqual([])
-		expect(h.lines).toContain("   📡 No review → triggering PR-Agent...")
-		expect(h.lines).toContain("   ✅ PR-Agent triggered (HTTP 200)")
+		expect(h.lines).toContain("   📡 No review for this commit — requesting PR-Agent review…")
+		expect(h.lines).toContain("   ✅ PR-Agent review requested (HTTP 200)")
 		// Python `continue`s at line 1934 WITHOUT touching skipped_count, which the
 		// `toEqual` above already pins. An extra negative assertion here would be
 		// tautological: that conflict line is only reachable from the resolver,
@@ -452,7 +452,7 @@ describe("case 1 — a PR with no review triggers one and stops for this tick", 
 		const out = await processPr(h.deps, ctx)
 
 		expect(out.triggered).toBe(false)
-		expect(h.lines).toContain("   ⚠️  Trigger result: 500")
+		expect(h.lines).toContain("   ⚠️  Review request failed: 500")
 	})
 })
 
@@ -504,7 +504,7 @@ describe("attempt tally — failures are recorded, never written off", () => {
 		})
 		await processPr(h.deps, ctx)
 
-		expect(h.lines).toContain("   🔴 SAFETY BLOCKED (score: 0/10)")
+		expect(h.lines).toContain("   🔴 Merge blocked by review (score: 0/10)")
 		// A blocked gate is recorded, and the report says so.
 		expect(h.lines.some((l) => l.includes("🔁"))).toBe(true)
 		// The gate's own tally starts from the seeded 1, because the agent run
@@ -629,7 +629,7 @@ describe("attempt tally — failures are recorded, never written off", () => {
 		})
 		await processPr(h.deps, ctx)
 
-		expect(h.lines.some((l) => l.includes("CI unknown"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("Cannot verify CI"))).toBe(true)
 		// Recorded as NOTHING at all — not zero, absent. A 0 here would mean the
 		// gate was consulted and found clean; `undefined` means never tried.
 		expect(h.fixState[REPO][String(PR_NUM)].attempts).toBeUndefined()
@@ -652,7 +652,7 @@ describe("a DRAFT PR is left alone", () => {
 		expect(approves(h.calls)).toBe(0)
 		expect(merges(h.calls)).toBe(0)
 		expect(h.agentPosts).toEqual([])
-		expect(h.lines).toContain("   ⏭️  Draft PR — not reviewing or merging until it is marked ready")
+		expect(h.lines).toContain("   ⏭️  Draft PR — waiting for the author to mark it ready for review")
 	})
 })
 
@@ -675,7 +675,7 @@ describe("case 2 — review + clean safety + green CI + mergeable merges once", 
 		expect(h.lines).toContain(
 			"   🤖 Dependabot CI green (✅ 1 checks green) — merging without AI review",
 		)
-		expect(h.lines).not.toContain("   📡 No review → triggering PR-Agent...")
+		expect(h.lines).not.toContain("   📡 No review for this commit — requesting PR-Agent review…")
 		expect(h.notifies.map((n) => n.status)).toEqual(["done"])
 	})
 
@@ -696,14 +696,14 @@ describe("case 2 — review + clean safety + green CI + mergeable merges once", 
 		expect(h.agentPosts).toEqual([])
 		expect(h.execCalls).toEqual([])
 
-		expect(h.lines).toContain("   📝 Review found")
-		expect(h.lines).toContain("   ⏭️  Already fixed at this SHA — skip AI fix")
-		expect(h.lines).toContain("   ✅ Safety score: 10/10")
+		expect(h.lines).toContain("   📝 Review found for the current commit")
+		expect(h.lines.some((line) => line.includes("CI passed"))).toBe(true)
+		expect(h.lines).toContain("   ✅ Review passed (score: 10/10)")
 		expect(h.lines).toContain("   🧪 CI: ✅ 1 checks green")
-		expect(h.lines).toContain("   👍 Approving...")
-		expect(h.lines).toContain("   ✅ Approved!")
-		expect(h.lines).toContain("   🔀 Merging...")
-		expect(h.lines).toContain("   ✅ MERGED! SHA: c0ffee")
+		expect(h.lines).toContain("   👍 Submitting approval…")
+		expect(h.lines).toContain("   ✅ Approval submitted")
+		expect(h.lines).toContain("   🔀 Merging PR…")
+		expect(h.lines).toContain("   ✅ PR merged — commit: c0ffee")
 		expect(h.notifies.map((n) => n.status)).toEqual(["done"])
 	})
 
@@ -789,7 +789,9 @@ describe("case 4 — an agent run that exhausts its BUDGET is retried, then stop
 
 		const first = await runTick(h.deps)
 		expect(h.agentPosts).toHaveLength(1)
-		expect(first).toContain("   ⏭️  AI fix skipped: [INFRA] Claude Code timed out after 1800s")
+		expect(first).toContain(
+			"   ⚠️  AI repair did not complete: [INFRA] Claude Code timed out after 1800s",
+		)
 		// NOT a pin: the whole point of the change.
 		expect((h.fixState[REPO][String(PR_NUM)] as any).skip_reason).toBeUndefined()
 		expect((h.fixState[REPO][String(PR_NUM)] as any).budget_runs).toBe(1)
@@ -900,7 +902,7 @@ describe("case 4b — a TRANSIENT [INFRA] failure is retried, never pinned", () 
 
 		const first = await runTick(h.deps)
 		expect(h.agentPosts).toHaveLength(1)
-		expect(first).toContain(`   ⏭️  AI fix skipped: ${FREE_TIER_403}`)
+		expect(first).toContain(`   ⚠️  AI repair did not complete: ${FREE_TIER_403}`)
 		// The recorded state is the diagnostic attempt count — NOT a skip_reason.
 		//
 		// TWO, not one, and that is not this change's doing. A tick on a RED head
@@ -988,7 +990,7 @@ describe("case 5 — a dependabot pin violation is closed before anything else",
 
 		// Python increments skipped ONLY on a 200 close (lines 1896-1897).
 		expect(out).toEqual({ merged: false, triggered: false, fixed: false, skipped: false })
-		expect(h.lines).toContain("   ⚠️  Close failed HTTP 500 — leaving open")
+		expect(h.lines).toContain("   ⚠️  Could not close PR (HTTP 500) — PR remains open")
 	})
 })
 
@@ -1035,10 +1037,12 @@ describe("case 6 — red CI closes a stale dependabot PR and skips everyone else
 
 		expect(out).toEqual({ merged: false, triggered: false, fixed: true, skipped: true })
 		expect(closes(h.calls)).toHaveLength(0)
-		expect(h.lines).toContain("   🔧 Dependabot CI is red — offering Claude Code a fix")
+		expect(h.lines).toContain(
+			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+		)
 		expect(h.lines).toContain("   🧪 CI: CI FAILED: typecheck")
 		expect(h.lines).toContain(
-			"   ⏳ CI failing 3.0d on a dependency bump — NOT closing it, the agent will keep fixing it",
+			"   ⏳ Dependency PR is 3.0d old with failing CI — keeping it open for repair",
 		)
 		expect(merges(h.calls)).toBe(0)
 		expect(h.agentPosts).not.toEqual([])
@@ -1047,7 +1051,7 @@ describe("case 6 — red CI closes a stale dependabot PR and skips everyone else
 	test("a HUMAN PR older than STALE_CI_CLOSE_DAYS is closed", async () => {
 		// The other half of the inversion, and the case that had no terminal path
 		// at all: a human PR's red CI was only ever counted, so it printed
-		// "Waiting for green CI" on every tick forever with nothing to grep for.
+		// "Waiting for CI to pass" on every tick forever with nothing to grep for.
 		const human = makePr({ ...STALE, user: { login: "somehuman" } })
 		const h = harness({
 			prs: [human],
@@ -1059,12 +1063,12 @@ describe("case 6 — red CI closes a stale dependabot PR and skips everyone else
 
 		const out = await processPr(h.deps, { token: "install-token", repo: REPO, pr: human })
 
-		expect(out).toEqual({ merged: false, triggered: false, fixed: false, skipped: true })
+		expect(out).toEqual({ merged: false, triggered: false, fixed: true, skipped: true })
 		expect(closes(h.calls)).toHaveLength(1)
-		expect(h.lines).toContain("   ⛔ CI failing for 3.0d — closing stale PR")
+		expect(h.lines).toContain("   ⛔ PR is 3.0d old with failing CI — closing stale PR")
 		expect(h.lines).toContain(`   ✅ Closed #${PR_NUM} (stale failing CI)`)
 		expect(merges(h.calls)).toBe(0)
-		expect(h.agentPosts).toEqual([])
+		expect(h.agentPosts.length).toBeGreaterThan(0)
 	})
 
 	test("a fresh dependabot PR is only waited on, not closed", async () => {
@@ -1082,7 +1086,9 @@ describe("case 6 — red CI closes a stale dependabot PR and skips everyone else
 
 		expect(out).toEqual({ merged: false, triggered: false, fixed: true, skipped: true })
 		expect(closes(h.calls)).toHaveLength(0)
-		expect(h.lines).toContain("   🔧 Dependabot CI is red — offering Claude Code a fix")
+		expect(h.lines).toContain(
+			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+		)
 		expect(h.agentPosts).not.toEqual([])
 	})
 
@@ -1096,9 +1102,9 @@ describe("case 6 — red CI closes a stale dependabot PR and skips everyone else
 
 		const out = await processPr(h.deps, ctx)
 
-		expect(out).toEqual({ merged: false, triggered: false, fixed: false, skipped: true })
+		expect(out).toEqual({ merged: false, triggered: false, fixed: true, skipped: true })
 		expect(closes(h.calls)).toHaveLength(0)
-		expect(h.lines).toContain("   ⏳ Waiting for green CI")
+		expect(h.lines).toContain("   ⏳ Waiting for CI to pass")
 		// No age-based close for a human author: the Python's stale-CI close is
 		// guarded by `author == "dependabot[bot]"` (line 2048) and nothing else.
 		expect(h.lines).not.toContain(`   ⛔ CI failing for`)
@@ -1126,12 +1132,10 @@ describe("case 7 — mergeable:false resolves once, then skips permanently", () 
 		expect(merges(h.calls)).toBe(0)
 		expect(closes(h.calls)).toHaveLength(0)
 
-		expect(h.lines).toContain(
-			"   📝 PR-Agent assessed (no-code/lockfile PR) — no code to review, treating as reviewed",
-		)
+		expect(h.lines).toContain("   📝 PR-Agent found no code to review; checking CI before merge")
 		expect(h.lines).toContain("   🔴 Merge conflicts")
-		expect(h.lines).toContain("   🤖 Resolving merge conflict with Claude Code...")
-		expect(h.lines).toContain("   ⏭️  Conflict fix failed: conflict with main, gave up")
+		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
+		expect(h.lines).toContain("   ⚠️  Conflict repair failed: conflict with main, gave up")
 		expect(h.lines).toContain(`   🔔 Skip notified: ${UNRESOLVABLE_CONFLICT}`)
 		expect((h.fixState[REPO][String(PR_NUM)] as any).skip_reason).toBe(UNRESOLVABLE_CONFLICT)
 		expect(skipNotices(h)).toHaveLength(1)
@@ -1501,7 +1505,7 @@ describe("a conflicted Dependabot bump requests a rebase instead of the agent", 
 		expect(closes(h.calls)).toHaveLength(0)
 		expect(h.agentPosts).toHaveLength(0)
 		expect(h.lines).toContain(
-			"   ⏭️  Dependabot escalation exhausted at this SHA — leaving it to a human",
+			"   ⏭️  Dependabot recovery exhausted at this commit — manual review needed",
 		)
 	})
 
@@ -1597,7 +1601,7 @@ describe("a conflicted Dependabot bump requests a rebase instead of the agent", 
 
 		expect(commentsPosted(h.calls)).toHaveLength(0)
 		expect(h.agentPosts).toHaveLength(1)
-		expect(h.lines).toContain("   🤖 Resolving merge conflict with Claude Code...")
+		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
 	})
 })
 
@@ -1656,7 +1660,7 @@ describe("a conflict run that pushes nothing is not a resolution", () => {
 		// And the report says what happened rather than claiming a resolution.
 		// The summary is `runAiFix`'s own wording for the clean-tree arm.
 		expect(h.lines).toContain(
-			"   ⏭️  Agent pushed no conflict fix: Claude Code found nothing to improve — no changes needed (nothing to change)",
+			"   ⏭️  No conflict repair was pushed: Claude Code found nothing to improve — no changes needed (nothing to change)",
 		)
 		expect(h.lines.some((l) => l.includes("✨ Conflict resolved"))).toBe(false)
 	})
@@ -1670,7 +1674,7 @@ describe("a conflict run that pushes nothing is not a resolution", () => {
 		expect(h.lines).not.toContain("   ⏭️  Skipping (conflict, already attempted at this SHA)")
 		// The agent WAS asked, and the budget is reported.
 		expect(h.agentPosts).toHaveLength(1)
-		expect(h.lines).toContain("   🤖 Resolving merge conflict with Claude Code...")
+		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
 		expect(h.lines).toContain(
 			"   🔁 Conflict still unresolved (1/2 at this SHA — retrying next tick)",
 		)
@@ -1805,7 +1809,7 @@ describe("a conflict run that pushes nothing is not a resolution", () => {
 		// The agent is offered, which is the whole point: the old code printed
 		// `⏭️ Already fixed at this SHA — skip AI fix` and stopped here.
 		expect(h.agentPosts).toHaveLength(1)
-		expect(h.lines).toContain("   🤖 Resolving merge conflict with Claude Code...")
+		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
 		expect(h.lines).not.toContain("   ⏭️  Skipping (conflict, already attempted at this SHA)")
 		expect(out.skipped).toBe(true)
 		expect(out.fixed).toBe(false)
@@ -1897,11 +1901,13 @@ describe("runTick frames the report and counts the four booleans", () => {
 		expect(lines[0]).toMatch(/^🔍 PR Queue Worker — /)
 		expect(lines[1]).toBe("=".repeat(50))
 		expect(lines[2]).toBe("📋 Found 1 open PR(s) to process")
-		expect(lines[3]).toBe("   ✨ AI auto-fix: ENABLED (Claude Code)")
+		expect(lines[3]).toBe("   ✨ AI repair enabled (Claude Code)")
 		expect(lines[4]).toBe(`\n${"─".repeat(40)}`)
 		expect(lines[5]).toBe(`🔀 ${REPO} #${PR_NUM} — Refactor: harden the parser`)
 		expect(lines[6]).toBe("   👤 alice | branch: feature/harden → main")
-		expect(lines).toContain("📡 No review → triggering PR-Agent...".replace("📡", "   📡"))
+		expect(lines).toContain(
+			"📡 No review for this commit — requesting PR-Agent review…".replace("📡", "   📡"),
+		)
 
 		// The summary block is SEVEN lines: the opening rule, the header, the four
 		// counters, and the closing rule. Slicing six would drop the closing rule
@@ -1949,9 +1955,7 @@ describe("the gate fails closed when GitHub cannot answer, and a 5xx merge retri
 		expect(approves(h.calls)).toBe(0)
 		expect(merges(h.calls)).toBe(0)
 		expect(h.lines).toContain("   🧪 CI: ⚠️ CI status unavailable (HTTP 500)")
-		expect(h.lines).toContain(
-			"   ⏳ CI unknown — not merging on an unverified gate; will retry next tick",
-		)
+		expect(h.lines).toContain("   ⏳ Cannot verify CI — merge paused until the next tick")
 		expect(h.notifies).toEqual([])
 	})
 
@@ -2020,7 +2024,7 @@ describe("--dry walks the same gates and suppresses every effect", () => {
 		const lines = await runTick(h.deps)
 
 		// The decision is reached, not skipped.
-		expect(lines).toContain("   👍 Approving...")
+		expect(lines).toContain("   👍 Submitting approval…")
 		expect(lines).toContain(`   🧪 dry run: would approve and merge #${PR_NUM}`)
 		// And NONE of the four effects happened.
 		expect(approves(h.calls)).toBe(0)
@@ -2107,7 +2111,7 @@ describe("the lockfile pre-fix dispatch", () => {
 
 	/** True when the report announced a repair for `lockfile`. */
 	const preFixing = (h: { lines: string[] }, lockfile: string): boolean =>
-		h.lines.includes(`   🔧 CI failing: ${lockfile} stale — pre-fixing...`)
+		h.lines.includes(`   🔧 CI failed — checking whether ${lockfile} needs repair…`)
 
 	/** True when the report announced a repair for ANY toolchain. */
 	const preFixedAnything = (h: { lines: string[] }): boolean =>
@@ -2280,7 +2284,7 @@ describe("the lock is released on every exit", () => {
 
 describe("prevention — a conflicted PR is NEVER approved", () => {
 	// THE RECURRENCE VECTOR. On 2026-10-15 both stuck PRs printed
-	//   👍 Approving... / ✅ Approved! / 🔀 Merging... / ⚠️ Branch protection
+	//   👍 Submitting approval… / ✅ Approval submitted / 🔀 Merging... / ⚠️ Branch protection
 	// The approval is a PUBLIC, ATTRIBUTED review that survives the failed
 	// merge, so every occurrence leaves a permanent artifact endorsing a PR
 	// that cannot be merged — and no amount of fixing the 405 message undoes
@@ -2306,7 +2310,7 @@ describe("prevention — a conflicted PR is NEVER approved", () => {
 
 		expect(approves(h.calls)).toBe(0)
 		expect(merges(h.calls)).toBe(0)
-		expect(h.lines.some((l) => l.includes("Approved!"))).toBe(false)
+		expect(h.lines.some((l) => l.includes("Approval submitted"))).toBe(false)
 		// The gate routes it to the CONFLICT RESOLVER, whose line is distinct
 		// from the 405 arm's post-hoc diagnosis.
 		expect(h.lines.some((l) => l.includes("Merge conflicts"))).toBe(true)
@@ -2345,7 +2349,7 @@ describe("prevention — a conflicted PR is NEVER approved", () => {
 		expect(approves(h.calls)).toBe(1)
 		expect(merges(h.calls)).toBe(1)
 		expect(out.merged).toBe(true)
-		expect(h.lines).toContain("   ✅ MERGED! SHA: c0ffee")
+		expect(h.lines).toContain("   ✅ PR merged — commit: c0ffee")
 	})
 })
 
@@ -2428,11 +2432,13 @@ describe("prevention — a no-commit 'fix' does not lock out the agent", () => {
 			pr: DEPENDABOT,
 		})
 
-		expect(h.lines).toContain("   🔧 Dependabot CI is red — offering Claude Code a fix")
+		expect(h.lines).toContain(
+			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+		)
 		expect(h.lines.some((l) => l.includes("Running Claude Code AI fix"))).toBe(true)
 	})
 
-	test("a HUMAN PR with a no-commit fix is not re-offered (author may be pushing)", async () => {
+	test("a HUMAN PR with a no-commit fix is offered a repair for red CI", async () => {
 		const h = harness({
 			prs: [makePr()], // alice
 			comments: [reviewComment(SAFE_REVIEW)],
@@ -2445,7 +2451,7 @@ describe("prevention — a no-commit 'fix' does not lock out the agent", () => {
 
 		await processPr(h.deps, ctx)
 
-		expect(h.lines.some((l) => l.includes("produced no commit"))).toBe(false)
+		expect(h.agentPosts.length).toBeGreaterThan(0)
 	})
 
 	test("a red Dependabot PR is offered Claude even after prior retry attempts", async () => {
@@ -2474,7 +2480,9 @@ describe("prevention — a no-commit 'fix' does not lock out the agent", () => {
 			pr: DEPENDABOT,
 		})
 
-		expect(h.lines).toContain("   🔧 Dependabot CI is red — offering Claude Code a fix")
+		expect(h.lines).toContain(
+			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+		)
 		expect(h.lines.some((l) => l.includes("Running Claude Code AI fix"))).toBe(true)
 	})
 })
@@ -2508,7 +2516,7 @@ describe("a green, reviewed PR merges instead of being rewritten", () => {
 		expect(approves(h.calls)).toBe(1)
 		expect(merges(h.calls)).toBe(1)
 		expect(h.lines).toContain(
-			"   ✅ CI already green (✅ 1 checks green) — no fix needed, going to the merge gate",
+			"   ✅ CI passed (✅ 1 checks green) — no repair needed; checking merge readiness",
 		)
 	})
 
@@ -2529,7 +2537,7 @@ describe("a green, reviewed PR merges instead of being rewritten", () => {
 		await processPr(h.deps, ctx)
 
 		expect(h.agentPosts.length).toBeGreaterThan(0)
-		expect(h.lines.some((l) => l.includes("🔧 CI is red"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("🔧 CI failed"))).toBe(true)
 	})
 
 	test("a PENDING CI does not buy an agent run", async () => {
@@ -2553,8 +2561,8 @@ describe("prevention — a landed fix must not re-invite the agent forever", () 
 	// hub#53, verbatim from the ops report:
 	//
 	//   ✨ Claude Code pushed 2 improvement commit(s)
-	//   🔄 Head SHA updated for merge
-	//   ⏳ Mergeability still computing — not approving on an unknown, retrying next tick
+	//   🔄 Branch updated — checking the new commit before merge
+	//   ⏳ GitHub is checking mergeability — approval paused until the next tick
 	//   🔁 mergeability unknown (GitHub still computing) (attempt 1 at this SHA — retrying next tick)
 	//
 	// THREE consecutive `fix: auto-fix code quality` commits landed on that one
@@ -2632,7 +2640,7 @@ describe("prevention — a landed fix must not re-invite the agent forever", () 
 		await processPr(h.deps, { token: "install-token", repo: REPO, pr: moved })
 
 		expect(h.agentPosts).toHaveLength(1)
-		expect(h.lines).toContain("   ⏭️  Already fixed at this SHA — skip AI fix")
+		expect(h.lines.some((line) => line.includes("CI passed"))).toBe(true)
 	})
 
 	test("a fix that pushed nothing still records the head it was given", async () => {
@@ -2666,7 +2674,7 @@ describe("prevention — a HUMAN PR on red CI is visible, not silent", () => {
 	// The last unbounded loop. `noteFailure` on the red-CI arm is gated on
 	// `author === "dependabot[bot]"`, and the stale-close escape hatch is gated the
 	// same way. So a HUMAN PR whose CI never goes green prints
-	// `⏳ Waiting for green CI` on every tick, forever, leaving no state at all —
+	// `⏳ Waiting for CI to pass` on every tick, forever, leaving no state at all —
 	// the exact "no rules" gap the `attempts` field's doc comment describes for
 	// GMW#109. Dependabot is safe (tally + 2-day close); nobody is looking at the
 	// human case.
@@ -2681,7 +2689,7 @@ describe("prevention — a HUMAN PR on red CI is visible, not silent", () => {
 
 		await processPr(h.deps, ctx)
 
-		expect(h.lines.some((l) => l.includes("Waiting for green CI"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("Waiting for CI to pass"))).toBe(true)
 		// The tally is the ONLY thing that makes a human-visible stall visible.
 		expect(h.fixState[REPO][String(PR_NUM)].attempts).toBe(1)
 		// Still never a pin — the author may be mid-push, and a pin here would be
@@ -2747,7 +2755,7 @@ describe("disposition — humans get closed, dependabot gets fixed", () => {
 
 		expect(closes(h.calls)).toHaveLength(0)
 		expect(h.lines.some((l) => l.includes("stale failing CI"))).toBe(false)
-		expect(h.lines.some((l) => l.includes("Waiting for green CI"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("Waiting for CI to pass"))).toBe(true)
 		// Counted, so the stall is visible rather than silent.
 		expect(h.fixState[REPO][String(PR_NUM)].attempts).toBe(1)
 		// And never a pin — a pin would block the bump forever, which is worse
@@ -2770,7 +2778,7 @@ describe("disposition — humans get closed, dependabot gets fixed", () => {
 		await processPr(h.deps, { token: "install-token", repo: REPO, pr: fresh })
 
 		expect(closes(h.calls)).toHaveLength(0)
-		expect(h.lines.some((l) => l.includes("Waiting for green CI"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("Waiting for CI to pass"))).toBe(true)
 	})
 
 	// PENDING IS NOT FAILING, HOWEVER OLD THE PR IS.
@@ -2839,7 +2847,7 @@ describe("a review is only valid for the commit it names", () => {
 		expect(out.triggered).toBe(true)
 		expect(approves(h.calls)).toBe(0)
 		expect(merges(h.calls)).toBe(0)
-		expect(h.lines).toContain("   📡 No review → triggering PR-Agent...")
+		expect(h.lines).toContain("   📡 No review for this commit — requesting PR-Agent review…")
 	})
 
 	test("a review stamped with the CURRENT head is used as-is", async () => {
@@ -2850,7 +2858,7 @@ describe("a review is only valid for the commit it names", () => {
 
 		const out = await processPr(h.deps, { token: "install-token", repo: REPO, pr: makePr() })
 
-		expect(h.lines).toContain("   📝 Review found")
+		expect(h.lines).toContain("   📝 Review found for the current commit")
 		expect(out.triggered).toBe(false)
 		expect(out.merged).toBe(true)
 	})
@@ -3081,7 +3089,7 @@ describe("post-fix review and CI gates", () => {
 		const out = await processPr(h.deps, ctx)
 		expect(out.merged).toBe(false)
 		expect(approves(h.calls)).toBe(0)
-		expect(h.lines.some((line) => line.includes("SAFETY BLOCKED"))).toBe(true)
+		expect(h.lines.some((line) => line.includes("Merge blocked by review"))).toBe(true)
 	})
 
 	for (const author of ["alice", "dependabot[bot]"]) {
@@ -3097,4 +3105,104 @@ describe("post-fix review and CI gates", () => {
 			expect(h.lines.some((l) => l.includes("No real CI ran"))).toBe(true)
 		})
 	}
+})
+
+describe("merge gate revalidates the reviewed PR", () => {
+	test.each([
+		{ head: { sha: "b".repeat(40) }, state: "open" },
+		{ head: { sha: HEAD }, state: "closed" },
+		{ head: { sha: HEAD }, state: "open", draft: true },
+	])("does not approve or merge a changed PR: %j", async (fresh) => {
+		const h = harness({
+			prs: [makePr()],
+			comments: [reviewComment(SAFE_REVIEW)],
+			pullReply: { status: 200, data: { ...makePr(), ...fresh, mergeable: true } },
+		})
+		const out = await processPr(h.deps, ctx)
+		expect(approves(h.calls)).toBe(0)
+		expect(merges(h.calls)).toBe(0)
+		expect(out.merged).toBe(false)
+	})
+})
+
+describe("repair blockers before auto-merge", () => {
+	test("fixes a security finding even when CI is green and includes the finding in the prompt", async () => {
+		const finding = "## PR Reviewer Guide\n🔒 Security concerns: SQL injection in parser.ts"
+		const h = harness({ comments: [reviewComment(finding)], agentCommits: 0 })
+		await processPr(h.deps, ctx)
+		expect(h.agentPosts).toHaveLength(1)
+		expect(h.agentPosts[0].prompt).toContain("SQL injection in parser.ts")
+		expect(merges(h.calls)).toBe(0)
+	})
+
+	test("resumes repairs after the retry cooldown", async () => {
+		const h = harness({
+			comments: [reviewComment(SAFE_REVIEW)],
+			checkRuns: RED_FOR_FIX,
+			agentCommits: 0,
+			fixState: {
+				[REPO]: {
+					[String(PR_NUM)]: {
+						sha: HEAD,
+						repair_sha: HEAD,
+						repair_runs: 3,
+						repair_after: 1_700_000_100,
+					},
+				},
+			},
+		})
+		await processPr(h.deps, ctx)
+		expect(h.agentPosts).toHaveLength(0)
+		h.deps.now = () => 1_700_002_000
+		await processPr(h.deps, ctx)
+		expect(h.agentPosts).toHaveLength(1)
+	})
+
+	test("repairs red CI even when a no-code marker exists", async () => {
+		const pr = makePr(LOCKFILE_BUMP)
+		const h = harness({ comments: [NO_CODE_MARKER], checkRuns: RED_FOR_FIX, agentCommits: 0 })
+		await processPr(h.deps, { ...ctx, pr })
+		expect(h.agentPosts).toHaveLength(1)
+		expect(merges(h.calls)).toBe(0)
+	})
+
+	test("retries an ineffective human fix on red CI, with a limit per head", async () => {
+		const h = harness({
+			comments: [reviewComment(SAFE_REVIEW)],
+			checkRuns: RED_FOR_FIX,
+			agentCommits: 0,
+			fixState: { [REPO]: { [String(PR_NUM)]: { sha: HEAD, fix_commits: 0 } } },
+		})
+		for (let i = 0; i < 5; i++) await processPr(h.deps, ctx)
+		expect(h.agentPosts).toHaveLength(3)
+		expect(merges(h.calls)).toBe(0)
+	})
+})
+
+describe("Dependabot fast path evidence", () => {
+	test("does not bypass an existing unsafe review on green CI", async () => {
+		const pr = makePr(LOCKFILE_BUMP)
+		const h = harness({
+			comments: [reviewComment("## PR Reviewer Guide\n🔒 Security concerns: SQL injection")],
+			agentCommits: 0,
+		})
+		await processPr(h.deps, { ...ctx, pr })
+		expect(h.agentPosts).toHaveLength(1)
+		expect(merges(h.calls)).toBe(0)
+	})
+	test("requires review when no test CI is configured", async () => {
+		const pr = makePr(LOCKFILE_BUMP)
+		const h = harness({ checkRuns: [] })
+		const out = await processPr(h.deps, { ...ctx, pr })
+		expect(out.triggered).toBe(true)
+		expect(merges(h.calls)).toBe(0)
+	})
+})
+
+test("a green Dependabot head pushed by the agent still needs a fresh review", async () => {
+	const pr = makePr(LOCKFILE_BUMP)
+	const h = harness({ fixState: { [REPO]: { [String(PR_NUM)]: { sha: HEAD, fix_commits: 1 } } } })
+	const out = await processPr(h.deps, { ...ctx, pr })
+	expect(out.triggered).toBe(true)
+	expect(merges(h.calls)).toBe(0)
 })

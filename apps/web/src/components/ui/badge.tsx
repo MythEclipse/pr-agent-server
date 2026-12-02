@@ -35,3 +35,11 @@ export function Badge({
 		/>
 	)
 }
+
+/** Display labels are separate from API status values. */
+export const STATUS_LABEL: Record<string, string> = {
+	queued: "Queued",
+	running: "Reviewing",
+	success: "Completed",
+	failed: "Failed",
+}

@@ -53,6 +53,8 @@ import {
 	type WorkerDeps,
 } from "./context.ts"
 import { resolveConflict, stepMerge, stepSafetyAndCi } from "./gates.ts"
+import { findReviewComment } from "./review.ts"
+import { analyzeReviewSafety } from "./safety.ts"
 import { gatherOpenPrs, type OpenPr } from "./scan.ts"
 import { stepAiFix, stepBumpGuard, stepPinGuard, stepReview } from "./steps.ts"
 
@@ -125,7 +127,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	deps.report.push(`   👤 ${c.author} | branch: ${c.headRef} → ${c.baseRef}`)
 
 	if (pr?.merged || pr?.state !== "open") {
-		deps.report.push("   ⏭️  Already merged/closed")
+		deps.report.push("   ⏭️  PR is already merged or closed")
 		c.out.skipped = true // Python lines 1877-1879
 		return c.out
 	}
@@ -144,7 +146,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	// processes it normally. The webhook path already ignores drafts for the same
 	// reason (handle-webhook.ts); this is the polling path catching up.
 	if (pr?.draft === true) {
-		deps.report.push("   ⏭️  Draft PR — not reviewing or merging until it is marked ready")
+		deps.report.push("   ⏭️  Draft PR — waiting for the author to mark it ready for review")
 		c.out.skipped = true
 		return c.out
 	}
@@ -156,7 +158,20 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	if (await stepBumpGuard(deps, c)) return c.out
 
 	const dependabotStatus = await dependabotCiStatus(deps, c)
-	if (dependabotStatus.state === "green") {
+	const existingReview =
+		dependabotStatus.state === "green"
+			? await findReviewComment(deps.api, c.token, c.repo, c.prNum, c.headSha)
+			: null
+	if (
+		dependabotStatus.state === "green" &&
+		!dependabotStatus.message?.includes("No CI configured") &&
+		!dependabotStatus.message?.includes("No test CI configured") &&
+		(!existingReview || analyzeReviewSafety(existingReview).safe) &&
+		!(
+			c.fixState[repo]?.[String(c.prNum)]?.sha === c.headSha &&
+			Number(c.fixState[repo]?.[String(c.prNum)]?.fix_commits ?? 0) > 0
+		)
+	) {
 		deps.report.push(
 			`   🤖 Dependabot CI green (${dependabotStatus.message}) — merging without AI review`,
 		)
@@ -172,7 +187,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	let already = alreadyFixed(c.fixState, repo, c.prNum, c.headSha)
 	if (dependabotStatus.state === "red") {
 		already = false
-		deps.report.push("   🔧 Dependabot CI is red — offering Claude Code a fix")
+		deps.report.push("   🔧 Dependabot CI failed — checking repair options with Claude Code")
 	}
 	const skipReason = getSkipReason(c.fixState, repo, c.prNum, c.headSha)
 	if (skipReason) {
@@ -191,7 +206,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	}
 
 	const reviewedHead = c.headSha
-	await stepAiFix(deps, c, already)
+	await stepAiFix(deps, c, already, review)
 	if (c.headSha !== reviewedHead) {
 		// A pushed fix (or concurrent author push) invalidates the old verdict.
 		c.noCodeReview = false
@@ -204,7 +219,12 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	// the Python treats that as "not a conflict" (line 2066).
 	if (c.mergeable === false) {
 		deps.report.push("   🔴 Merge conflicts")
-		await resolveConflict(deps, c, "   🔄 Head SHA updated (conflict fix pushed)", true)
+		await resolveConflict(
+			deps,
+			c,
+			"   🔄 Branch updated to a new commit (conflict fix pushed)",
+			true,
+		)
 		c.out.skipped = true
 		return c.out
 	}
@@ -306,7 +326,7 @@ export async function runTick(deps: WorkerDeps): Promise<string[]> {
 		for (const line of syncLines) report.push(line) // Python lines 1852-1853
 		if (allPrs.length) {
 			report.push(`📋 Found ${allPrs.length} open PR(s) to process`)
-			if (AI_FIX_ENABLED) report.push("   ✨ AI auto-fix: ENABLED (Claude Code)")
+			if (AI_FIX_ENABLED) report.push("   ✨ AI repair enabled (Claude Code)")
 		}
 
 		const counts: PrCounts = { merged: 0, triggered: 0, fixed: 0, skipped: 0 }

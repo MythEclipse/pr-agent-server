@@ -43,7 +43,7 @@ function LoginPage() {
 		const result = await authClient.signIn.email({ email, password })
 		setPending(false)
 		if (result.error) {
-			setError(result.error.message ?? "sign-in failed")
+			setError(result.error.message ?? "Sign-in failed. Try again.")
 			return
 		}
 		await navigate({ to: "/reviews" })
@@ -59,7 +59,7 @@ function LoginPage() {
 			callbackURL: `${window.location.origin}/reviews`,
 		})
 		if (result?.error) {
-			setError(result.error.message ?? "Google sign-in failed")
+			setError(result.error.message ?? "Google Sign-in failed. Try again.")
 			setGooglePending(false)
 		}
 	}
@@ -74,7 +74,7 @@ function LoginPage() {
 		<Card className="w-full max-w-sm">
 			<CardHeader>
 				<CardTitle>PR-Agent</CardTitle>
-				<CardDescription>Sign in to the review history.</CardDescription>
+				<CardDescription>Sign in to view PR reviews.</CardDescription>
 			</CardHeader>
 			<CardContent className="flex flex-col gap-4">
 				<Button
@@ -135,17 +135,17 @@ function describeOAuthError(code: string | undefined): string | null {
 	if (!code) return null
 	switch (code) {
 		case "access_denied":
-			return "Google sign-in was cancelled, or that Google account denied the request."
+			return "Google sign-in was cancelled or denied. Try again."
 		case "state_mismatch":
-			return "The sign-in attempt expired or was tampered with. Please try again."
+			return "This sign-in attempt expired or failed verification. Try again."
 		case "redirect_uri_mismatch":
-			return "Google rejected this app's redirect URI. It must be registered in the Google Cloud console."
+			return "Google rejected the callback URL. Ask the administrator to register it in Google Cloud."
 		case "account_not_linked":
-			return "That Google account is not linked to a user here."
+			return "This Google account is not linked to a dashboard account."
 		case "email_not_found":
 		case "not_allowed":
-			return "This account is not authorised to use this dashboard."
+			return "This account does not have access to this dashboard."
 		default:
-			return "Google sign-in failed. Please try again."
+			return "Google Sign-in failed. Try again.. Please try again."
 	}
 }

@@ -155,3 +155,36 @@ describe("getLabels pagination", () => {
 		expect(pages).toEqual([1, 2])
 	})
 })
+
+describe("renamed file contents", () => {
+	test.each([undefined, "@@ -1 +1 @@\n-old\n+new"])(
+		"loads the old path at the merge base (patch: %s)",
+		async (patch) => {
+			const provider = stubProvider({
+				pulls: {
+					listFiles: async () => ({
+						data: [
+							{
+								filename: "src/new.ts",
+								previous_filename: "src/old.ts",
+								status: "renamed",
+								patch,
+								additions: 1,
+								deletions: 1,
+							},
+						],
+					}),
+				},
+			})
+			provider.getRepoFileContent = async (path: string, ref: string) => {
+				if (path === "src/old.ts" && ref === "base") return "old"
+				if (path === "src/new.ts" && ref === HEAD) return "new"
+				return ""
+			}
+			const [diff] = await provider.getDiffFiles()
+			expect(diff.baseFile).toBe("old")
+			expect(diff.headFile).toBe("new")
+			expect(diff.patch).toBe(patch ?? "@@ -1,1 +1,1 @@\n-old\n+new")
+		},
+	)
+})

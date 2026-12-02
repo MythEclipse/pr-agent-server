@@ -35,6 +35,7 @@ build/
 # Planning files (session scratch)
 .planning/
 .tmp/
+graphify-out/
 
 # Bun TS build artifacts
 *.tsbuildinfo

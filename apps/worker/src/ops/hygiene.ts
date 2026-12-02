@@ -94,7 +94,7 @@ export async function runHygiene(deps: HygieneDeps): Promise<HygieneSummary> {
 			token: deps.token,
 		})
 		if (pulls.status !== 200 || !Array.isArray(pulls.data)) {
-			lines.push(`⚠️  ${repo}: open PRs unreadable (HTTP ${pulls.status}) — left alone`)
+			lines.push(`⚠️  ${repo}: could not read open PRs (HTTP ${pulls.status}); no changes made`)
 			continue
 		}
 
@@ -160,7 +160,7 @@ export async function runHygiene(deps: HygieneDeps): Promise<HygieneSummary> {
 			token: deps.token,
 		})
 		if (branches.status !== 200 || !Array.isArray(branches.data)) {
-			lines.push(`⚠️  ${repo}: branches unreadable (HTTP ${branches.status}) — left alone`)
+			lines.push(`⚠️  ${repo}: could not read branches (HTTP ${branches.status}); no changes made`)
 			continue
 		}
 		for (const branch of branches.data as Record<string, unknown>[]) {

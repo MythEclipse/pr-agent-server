@@ -22,6 +22,32 @@ const fakeQueue = (sink: ReviewJob[] = []) =>
 	})
 
 describe("webhook", () => {
+	test("rejects signatures made with an unconfigured secret", async () => {
+		const body = "{}"
+		const signature = `sha256=${createHmac("sha256", "").update(body).digest("hex")}`
+		const r = await handleWebhook(
+			{ ...env, webhookSecret: "" },
+			body,
+			signature,
+			"ping",
+			fakeQueue(),
+		)
+		expect(r.status).toBe(403)
+	})
+
+	test.each(["bare", "suffix", "odd hex"])("rejects malformed signature: %s", async (shape) => {
+		const body = "{}"
+		const valid = sign(body)
+		const signature = shape === "bare" ? valid.slice(7) : valid + (shape === "suffix" ? "zz" : "a")
+		const r = await handleWebhook(env, body, signature, "ping", fakeQueue())
+		expect(r.status).toBe(403)
+	})
+
+	test.each(["null", "[]", "42", '"text"'])("rejects non-object JSON: %s", async (body) => {
+		const r = await handleWebhook(env, body, sign(body), "pull_request", fakeQueue())
+		expect(r.status).toBe(400)
+	})
+
 	test("rejects a bad signature with 403", async () => {
 		const r = await handleWebhook(env, "{}", "sha256=deadbeef", "pull_request", fakeQueue())
 		expect(r.status).toBe(403)

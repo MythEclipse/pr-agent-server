@@ -6,7 +6,7 @@
 import { useSuspenseQuery } from "@tanstack/react-query"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
-import { Badge, STATUS_TONE } from "#/components/ui/badge.tsx"
+import { Badge, STATUS_LABEL, STATUS_TONE } from "#/components/ui/badge.tsx"
 import { Button } from "#/components/ui/button.tsx"
 import { Card, CardContent } from "#/components/ui/card.tsx"
 import { Input } from "#/components/ui/input.tsx"
@@ -114,7 +114,7 @@ function ReviewsPage() {
 
 			<div className="flex flex-wrap items-center gap-2">
 				<Input
-					placeholder="filter by repo"
+					placeholder="Filter by repository"
 					value={repoFilter}
 					onChange={(e) => {
 						setRepoFilter(e.target.value)
@@ -124,7 +124,7 @@ function ReviewsPage() {
 				/>
 				{STATUSES.map((s) => (
 					<Button
-						key={s || "all"}
+						key={STATUS_LABEL[s] ?? "All"}
 						variant={status === s ? "default" : "outline"}
 						size="sm"
 						onClick={() => {
@@ -132,7 +132,7 @@ function ReviewsPage() {
 							setPage(0)
 						}}
 					>
-						{s || "all"}
+						{STATUS_LABEL[s] ?? "All"}
 						{/* The count beside each filter, so a status with no rows says so
 						    instead of looking like a filter that does not work. */}
 						{s && counts ? (
@@ -158,15 +158,15 @@ function ReviewsPage() {
 							{rows.length === 0 ? (
 								<tr>
 									<td className="px-5 py-8 text-center text-slate-500" colSpan={5}>
-										<p>No reviews recorded yet.</p>
+										<p>No matching reviews.</p>
 										{/* History is written when a review RUNS, so every job
 										    completed before that was added left no row. Saying only
 										    "No reviews yet" over an empty table reads as data loss to
 										    an operator who knows reviews have happened — name the
 										    reason here instead of leaving them to guess. */}
 										<p className="mt-1 text-xs">
-											Reviews are recorded as they run. Anything reviewed before this page existed
-											has no history to show — open a PR to start it.
+											Review history starts when tracking is enabled. Earlier reviews are not
+											included. Adjust the filters or open a PR to see new reviews.
 										</p>
 									</td>
 								</tr>
@@ -184,7 +184,9 @@ function ReviewsPage() {
 											<span className="ml-2 text-xs text-slate-400">{row.kind}</span>
 										</td>
 										<td className="px-5 py-3">
-											<Badge tone={STATUS_TONE[row.status] ?? "neutral"}>{row.status}</Badge>
+											<Badge tone={STATUS_TONE[row.status] ?? "neutral"}>
+												{STATUS_LABEL[row.status] ?? row.status}
+											</Badge>
 										</td>
 										<td className="px-5 py-3 tabular-nums">{row.score ?? "—"}</td>
 										<td className="px-5 py-3 text-slate-600">

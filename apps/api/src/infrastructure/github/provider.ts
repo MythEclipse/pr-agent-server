@@ -237,7 +237,7 @@ export class GitHubProvider {
 			const avoidLoad = counterValid >= MAX_FILES_ALLOWED_FULL && patch.length > 0
 			if (!avoidLoad) {
 				newContent = await this.getRepoFileContent(filename, pr.head.sha)
-				baseContent = await this.getRepoFileContent(filename, mergeBaseSha)
+				baseContent = await this.getRepoFileContent(f.previous_filename ?? filename, mergeBaseSha)
 			}
 			if (!patch) {
 				// build diff from base/head

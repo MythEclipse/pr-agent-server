@@ -140,7 +140,7 @@ export async function resolveConflict(
 		const reached = rebaseStepAt(c.fixState, c.repo, c.prNum, c.headSha)
 		const nextIdx = reached ? REBASE_LADDER.indexOf(reached as RebaseStep) + 1 : 0
 		if (nextIdx >= REBASE_LADDER.length) {
-			deps.report.push("   ⏭️  Dependabot escalation exhausted at this SHA — leaving it to a human")
+			deps.report.push("   ⏭️  Dependabot recovery exhausted at this commit — manual review needed")
 			return
 		}
 		const step = REBASE_LADDER[nextIdx]
@@ -238,7 +238,7 @@ export async function resolveConflict(
 		}
 		const [valid] = await checkPrStillValid(deps.api, c.token, c.repo, c.prNum, c.headSha)
 		if (valid) {
-			deps.report.push("   🤖 Resolving merge conflict with Claude Code...")
+			deps.report.push("   🤖 Asking Claude Code to resolve merge conflicts…")
 			killOrphanedAgent(deps.procs, c.repo, c.prNum)
 			const { ok, summary, tipSha, commits } = await runAiFix(
 				subDeps(deps),
@@ -308,7 +308,7 @@ export async function resolveConflict(
 				// remains) or escalates to a human (budget spent).
 				const runs = bumpConflictRun(c.fixState, c.repo, c.prNum, c.headSha)
 				persist(deps, c.fixState)
-				deps.report.push(`   ⏭️  Agent pushed no conflict fix: ${summary}`)
+				deps.report.push(`   ⏭️  No conflict repair was pushed: ${summary}`)
 				const left = CONFLICT_ATTEMPT_CEILING - runs
 				deps.report.push(
 					left > 0
@@ -317,7 +317,7 @@ export async function resolveConflict(
 				)
 				return
 			}
-			deps.report.push(`   ⏭️  Conflict fix failed: ${summary}`)
+			deps.report.push(`   ⚠️  Conflict repair failed: ${summary}`)
 			// Same transient/permanent split as `stepAiFix`, and for the same reason:
 			// a gateway 4xx/5xx here would otherwise be recorded in `skip_reason` and
 			// enforced "until head SHA changes", which no conflict-resolution run will
@@ -349,7 +349,7 @@ export async function resolveConflict(
 		// head this decision was made against no longer exists. Say that rather
 		// than claiming an attempt that never ran — the next tick starts from the
 		// real head and asks the agent there.
-		deps.report.push("   ⏭️  PR changed before the conflict could be resolved — next tick retries")
+		deps.report.push("   ⏭️  PR changed before conflict repair — checking again next tick")
 		return
 	}
 	deps.report.push(giveUp)
@@ -362,7 +362,7 @@ export async function stepSafetyAndCi(deps: WorkerDeps, c: Ctx, review: string):
 	const safety = analyzeReviewSafety(review)
 	for (const reason of safety.reasons) deps.report.push(`   ${reason}`)
 	if (!safety.safe) {
-		deps.report.push(`   🔴 SAFETY BLOCKED (score: ${safety.score}/10)`)
+		deps.report.push(`   🔴 Merge blocked by review (score: ${safety.score}/10)`)
 		// Counted, because this arm used to be invisible: a block is not an
 		// `[INFRA]` failure, so nothing was written and the identical block
 		// recurred every five minutes indefinitely. Now it escalates.
@@ -370,7 +370,7 @@ export async function stepSafetyAndCi(deps: WorkerDeps, c: Ctx, review: string):
 		c.out.skipped = true
 		return true
 	}
-	deps.report.push(`   ✅ Safety score: ${safety.score}/10`)
+	deps.report.push(`   ✅ Review passed (score: ${safety.score}/10)`)
 	c.score = safety.score
 
 	const ci = await checkHeadCi(deps, c)
@@ -378,7 +378,7 @@ export async function stepSafetyAndCi(deps: WorkerDeps, c: Ctx, review: string):
 	// An unreadable gate is not a green one, and it must stop BEFORE the stale
 	// branch below — otherwise "we do not know" gets answered with a close.
 	if (ci.unknown) {
-		deps.report.push("   ⏳ CI unknown — not merging on an unverified gate; will retry next tick")
+		deps.report.push("   ⏳ Cannot verify CI — merge paused until the next tick")
 		// NOT counted. An unknown gate is transient by definition — GitHub 5xx,
 		// a rate limit, a runner registering — and the whole point of this arm
 		// is to wait it out. Counting it would pin a PR for a GitHub outage.
@@ -438,10 +438,10 @@ export async function stepSafetyAndCi(deps: WorkerDeps, c: Ctx, review: string):
 			// Reported, not closed. The worker is choosing the slow, recoverable
 			// outcome over the silent one.
 			deps.report.push(
-				`   ⏳ CI failing ${staleAge.toFixed(1)}d on a dependency bump — NOT closing it, the agent will keep fixing it`,
+				`   ⏳ Dependency PR is ${staleAge.toFixed(1)}d old with failing CI — keeping it open for repair`,
 			)
 		} else {
-			deps.report.push(`   ⛔ CI failing for ${staleAge.toFixed(1)}d — closing stale PR`)
+			deps.report.push(`   ⛔ PR is ${staleAge.toFixed(1)}d old with failing CI — closing stale PR`)
 			if (deps.dry) {
 				deps.report.push(`   🧪 dry run: would close #${c.prNum} (stale failing CI)`)
 				c.out.skipped = true
@@ -453,10 +453,10 @@ export async function stepSafetyAndCi(deps: WorkerDeps, c: Ctx, review: string):
 				c.out.skipped = true
 				return true
 			}
-			deps.report.push(`   ⚠️  Close failed HTTP ${status}`)
+			deps.report.push(`   ⚠️  Could not close PR (HTTP ${status})`)
 		}
 	}
-	deps.report.push("   ⏳ Waiting for green CI")
+	deps.report.push("   ⏳ Waiting for CI to pass")
 	// COUNTED FOR EVERY AUTHOR. This used to be dependabot-only, on the reasoning
 	// that a human PR's red CI is fixed by the author pushing — true, and the head
 	// SHA moving is the signal to retry. But leaving the counter unwritten made the
@@ -516,6 +516,10 @@ const transientMergeCause = (status: number): string | null => {
  */
 async function mergeableGate(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 	const fresh = await refetchHead(deps, c)
+	if (fresh?.state !== "open" || fresh.merged || fresh.draft || fresh.head?.sha !== c.headSha) {
+		deps.report.push("   ⏳ PR changed or is no longer ready — approval paused until the next tick")
+		return true
+	}
 	const pr = fresh as { mergeable?: unknown; mergeable_state?: unknown } | null
 	const state = strOf(pr?.mergeable_state)
 
@@ -525,7 +529,12 @@ async function mergeableGate(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 		deps.report.push(
 			`   🔴 Merge conflicts${state ? ` (mergeable_state: ${state})` : ""} — resolving before approving`,
 		)
-		await resolveConflict(deps, c, "   🔄 Head SHA updated (conflict fix pushed)", true)
+		await resolveConflict(
+			deps,
+			c,
+			"   🔄 Branch updated to a new commit (conflict fix pushed)",
+			true,
+		)
 		return true
 	}
 
@@ -533,9 +542,7 @@ async function mergeableGate(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 	// the failure this whole gate exists to prevent, so the tick ends here and
 	// the next one — seconds later — gets a real answer.
 	if (pr?.mergeable === null || pr?.mergeable === undefined) {
-		deps.report.push(
-			"   ⏳ Mergeability still computing — not approving on an unknown, retrying next tick",
-		)
+		deps.report.push("   ⏳ GitHub is checking mergeability — approval paused until the next tick")
 		await noteFailure(deps, c, "mergeability unknown (GitHub still computing)")
 		return true
 	}
@@ -555,7 +562,7 @@ export async function stepMerge(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 		return false
 	}
 
-	deps.report.push("   👍 Approving...")
+	deps.report.push("   👍 Submitting approval…")
 	if (deps.dry) {
 		deps.report.push(`   🧪 dry run: would approve and merge #${c.prNum}`)
 		return false
@@ -563,11 +570,11 @@ export async function stepMerge(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 	const approveStatus = await approvePr(deps.api, c.token, c.repo, c.prNum)
 	deps.report.push(
 		approveStatus === 200 || approveStatus === 201
-			? "   ✅ Approved!"
-			: `   ⚠️  Approve: HTTP ${approveStatus}`,
+			? "   ✅ Approval submitted"
+			: `   ⚠️  Approval failed (HTTP ${approveStatus})`,
 	)
 
-	deps.report.push("   🔀 Merging...")
+	deps.report.push("   🔀 Merging PR…")
 	const { status, data } = await mergePr(
 		{ fetchGhToken: deps.fetchGhToken },
 		deps.api,
@@ -577,7 +584,7 @@ export async function stepMerge(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 		c.headSha,
 	)
 	if (status === 200) {
-		deps.report.push(`   ✅ MERGED! SHA: ${data?.sha ?? "?"}`)
+		deps.report.push(`   ✅ PR merged — commit: ${data?.sha ?? "?"}`)
 		await deps.notify(c.repo, c.prNum, "done", `PR merged (${c.title})`, c.score, url)
 		return true
 	}
@@ -667,10 +674,10 @@ export async function stepMerge(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 			`gone: merge returned 404 (${data?.message ?? "Not Found"})`,
 		)
 		persist(deps, c.fixState)
-		deps.report.push("   ⏭️  Untracked — nothing left to merge, will not be retried")
+		deps.report.push("   ⏭️  Tracking stopped — repo or PR is gone; no further merge attempts")
 		return false
 	}
-	deps.report.push(`   ⚠️  Merge: HTTP ${status}`)
+	deps.report.push(`   ⚠️  Merge failed (HTTP ${status})`)
 	// Counted. A 4xx that is not 404/405/409 is a standing refusal — a bad merge
 	// method, a missing permission, a draft PR — and none of those clear by
 	// trying again. The head SHA cannot move for any of them, so this arm would

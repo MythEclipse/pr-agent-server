@@ -54,7 +54,7 @@ export class Report {
 					username: "PR-Agent Ops",
 					embeds: [
 						{
-							title: "🔀 PR Queue Worker Report",
+							title: "🔀 PR queue report",
 							description: report.slice(0, MAX_DESCRIPTION),
 							color: EMBED_COLOR,
 						},

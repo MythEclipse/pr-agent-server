@@ -281,24 +281,15 @@ describe("safety — detail beyond the brief table", () => {
 		expect(r.reasons).toContain("✅ No major issues")
 	})
 
-	test("a 'Key issues to review' row carrying REAL items does not buy the clear score", () => {
-		// The other direction, and the reason this cannot be a blank-row test
-		// alone: the SAME heading carries the model's findings when it has any.
-		// Live from GMW#114. A row with items must NOT be read as empty — if
-		// `readIssuesRow` stripped them to a blank it would score +2, so the
-		// assertion is the SCORE, not just the absence of a phrase.
-		//
-		// The security row is present and clean so the arithmetic isolates the ⚡
-		// row: with items the review is `unclear` (5 +2 −1 +1 = 7), and if the
-		// items were misread as an empty row it would be 9.
+	test("a findings row blocks merge even with a clean security row", () => {
 		const items =
 			"<tr><td>⚡&nbsp;<strong>Key issues to review</strong><br><br>\n\n" +
-			"**package.json\n** — \n</td></tr>\n" +
+			"parser.ts accepts invalid input and loses data\n</td></tr>\n" +
 			"<tr><td>🔒&nbsp;<strong>No security concerns identified</strong></td></tr>"
 		const r = analyzeReviewSafety(items)
-		expect(r.reasons).toContain("⚠️ Issues unclear")
-		expect(r.reasons).not.toContain("✅ No major issues")
-		expect(r.score).toBe(7)
+		expect(r.safe).toBe(false)
+		expect(r.score).toBe(0)
+		expect(r.reasons).toContain("🔴 Review findings need resolution — blocking")
 	})
 
 	test("an empty 'Recommended focus areas' row is clean too", () => {
@@ -825,7 +816,7 @@ describe("closeStaleCiPr", () => {
 		])
 		expect(calls[0].json).toEqual({ body: expect.stringContaining("**stale failing CI**") })
 		expect(calls[0].json).toEqual({
-			body: expect.stringContaining("CI has been failing for 2+ days"),
+			body: expect.stringContaining("This PR is 2+ days old and CI is failing"),
 		})
 		expect(calls[0].json).toEqual({ body: expect.stringContaining("`CI FAILED: typecheck`") })
 		expect(calls[1].json).toEqual({ state: "closed" })
@@ -861,7 +852,7 @@ describe("closeToolchainPr", () => {
 		])
 		expect(calls[0].json).toEqual({ body: expect.stringContaining("**toolchain pin violation**") })
 		expect(calls[0].json).toEqual({ body: expect.stringContaining("`typescript` 5.9.0 → 7.0.0") })
-		expect(calls[0].json).toEqual({ body: expect.stringContaining("it will **not** be merged") })
+		expect(calls[0].json).toEqual({ body: expect.stringContaining("will **not** be merged") })
 		expect(calls[1].json).toEqual({ state: "closed" })
 		expect(calls.every((c) => c.token === "tok")).toBe(true)
 		expect(r).toEqual({ status: 200, commentStatus: 200 })
@@ -899,13 +890,17 @@ describe("findReviewComment", () => {
 		// a long comment list, so a single unpaged read could not see it.
 		expect(calls).toEqual([{ method: "GET", path: commentsPath(1), token: "tok", json: undefined }])
 	})
-	test("matches a login CONTAINING the bot login", async () => {
-		// Python line 326: `if BOT_LOGIN in login` — a substring test, not equality.
+	test.each([
+		"prefix-mytheclipsebotreview-suffix",
+		"mytheclipsebotreview",
+		"mytheclipsebotreview-evil",
+	])("rejects impersonator %s", async (login) => {
+		// A normal GitHub account must not impersonate the App reviewer.
 		const { api } = recorder(() => ({
 			status: 200,
-			data: [{ user: { login: "prefix-mytheclipsebotreview-suffix" }, body: guide }],
+			data: [{ user: { login }, body: guide }],
 		}))
-		expect(await findReviewComment(api, "tok", "o/r", 7, HEAD)).toBe(guide)
+		expect(await findReviewComment(api, "tok", "o/r", 7, HEAD)).toBeNull()
 	})
 	test("a bot comment without the guide is skipped, and null is the default", async () => {
 		const { api } = recorder(() => ({
@@ -1088,6 +1083,13 @@ describe("findTrivialNoReviewMarker", () => {
 			data: [{ user: { login: "mytheclipsebotreview[bot]" }, body: marker }],
 		}))
 		expect(await findTrivialNoReviewMarker(api, "tok", "o/r", 7)).toBe(true)
+	})
+	test("rejects a trivial verdict from an impersonator", async () => {
+		const { api } = recorder(() => ({
+			status: 200,
+			data: [{ user: { login: "mytheclipsebotreview-evil" }, body: marker }],
+		}))
+		expect(await findTrivialNoReviewMarker(api, "tok", "o/r", 7)).toBe(false)
 	})
 	test("one marker alone is not enough", async () => {
 		const onlySuggestions = recorder(() => ({

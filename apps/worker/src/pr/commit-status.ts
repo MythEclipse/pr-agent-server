@@ -18,7 +18,7 @@ import type { GhClient } from "./scan.ts"
  * PR sat there forever and the report blamed a transient GitHub problem:
  *
  *   ⏳ CI unknown (⚠️ Commit status unavailable (HTTP 403)) — not spending an agent run
- *   ⏳ CI unknown — not merging on an unverified gate; will retry next tick
+ *   ⏳ Cannot verify CI — merge paused until the next tick
  *
  * It is not transient and no amount of retrying fixes it. The owner PAT carries the
  * `repo` scope, which covers commit statuses (verified: the same URL answers 200

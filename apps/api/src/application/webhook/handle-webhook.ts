@@ -4,6 +4,7 @@
 // review itself and the notifications that follow it.
 
 import { createHmac, timingSafeEqual } from "node:crypto"
+import { z } from "zod"
 import type { Config } from "../../infrastructure/config/legacy-config.ts"
 
 export type { ReviewJob } from "../queue/review-queue.ts"
@@ -36,6 +37,19 @@ export interface WebhookEnv {
 	discordAlertWebhookUrl: string
 }
 
+const webhookPayload = z.object({
+	action: z.string().optional(),
+	pull_request: z
+		.object({
+			number: z.number().int().positive().optional(),
+			state: z.string().optional(),
+			url: z.string().optional(),
+			draft: z.boolean().optional(),
+			head: z.object({ sha: z.string().optional() }).optional(),
+		})
+		.optional(),
+})
+
 export async function handleWebhook(
 	env: WebhookEnv,
 	body: string,
@@ -58,7 +72,13 @@ export async function handleWebhook(
 	if (!signatureHeader) {
 		return { status: 403, body: { error: "missing signature" } }
 	}
-	const sig = signatureHeader.replace(/^sha256=/i, "")
+	// Buffer's hex decoder silently drops invalid suffixes and odd nibbles.
+	// Validate the full wire value before decoding, and never authenticate with
+	// the public, empty key when configuration is missing.
+	if (!env.webhookSecret || !/^sha256=[0-9a-f]{64}$/i.test(signatureHeader)) {
+		return { status: 403, body: { error: "invalid signature" } }
+	}
+	const sig = signatureHeader.slice(7)
 	const expected = createHmac("sha256", env.webhookSecret).update(body).digest("hex")
 	const a = Buffer.from(sig, "hex")
 	const b = Buffer.from(expected, "hex")
@@ -70,20 +90,11 @@ export async function handleWebhook(
 		return { status: 200, body: { ok: true, ignored: true } }
 	}
 
-	let payload: {
-		action?: string
-		pull_request?: {
-			number?: number
-			state?: string
-			url?: string
-			draft?: boolean
-			labels?: { name?: string }[]
-			head?: { sha?: string }
-		}
-		installation?: { id?: number }
-	}
+	let payload: z.infer<typeof webhookPayload>
 	try {
-		payload = JSON.parse(body)
+		const parsed = webhookPayload.safeParse(JSON.parse(body))
+		if (!parsed.success) return { status: 400, body: { error: "invalid payload" } }
+		payload = parsed.data
 	} catch {
 		return { status: 400, body: { error: "invalid JSON" } }
 	}

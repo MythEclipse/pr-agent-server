@@ -136,8 +136,8 @@ export async function closeToolchainPr(
 		`whose major must stay as declared in \`package.json\` (exact pin) and ` +
 		`\`.github/dependabot.yml\` (\`ignore\` rule). The vendored Aceternity ` +
 		`components and the CI stack are validated against this major only.\n\n` +
-		`This PR is a policy violation — it will **not** be merged. ` +
-		`If the pin needs changing, do it deliberately via a regular PR.`
+		`This PR conflicts with the pinned toolchain policy and will **not** be merged. ` +
+		`To update the pin, open a regular PR that changes the policy explicitly.`
 
 	const comment = await api.request("POST", `/repos/${repo}/issues/${pr}/comments`, {
 		token,

@@ -157,7 +157,7 @@ export async function runImprove(
 	const data = { code_suggestions: all }
 	const markdown = all.length
 		? await generateSummariasedSuggestions(all, provider)
-		: "## PR Code Suggestions ✨\n\nNo suggestions found to improve this PR."
+		: "## PR Code Suggestions ✨\n\nNo suggestions found for this PR."
 
 	if (opts?.publish !== false) {
 		if (all.length) {

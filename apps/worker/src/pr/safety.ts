@@ -254,6 +254,9 @@ export function analyzeReviewSafety(body: string): SafetyResult {
 	// `unclear` exactly as it did before — this change only rescues the empty
 	// row, it does not widen what blocks.
 	const issues = readIssuesRow(body)
+	if (issues === "reported") {
+		return { safe: false, reasons: ["🔴 Review findings need resolution — blocking"], score: 0 }
+	}
 	if (issues === "clear" || ISSUES_CLEAR.test(body)) {
 		reasons.push("✅ No major issues")
 		score += 2

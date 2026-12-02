@@ -7,7 +7,7 @@
 // therefore appeared to succeed while `credentials_callback.json` was never
 // written and reviews failed later with `privateKey option is required`.
 
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
@@ -85,6 +85,10 @@ describe("setupCallback", () => {
 			slug: "pr-agent",
 		})
 
+		for (const name of ["credentials_callback.json", "private-key.pem"]) {
+			expect((await stat(join(appDir, name))).mode & 0o777).toBe(0o600)
+		}
+
 		// AND THE KEY WHERE THE PROCESS ACTUALLY READS IT.
 		//
 		// `credentials_callback.json` is read by nothing; `resolvePrivateKeyPem()`
@@ -95,6 +99,17 @@ describe("setupCallback", () => {
 		expect(await readFile(join(appDir, "private-key.pem"), "utf8")).toBe(
 			"-----BEGIN RSA PRIVATE KEY-----",
 		)
+	})
+
+	test("restricts existing credential files when replacing them", async () => {
+		for (const name of ["credentials_callback.json", "private-key.pem"]) {
+			await writeFile(join(appDir, name), "old", { mode: 0o644 })
+		}
+		stubFetch(() => Response.json({ id: 12345, pem: "new-key" }, { status: 201 }))
+		expect((await setupCallback(callbackUrl("code"), appDir))?.status).toBe(200)
+		for (const name of ["credentials_callback.json", "private-key.pem"]) {
+			expect((await stat(join(appDir, name))).mode & 0o777).toBe(0o600)
+		}
 	})
 
 	test("a 201 without a private key is an ERROR, not a success", async () => {

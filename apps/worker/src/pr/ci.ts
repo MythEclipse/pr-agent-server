@@ -401,15 +401,15 @@ export async function closeStaleCiPr(
 	// parameter is not an error here.
 	const body =
 		`⛔ Auto-closed by PR Queue Worker — **stale failing CI**.\n\n` +
-		`CI has been failing for ${STALE_CI_CLOSE_DAYS}+ days on this PR: ` +
-		`\`${ciMsg}\`. It will not be merged, and the worker would otherwise ` +
+		`This PR is ${STALE_CI_CLOSE_DAYS}+ days old and CI is failing: ` +
+		`\`${ciMsg}\`. It will not be merged while CI is failing. The worker would otherwise ` +
 		`wait on it forever.\n\n` +
 		// The wording matters. This comment used to call the PR "this dependency
 		// bump" and tell the author to open a proper PR — accurate while only
 		// dependabot PRs were ever closed, and WRONG now that the policy is
 		// inverted and this only ever fires on a human PR. Leaving the old text
 		// would tell someone their hand-written work was a dependency bump.
-		`If this change is still wanted, re-open it and fix CI, or open a new ` +
+		`To continue this change, re-open the PR and fix CI, or open a new ` +
 		`PR that passes.`
 
 	const comment = await api.request("POST", `/repos/${repo}/issues/${pr}/comments`, {

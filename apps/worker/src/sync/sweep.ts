@@ -102,7 +102,7 @@ export async function sweepForks(
 		// Verification runs before this sweep. A watch retained after an outage
 		// or failed rollback must not be overwritten by another upstream merge.
 		if (pendingVerify(state[fork])?.sha) {
-			lines.push(`   ⏳ ${fork}: waiting for the previous sync's CI watch`)
+			lines.push(`   ⏳ ${fork}: waiting for CI verification of the previous sync`)
 			continue
 		}
 
@@ -120,7 +120,7 @@ export async function sweepForks(
 			fetchGhToken: deps.fetchGhToken,
 		})
 		if (!info) {
-			lines.push(`🔁 ${fork}: upstream comparison unavailable — will retry`)
+			lines.push(`🔁 ${fork}: could not compare with upstream; will retry`)
 			continue // Python lines 1762-1763
 		}
 		const [mergeCount, divergence, upstreamSha] = info

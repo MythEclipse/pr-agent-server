@@ -39,7 +39,15 @@ function harness(mergeStatus: number, message = "Not Found") {
 			request: async () => {
 				const first = call++ === 0
 				return first
-					? { status: 200, data: { mergeable: true, mergeable_state: "clean" } }
+					? {
+							status: 200,
+							data: {
+								state: "open",
+								head: { sha: HEAD },
+								mergeable: true,
+								mergeable_state: "clean",
+							},
+						}
 					: { status: mergeStatus, data: { message } }
 			},
 		},
@@ -96,7 +104,7 @@ describe("stepMerge — a 404 means the PR is GONE, not refused", () => {
 		// Persisted immediately, not left for a later tick that may never come.
 		expect(saved).toHaveLength(1)
 		expect(report.join("\n")).toContain("no longer exists")
-		expect(report.join("\n")).toContain("Untracked")
+		expect(report.join("\n")).toContain("Tracking stopped")
 	})
 
 	test("never says it is retrying next tick", async () => {

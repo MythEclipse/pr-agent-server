@@ -58,4 +58,4 @@ export function isEmailAllowed(
  * whether the address exists, and must not name who IS allowed — a sign-in page
  * that leaks the operator's address is a phishing target list.
  */
-export const NOT_ALLOWED_MESSAGE = "This account is not authorised to use this dashboard."
+export const NOT_ALLOWED_MESSAGE = "This account does not have access to this dashboard."

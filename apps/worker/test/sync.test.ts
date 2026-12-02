@@ -1246,7 +1246,7 @@ describe("group 9 · verifyPendingSyncs", () => {
 		const state = pendingState(1_700_000_000 - 7 * 3600)
 		const lines = await verifyPendingSyncs(h.deps, state, { "f/x": "tok" })
 		expect(h.reverts).toHaveLength(0)
-		expect(lines.some((l) => l.includes("keeping it, stopping the watch"))).toBe(true)
+		expect(lines.some((l) => l.includes("keeping the merge and stopping CI monitoring"))).toBe(true)
 		expect(state["f/x"].pending_verify).toBeNull()
 	})
 

@@ -512,10 +512,12 @@ export async function reportSkipNotice(deps: WorkerDeps, c: Ctx, reason: string)
  * "Head SHA updated" lines, so the wording is the caller's.
  */
 export async function refetchHead(deps: WorkerDeps, c: Ctx): Promise<any | null> {
-	const { data } = await deps.api.request("GET", `/repos/${c.repo}/pulls/${c.prNum}`, {
+	const { status, data } = await deps.api.request("GET", `/repos/${c.repo}/pulls/${c.prNum}`, {
 		token: c.token,
 	})
-	return data !== null && typeof data === "object" && !Array.isArray(data) ? data : null
+	return status === 200 && data !== null && typeof data === "object" && !Array.isArray(data)
+		? data
+		: null
 }
 
 /** A fresh sha counts only when the PR actually moved — line 1970's guard. */

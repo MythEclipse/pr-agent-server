@@ -106,7 +106,7 @@ describe("every reader of the combined status gets the PAT", () => {
 	 * A STATIC check, because the bug it prevents was a MISSING ARGUMENT at one of
 	 * five call sites. Measured live: the fix loop printed
 	 *
-	 *   ✅ CI already green (✅ 1 checks green) — no fix needed, going to the merge gate
+	 *   ✅ CI passed (✅ 1 checks green) — no repair needed; checking merge readiness
 	 *   🧪 CI: ⚠️ Commit status unavailable (HTTP 403) — no owner PAT was available
 	 *
 	 * — two gates, one credential, opposite verdicts, and the merge gate was the one

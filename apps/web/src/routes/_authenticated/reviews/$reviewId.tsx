@@ -4,7 +4,7 @@
 
 import { useSuspenseQuery } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { Badge, STATUS_TONE } from "#/components/ui/badge.tsx"
+import { Badge, STATUS_LABEL, STATUS_TONE } from "#/components/ui/badge.tsx"
 import { Button } from "#/components/ui/button.tsx"
 import { Card, CardContent, CardHeader, CardTitle } from "#/components/ui/card.tsx"
 import { formatWhen } from "#/libs/format-when.ts"
@@ -48,17 +48,19 @@ function ReviewDetail() {
 						{row.owner}/{row.repo} #{row.pr}
 					</h1>
 				</div>
-				<Badge tone={STATUS_TONE[row.status] ?? "neutral"}>{row.status}</Badge>
+				<Badge tone={STATUS_TONE[row.status] ?? "neutral"}>
+					{STATUS_LABEL[row.status] ?? row.status}
+				</Badge>
 			</header>
 
 			<Card>
 				<CardHeader>
-					<CardTitle>Metadata</CardTitle>
+					<CardTitle>Review details</CardTitle>
 				</CardHeader>
 				<CardContent>
 					<dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4">
 						<div>
-							<dt className="text-slate-500">Kind</dt>
+							<dt className="text-slate-500">Tool</dt>
 							<dd>{row.kind}</dd>
 						</div>
 						<div>
@@ -83,7 +85,7 @@ function ReviewDetail() {
 							</dd>
 						</div>
 						<div>
-							<dt className="text-slate-500">Head SHA</dt>
+							<dt className="text-slate-500">Reviewed commit</dt>
 							<dd className="truncate font-mono text-xs">{row.headSha?.slice(0, 12) ?? "—"}</dd>
 						</div>
 						<div>
@@ -113,7 +115,7 @@ function ReviewDetail() {
 			{row.error ? (
 				<Card className="border-red-200">
 					<CardHeader>
-						<CardTitle className="text-red-700">Error</CardTitle>
+						<CardTitle className="text-red-700">Review failed</CardTitle>
 					</CardHeader>
 					<CardContent>
 						<pre className="overflow-x-auto text-sm whitespace-pre-wrap text-red-700">
@@ -131,7 +133,13 @@ function ReviewDetail() {
 					{row.markdown ? (
 						<pre className="overflow-x-auto text-sm whitespace-pre-wrap">{row.markdown}</pre>
 					) : (
-						<p className="text-sm text-slate-500">No review body recorded.</p>
+						<p className="text-sm text-slate-500">
+							{row.status === "queued"
+								? "Queued for review. Results will appear here when the review finishes."
+								: row.status === "running"
+									? "Review in progress. This page updates automatically."
+									: "No review content was recorded."}
+						</p>
 					)}
 				</CardContent>
 			</Card>
@@ -148,7 +156,7 @@ function ReviewDetail() {
 						)
 					}}
 				>
-					Open PR on GitHub
+					View PR on GitHub
 				</Button>
 			</div>
 		</div>

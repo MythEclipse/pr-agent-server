@@ -205,12 +205,9 @@ export async function findReviewComment(
 	const comments = await listAllComments(api, token, repo, pr)
 	let found: string | null = null
 	for (const c of comments) {
-		// SUBSTRING test, as Python line 326: GitHub's App login is
-		// `mytheclipsebotreview[bot]`, so equality against the bare login would
-		// never match. NOT `in`: JavaScript's `in` is the property-existence
-		// operator and THROWS a TypeError on a string primitive, where Python's
-		// `in` is a substring test. `includes` is the equivalent.
-		if (loginOf(c).includes(BOT_LOGIN)) {
+		// Only GitHub's reserved App bot login can supply review evidence.
+		// Substring matching also trusts ordinary accounts with similar names.
+		if (loginOf(c).toLowerCase() === `${BOT_LOGIN}[bot]`) {
 			const body = bodyOf(c)
 			if (!body.includes("PR Reviewer Guide")) continue
 			const reviewed = reviewHeadShaOf(body)
@@ -253,7 +250,7 @@ export async function findTrivialNoReviewMarker(
 ): Promise<boolean> {
 	const comments = await listAllComments(api, token, repo, pr)
 	for (const c of comments) {
-		if (loginOf(c).includes(BOT_LOGIN)) {
+		if (loginOf(c).toLowerCase() === `${BOT_LOGIN}[bot]`) {
 			const body = bodyOf(c)
 			if (body.includes("PR Code Suggestions") && body.includes("No code suggestions found")) {
 				return true

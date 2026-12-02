@@ -81,7 +81,7 @@ export async function runTriage(deps: TriageDeps): Promise<TriageSummary> {
 			token: deps.token,
 		})
 		if (pulls.status !== 200 || !Array.isArray(pulls.data)) {
-			lines.push(`⚠️  ${repo}: open PRs unreadable (HTTP ${pulls.status}) — left alone`)
+			lines.push(`⚠️  ${repo}: could not read open PRs (HTTP ${pulls.status}); no changes made`)
 			continue
 		}
 
@@ -125,7 +125,9 @@ export async function runTriage(deps: TriageDeps): Promise<TriageSummary> {
 					),
 				]
 				if (runIds.length === 0) {
-					lines.push(`⚠️  ${repo}#${number}: flaky-looking failure but no workflow run to re-run`)
+					lines.push(
+						`⚠️  ${repo}#${number}: failure may be transient, but no workflow run is available to retry`,
+					)
 					continue
 				}
 				if (deps.dry) {
@@ -171,15 +173,15 @@ export async function runTriage(deps: TriageDeps): Promise<TriageSummary> {
 
 			const body = [
 				marker,
-				"### CI is red on this fix",
+				"### CI failed on this fix",
 				"",
 				...failed.map(
 					(check) =>
 						`- **${check.name ?? "check"}** — \`${check.conclusion}\`${check.details_url ? ` ([log](${check.details_url}))` : ""}`,
 				),
 				"",
-				"The failure does not look transport-shaped, so it was not re-run automatically: " +
-					"something in the change (or the repository) has to be fixed first.",
+				"This failure does not appear to be a network issue, so it was not retried automatically: " +
+					"fix the cause in this change or the repository before retrying.",
 			].join("\n")
 
 			if (deps.dry) {

@@ -30,6 +30,10 @@ export const SYNC_STATE_FILE = "/tmp/pr-queue-sync-state.json"
 
 /** Per-PR record. `skip_reason` is absent (not null) when there is no skip. */
 export interface PrEntry {
+	repair_sha?: string
+	repair_runs?: number
+	/** Unix seconds: allow another bounded repair batch after this time. */
+	repair_after?: number
 	sha?: string
 	skip_reason?: string
 	notified?: boolean

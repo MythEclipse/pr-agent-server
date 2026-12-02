@@ -103,9 +103,15 @@ export function startLegacyRoutes(app: Hono, deps: LegacyRouteDeps): void {
 			const summary = String(body.summary || "")
 			const score = String(body.score || "")
 			const url = String(body.url || "")
+			const statusLabel: Record<string, string> = {
+				done: "Completed",
+				failed: "Failed",
+				retry: "Retry pending",
+				skipped: "Skipped",
+			}
 			const content =
-				`Review ${status} for ${repo}#${prNum}` +
-				(score ? ` — score ${score}` : "") +
+				`PR ${repo}#${prNum} — ${statusLabel[status] ?? status}` +
+				(score ? ` · score ${score}` : "") +
 				`\n${summary}\n${url}`
 			if (fullEnv.discordWebhookUrl) {
 				void sendDiscord(fullEnv.discordWebhookUrl, content).catch(() => {})

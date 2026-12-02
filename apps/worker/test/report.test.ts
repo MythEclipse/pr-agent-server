@@ -76,7 +76,7 @@ describe("Report", () => {
 		const body = JSON.parse(String(calls[0].init?.body))
 		expect(body.username).toBe("PR-Agent Ops")
 		expect(body.embeds).toHaveLength(1)
-		expect(body.embeds[0].title).toBe("🔀 PR Queue Worker Report")
+		expect(body.embeds[0].title).toBe("🔀 PR queue report")
 		expect(body.embeds[0].description).toBe("a\nb")
 		expect(body.embeds[0].color).toBe(0x5865f2)
 	})

@@ -105,7 +105,7 @@ export async function verifyPendingSyncs(
 		if (age > cfg.verify_ci_max_age_h * 3600) {
 			lines.push(
 				`   ⌛ ${fork}: merge ${pending.sha.slice(0, 8)} unverified for ` +
-					`${(age / 3600).toFixed(1)}h — keeping it, stopping the watch`,
+					`${(age / 3600).toFixed(1)}h — keeping the merge and stopping CI monitoring`,
 			)
 			entry.pending_verify = null
 			deps.saveState(state)
@@ -119,7 +119,7 @@ export async function verifyPendingSyncs(
 		)
 		const tip = asObject(tipResult.data)?.sha
 		if (tipResult.status !== 200 || typeof tip !== "string" || !tip) {
-			lines.push(`   ⏳ ${fork}: branch tip unavailable — keeping the CI watch`)
+			lines.push(`   ⏳ ${fork}: could not read the branch tip; CI monitoring continues`)
 			continue
 		}
 
@@ -140,7 +140,7 @@ export async function verifyPendingSyncs(
 			complete,
 		} = await listCheckRuns(deps.api, token, fork, pending.sha)
 		if (status !== 200 || !complete) {
-			lines.push(`   ⏳ ${fork}: CI list unavailable or incomplete — keeping the CI watch`)
+			lines.push(`   ⏳ ${fork}: could not read the complete CI list; CI monitoring continues`)
 			continue
 		}
 		const failed = checks.filter(

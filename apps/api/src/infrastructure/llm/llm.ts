@@ -260,9 +260,9 @@ export async function chatCompletion(opts: {
 
 	const controller = new AbortController()
 	const timeout = setTimeout(() => controller.abort(), cfg.aiTimeoutMs || 600000)
-	if (opts.signal) {
-		opts.signal.addEventListener("abort", () => controller.abort(), { once: true })
-	}
+	const onAbort = () => controller.abort(opts.signal?.reason)
+	if (opts.signal?.aborted) onAbort()
+	else opts.signal?.addEventListener("abort", onAbort, { once: true })
 
 	try {
 		const resp = await fetch(`${cfg.llm.baseUrl}/chat/completions`, {
@@ -277,12 +277,15 @@ export async function chatCompletion(opts: {
 		})
 
 		if (!resp.ok) {
-			let detail = ""
+			// Consume the body once. A failed json() has already drained it,
+			// so a second text() would hide the HTTP status and prevent retries.
+			const raw = await resp.text()
+			let detail = raw
 			try {
-				const errJson = (await resp.json()) as { error?: { message?: string } }
-				detail = errJson.error?.message || ""
+				const errJson = JSON.parse(raw) as { error?: { message?: string } } | null
+				detail = errJson?.error?.message || raw
 			} catch {
-				detail = await resp.text()
+				// Plain-text and HTML gateway errors still carry a useful status.
 			}
 			throw new Error(`LLM request failed (${resp.status}): ${detail || resp.statusText}`)
 		}
@@ -322,5 +325,6 @@ export async function chatCompletion(opts: {
 		}
 	} finally {
 		clearTimeout(timeout)
+		opts.signal?.removeEventListener("abort", onAbort)
 	}
 }

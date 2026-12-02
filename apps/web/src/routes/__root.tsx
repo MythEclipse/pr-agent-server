@@ -11,7 +11,9 @@ export interface IRouterContext {
 export const Route = createRootRouteWithContext<IRouterContext>()({
 	component: RootComponent,
 	notFoundComponent: () => (
-		<div className="flex min-h-screen items-center justify-center text-slate-600">Not found</div>
+		<div className="flex min-h-screen items-center justify-center text-slate-600">
+			Page not found
+		</div>
 	),
 })
 
