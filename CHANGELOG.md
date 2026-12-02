@@ -1,3 +1,10 @@
+## [1.13.13](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.12...v1.13.13) (2026-12-02)
+
+
+### Bug Fixes
+
+* **worker:** gate merges on review findings and bound repair attempts ([6879518](https://github.com/MythEclipse/pr-agent-server/commit/6879518e3797bf0e8e9a5d11ce7dc683a8d30fbb))
+
 ## [1.13.12](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.11...v1.13.12) (2026-12-02)
 
 
