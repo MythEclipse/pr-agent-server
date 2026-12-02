@@ -21,6 +21,7 @@
 
 import { spawnSync } from "node:child_process"
 import { readdirSync, rmSync, statfsSync, statSync } from "node:fs"
+import { dirname } from "node:path"
 
 /** What the guard needs from the filesystem and the process runner. */
 export type DiskGuardDeps = {
@@ -223,19 +224,55 @@ export function parseDuOutput(text: string): { path: string; bytes: number }[] {
 	return parsed
 }
 
+/**
+ * Bytes free and total for a path that may not exist yet.
+ *
+ * `statfsSync` THROWS `ENOENT` for a missing path — it does not answer for the
+ * filesystem the path would be created on. That is what took the worker down on
+ * 2026-12-02: `/tmp` here is a tmpfs, so the workdir base disappears on reboot,
+ * the guard runs on every tick BEFORE any clone creates it, and every tick after
+ * a reboot died with `ENOENT: statfs '/tmp/pr-queue-work'`. The unit went to
+ * `failed` and no tick ever ran.
+ *
+ * So walk UP to the nearest ancestor that does exist and measure that. It is the
+ * filesystem the base would be created on, which is the question the guard is
+ * actually asking. Do not return zeros for a missing path: `totalBytes === 0`
+ * makes `pct()` report 0%, which silently disables the guard on exactly the box
+ * that is out of space.
+ *
+ * The walk stops at the first existing ancestor, so a base that IS a mount point
+ * is still measured as itself rather than as its parent.
+ */
+function usageOf(path: string): { freeBytes: number; totalBytes: number } {
+	let target = path
+	// Bounded by path depth; a relative path with no existing component falls
+	// back to "." which always exists.
+	for (;;) {
+		try {
+			const s = statfsSync(target)
+			return {
+				freeBytes: Number(s.bavail) * Number(s.bsize),
+				totalBytes: Number(s.blocks) * Number(s.bsize),
+			}
+		} catch (err) {
+			// Only a MISSING path is a reason to look at the parent. Anything else
+			// (EACCES, EIO) is a real problem and must not be silently answered with
+			// a different directory's numbers.
+			if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err
+			const parent = dirname(target)
+			if (parent === target) throw err
+			target = parent
+		}
+	}
+}
+
 /** The real dependencies. Kept here so callers cannot drift from the guard. */
 export function nodeDiskDeps(
 	exec: (argv: string[]) => { code: number },
 	log: (line: string) => void,
 ): DiskGuardDeps {
 	return {
-		usage: (path) => {
-			const s = statfsSync(path)
-			return {
-				freeBytes: Number(s.bavail) * Number(s.bsize),
-				totalBytes: Number(s.blocks) * Number(s.bsize),
-			}
-		},
+		usage: usageOf,
 		list: (path) => {
 			try {
 				return readdirSync(path, { withFileTypes: true }).map((d) => {

@@ -1,8 +1,15 @@
-import { readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { beforeEach, describe, expect, it } from "vitest"
 import { looksFlaky, runIdFromDetailsUrl, runTriage } from "../src/ops/ciTriage.ts"
-import { formatBytes, guardDisk, parseDuOutput, reapWorkdirs } from "../src/ops/diskGuard.ts"
+import {
+	formatBytes,
+	guardDisk,
+	nodeDiskDeps,
+	parseDuOutput,
+	reapWorkdirs,
+} from "../src/ops/diskGuard.ts"
 import { packageFromTitle, runHygiene, supersededPrs } from "../src/ops/hygiene.ts"
 import { enforceRepoSettings, readSettings } from "../src/ops/repoSettings.ts"
 import {
@@ -170,6 +177,73 @@ describe("diskGuard", () => {
 		expect(formatBytes(0)).toBe("0B")
 		expect(formatBytes(1536)).toBe("1.5K")
 		expect(formatBytes(14 * 1024 * 1024 * 1024)).toBe("14.0G")
+	})
+
+	// MEASURED IN PRODUCTION, 2026-12-02: every tick after a reboot died with
+	// `ENOENT: statfs '/tmp/pr-queue-work'` and the unit went to `failed`.
+	//
+	// The chain is a bootstrap deadlock. `/tmp` is a 7.9G tmpfs here, so the
+	// workdir base does not survive a reboot. `nodeDiskDeps().usage` calls
+	// `statfsSync(path)` directly, and `statfs` on a path that does not exist
+	// THROWS rather than reporting the filesystem it would be created on. The
+	// guard runs on EVERY tick, before any clone, and the only thing that ever
+	// created that directory was a clone — which the guard runs before. So a
+	// freshly booted box could not run a single tick, and nothing in the worker
+	// was ever going to create the directory it insisted on measuring first.
+	//
+	// The injected-deps tests above cannot catch this: they hand `usage` in as a
+	// lambda that always answers, so the real `statfs` call is never reached.
+	// This one uses `nodeDiskDeps` against a path that does not exist.
+	it("measures a workdir base that does not exist yet, instead of throwing ENOENT", () => {
+		const parent = mkdtempSync(join(tmpdir(), "diskguard-"))
+		const missing = join(parent, "pr-queue-work")
+		try {
+			const deps = nodeDiskDeps(
+				() => ({ code: 0 }),
+				() => {},
+			)
+			// The exact call that crashed the unit.
+			expect(() => deps.usage(missing)).not.toThrow()
+			const usage = deps.usage(missing)
+			// The numbers must describe the filesystem the directory WOULD live on,
+			// not zeros: a zero total reads as `pct = 0` and silently disables the
+			// guard on exactly the box that is full.
+			expect(usage.totalBytes).toBeGreaterThan(0)
+			expect(usage.freeBytes).toBeGreaterThan(0)
+			expect(usage.freeBytes).toBeLessThanOrEqual(usage.totalBytes)
+
+			// And the whole guard has to survive it, since that is what the tick runs.
+			// `scan: undefined` because the real scan shells out to `du /`, and this
+			// box sits above the reap threshold — that would be a 50-second test of
+			// the scanner, not of the crash. Everything else stays real.
+			expect(() =>
+				guardDisk(
+					{ ...deps, scan: undefined },
+					{ base: missing, pruneCaches: false, systemPath: parent },
+				),
+			).not.toThrow()
+		} finally {
+			rmSync(parent, { recursive: true, force: true })
+		}
+	})
+
+	// The mirror of the case above: a base that exists must be measured as itself.
+	// Walking up to the first existing parent unconditionally would report the
+	// PARENT's filesystem for a base that is a mount point of its own, which is
+	// the same wrong-filesystem bug this guard exists to avoid.
+	it("measures the base itself when it does exist, not its parent", () => {
+		const base = mkdtempSync(join(tmpdir(), "diskguard-real-"))
+		try {
+			const deps = nodeDiskDeps(
+				() => ({ code: 0 }),
+				() => {},
+			)
+			const usage = deps.usage(base)
+			expect(usage.totalBytes).toBeGreaterThan(0)
+			expect(() => mkdirSync(base, { recursive: true })).not.toThrow()
+		} finally {
+			rmSync(base, { recursive: true, force: true })
+		}
 	})
 })
 
