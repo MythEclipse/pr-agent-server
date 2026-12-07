@@ -3108,6 +3108,15 @@ describe("post-fix review and CI gates", () => {
 })
 
 describe("merge gate revalidates the reviewed PR", () => {
+	test("pins the approval to the same reviewed commit as the merge", async () => {
+		const h = harness({ comments: [reviewComment(SAFE_REVIEW)] })
+		const out = await processPr(h.deps, ctx)
+		expect(out.merged).toBe(true)
+		expect(
+			h.calls.find((call) => call.method === "POST" && call.path.endsWith("/reviews"))?.json,
+		).toMatchObject({ event: "APPROVE", commit_id: HEAD })
+	})
+
 	test.each([
 		{ head: { sha: "b".repeat(40) }, state: "open" },
 		{ head: { sha: HEAD }, state: "closed" },
@@ -3126,6 +3135,19 @@ describe("merge gate revalidates the reviewed PR", () => {
 })
 
 describe("repair blockers before auto-merge", () => {
+	test("does not repair a PR converted to draft after the scan", async () => {
+		const h = harness({
+			comments: [reviewComment(SAFE_REVIEW)],
+			checkRuns: RED_FOR_FIX,
+			pullReply: { status: 200, data: makePr({ draft: true }) },
+		})
+		const out = await processPr(h.deps, ctx)
+		expect(h.agentPosts).toHaveLength(0)
+		expect(out.fixed).toBe(false)
+		expect(approves(h.calls)).toBe(0)
+		expect(merges(h.calls)).toBe(0)
+	})
+
 	test("fixes a security finding even when CI is green and includes the finding in the prompt", async () => {
 		const finding = "## PR Reviewer Guide\n🔒 Security concerns: SQL injection in parser.ts"
 		const h = harness({ comments: [reviewComment(finding)], agentCommits: 0 })
@@ -3176,6 +3198,36 @@ describe("repair blockers before auto-merge", () => {
 		for (let i = 0; i < 5; i++) await processPr(h.deps, ctx)
 		expect(h.agentPosts).toHaveLength(3)
 		expect(merges(h.calls)).toBe(0)
+	})
+})
+
+describe("conflict resolution budget", () => {
+	test("stops timeout retries at the shared budget ceiling without pinning the PR", async () => {
+		const pr = makePr({ mergeable: false })
+		const h = harness({
+			comments: [reviewComment(SAFE_REVIEW)],
+			agent: [{ ok: false, snippet: "[INFRA] Claude Code timed out after 1800s" }],
+			pullReply: { status: 200, data: pr },
+		})
+		for (let i = 0; i < AI_FIX_BUDGET_CEILING + 2; i++) {
+			await processPr(h.deps, { ...ctx, pr })
+		}
+		expect(h.agentPosts).toHaveLength(AI_FIX_BUDGET_CEILING)
+		expect(h.fixState[REPO][String(PR_NUM)].budget_runs).toBe(AI_FIX_BUDGET_CEILING)
+		expect(h.fixState[REPO][String(PR_NUM)].skip_reason).toBeUndefined()
+		expect(merges(h.calls)).toBe(0)
+
+		// External recovery at the same head must still permit a merge.
+		const originalRequest = h.deps.api.request
+		h.deps.api.request = async (method, path, options) => {
+			if (method === "GET" && /\/pulls\/\d+$/.test(path)) {
+				return { status: 200, data: makePr() }
+			}
+			return originalRequest(method, path, options)
+		}
+		const recovered = await processPr(h.deps, ctx)
+		expect(recovered.merged).toBe(true)
+		expect(h.agentPosts).toHaveLength(AI_FIX_BUDGET_CEILING)
 	})
 })
 

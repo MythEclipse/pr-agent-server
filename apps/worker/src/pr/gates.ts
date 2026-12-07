@@ -19,6 +19,7 @@
  */
 
 import {
+	budgetRunCount,
 	bumpAttempt,
 	bumpBudgetRun,
 	bumpConflictRun,
@@ -232,6 +233,13 @@ export async function resolveConflict(
 	}
 
 	if (AI_FIX_ENABLED) {
+		const budgetRuns = budgetRunCount(c.fixState, c.repo, c.prNum, c.headSha)
+		if (budgetRuns >= AI_FIX_BUDGET_CEILING) {
+			deps.report.push(
+				`   ⏭️  Conflict repair budget spent ${budgetRuns}× at this SHA — needs a human`,
+			)
+			return
+		}
 		if (deps.dry) {
 			deps.report.push("   🧪 dry run: would ask the agent to resolve the merge conflict")
 			return
@@ -327,7 +335,9 @@ export async function resolveConflict(
 				const runs = bumpBudgetRun(c.fixState, c.repo, c.prNum, c.headSha)
 				persist(deps, c.fixState)
 				deps.report.push(
-					`   🔁 Agent exhausted its budget (${runs}/${AI_FIX_BUDGET_CEILING} at this SHA — retrying next tick)`,
+					runs < AI_FIX_BUDGET_CEILING
+						? `   🔁 Agent exhausted its budget (${runs}/${AI_FIX_BUDGET_CEILING} at this SHA — retrying next tick)`
+						: `   ⏭️  Conflict repair budget spent (${runs}/${AI_FIX_BUDGET_CEILING}) — needs a human`,
 				)
 				return
 			}
@@ -567,7 +577,7 @@ export async function stepMerge(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 		deps.report.push(`   🧪 dry run: would approve and merge #${c.prNum}`)
 		return false
 	}
-	const approveStatus = await approvePr(deps.api, c.token, c.repo, c.prNum)
+	const approveStatus = await approvePr(deps.api, c.token, c.repo, c.prNum, c.headSha)
 	deps.report.push(
 		approveStatus === 200 || approveStatus === 201
 			? "   ✅ Approval submitted"

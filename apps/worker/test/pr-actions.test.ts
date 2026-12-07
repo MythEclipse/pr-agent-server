@@ -1213,6 +1213,19 @@ describe("checkPrStillValid", () => {
 		})
 	})
 
+	test("a PR converted to draft is invalid even at the same head", async () => {
+		const { api } = fakeApi(() => ({
+			status: 200,
+			data: { state: "open", draft: true, head: { sha: "sha" }, mergeable: true },
+		}))
+		expect(await checkPrStillValid(api, "t", REPO, PR, "sha")).toEqual([
+			false,
+			"",
+			undefined,
+			"PR was converted to draft",
+		])
+	})
+
 	test("an unchanged head is valid and carries the mergeable flag", async () => {
 		const r = await checkPrStillValid(
 			fakeApi(() => ({
@@ -1369,20 +1382,24 @@ describe("repoHasBunLock", () => {
 })
 
 describe("approvePr", () => {
-	test("posts an APPROVE review and returns the status", async () => {
+	test("posts an APPROVE review for the checked commit and returns the status", async () => {
 		const { api, calls } = fakeApi(() => ({ status: 201, data: { id: 1 } }))
-		expect(await approvePr(api, "tok", REPO, PR)).toBe(201)
+		expect(await approvePr(api, "tok", REPO, PR, "checked-sha")).toBe(201)
 		expect(calls[0]).toEqual({
 			method: "POST",
 			path: "/repos/owner/repo/pulls/7/reviews",
 			token: "tok",
-			json: { event: "APPROVE", body: "✅ Auto-approved by PR Queue Worker." },
+			json: {
+				event: "APPROVE",
+				body: "✅ Auto-approved by PR Queue Worker.",
+				commit_id: "checked-sha",
+			},
 		})
 	})
 
 	test("a failed approval returns its status, not a throw", async () => {
 		const { api } = fakeApi(() => ({ status: 0, data: {} }))
-		expect(await approvePr(api, "tok", REPO, PR)).toBe(0)
+		expect(await approvePr(api, "tok", REPO, PR, "checked-sha")).toBe(0)
 	})
 })
 

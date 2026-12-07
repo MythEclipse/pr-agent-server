@@ -38,16 +38,19 @@ export type MergeDeps = {
  * public PR as an approval comment, and GitHub shows it beside the reviewer's
  * name. Returns the status only — the response body is discarded in the Python
  * (`status, _ = gh_api(...)`) and carries nothing the caller uses.
+ * Pin the review to the checked commit so a concurrent push cannot receive an
+ * approval based on the previous head's review and CI results.
  */
 export async function approvePr(
 	api: GhClient,
 	token: string,
 	repo: string,
 	pr: number,
+	sha: string,
 ): Promise<number> {
 	const { status } = await api.request("POST", `/repos/${repo}/pulls/${pr}/reviews`, {
 		token,
-		json: { event: "APPROVE", body: "✅ Auto-approved by PR Queue Worker." },
+		json: { event: "APPROVE", body: "✅ Auto-approved by PR Queue Worker.", commit_id: sha },
 	})
 	return status // Python line 458
 }

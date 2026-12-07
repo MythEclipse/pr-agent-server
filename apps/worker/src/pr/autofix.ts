@@ -193,6 +193,9 @@ export async function checkPrStillValid(
 	if (data.state !== "open" || data.merged) {
 		return [false, "", undefined, "PR was closed/merged"] // line 819
 	}
+	if (data.draft) {
+		return [false, "", undefined, "PR was converted to draft"]
+	}
 	// `data.head?.sha` guarded by a type check — Python's
 	// `data.get("head", {}).get("sha", "")`, plus a `head: null` where the Python
 	// would RAISE. A deliberate safe divergence on a shape GitHub does not send.
