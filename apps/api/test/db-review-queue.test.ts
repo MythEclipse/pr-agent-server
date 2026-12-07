@@ -19,6 +19,36 @@ const job: TQueueJob = {
 }
 
 describe("DB queue completion recovery", () => {
+	test("fills a freed slot while another review is still running", async () => {
+		vi.useFakeTimers()
+		let release = () => {}
+		try {
+			const pending = [1, 2, 3].map((pr) => ({ ...job, id: pr, pr, key: `o/r#${pr}` }))
+			const run = vi.fn(async (item: { pr: number }) => {
+				if (item.pr === 1)
+					await new Promise<void>((resolve) => {
+						release = resolve
+					})
+			})
+			const store: QueueRepository = {
+				enqueue: async () => ({ job, deduped: false }),
+				claimDue: async (limit) => pending.splice(0, limit),
+				complete: async () => ({ rerun: false }),
+				requeueInterrupted: async () => 0,
+				requeueFailed: async () => 0,
+				stats: async () => ({ pending: pending.length, running: 0, done: 0, failed: 0 }),
+			}
+			const queue = makeDbReviewQueue({ store, concurrency: 2, run, pollIntervalMs: 1000 })
+			await queue.enqueue({ owner: "o", repo: "r", pr: 1 })
+			await vi.advanceTimersByTimeAsync(1)
+			expect(run.mock.calls.map(([item]) => item.pr)).toEqual([1, 2, 3])
+		} finally {
+			release()
+			await vi.advanceTimersByTimeAsync(1)
+			vi.useRealTimers()
+		}
+	})
+
 	for (const fails of [false, true]) {
 		test(`retries persistence without replaying a ${fails ? "failed" : "successful"} review`, async () => {
 			vi.useFakeTimers()

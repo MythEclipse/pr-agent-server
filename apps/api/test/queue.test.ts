@@ -4,6 +4,53 @@ import { ReviewQueue } from "../src/application/queue/review-queue.ts"
 const tick = () => new Promise((r) => setTimeout(r, 5))
 
 describe("ReviewQueue", () => {
+	test("coalesces pending deliveries into one review of the latest head", async () => {
+		let release = () => {}
+		const heads: (string | undefined)[] = []
+		const q = new ReviewQueue({
+			run: async (job) => {
+				if (job.pr === 1)
+					await new Promise<void>((resolve) => {
+						release = resolve
+					})
+				else heads.push(job.headSha)
+			},
+		})
+		q.enqueue({ owner: "o", repo: "r", pr: 1 })
+		q.enqueue({ owner: "o", repo: "r", pr: 2, headSha: "old" })
+		q.enqueue({ owner: "o", repo: "r", pr: 2, headSha: "new" })
+		release()
+		await q.drain()
+		expect(heads).toEqual(["new"])
+	})
+
+	test("dedupes the running head and passes a newer head to the rerun", async () => {
+		let release = () => {}
+		const heads: (string | undefined)[] = []
+		const q = new ReviewQueue({
+			run: async (job) => {
+				heads.push(job.headSha)
+				if (heads.length === 1)
+					await new Promise<void>((resolve) => {
+						release = resolve
+					})
+			},
+		})
+		const job = { owner: "o", repo: "r", pr: 1, headSha: "old" }
+		q.enqueue(job)
+		q.enqueue(job)
+		release()
+		await q.drain()
+		expect(heads).toEqual(["old"])
+
+		heads.length = 0
+		q.enqueue(job)
+		q.enqueue({ ...job, headSha: "new" })
+		release()
+		await q.drain()
+		expect(heads).toEqual(["old", "new"])
+	})
+
 	test("dedupes the same repo+pr while a job is in flight, then re-runs it once", async () => {
 		const ran: string[] = []
 		// Object holder: TS narrows a bare `let` assigned only inside a closure to

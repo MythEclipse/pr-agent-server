@@ -60,18 +60,10 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 	let inFlight = 0
 	let pumping = false
 	const stopped = false
-	const idleWaiters: (() => void)[] = []
-
-	const settleIfIdle = () => {
-		if (inFlight === 0) {
-			while (idleWaiters.length > 0) idleWaiters.pop()?.()
-		}
-	}
 
 	const execute = async (job: ReviewJob): Promise<void> => {
 		inFlight++
 		const key = `${job.owner}/${job.repo}#${job.pr}`
-		let rerun = false
 		try {
 			let error: string | null = null
 			try {
@@ -85,7 +77,7 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 			// releasing it would strand a running row until the next restart.
 			for (;;) {
 				try {
-					rerun = (await store.complete(key, error)).rerun
+					await store.complete(key, error)
 					break
 				} catch (err) {
 					log(`[queue] completion deferred for ${key}: ${String(err)} — retrying`)
@@ -94,13 +86,10 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 			}
 		} finally {
 			inFlight--
-			// A re-queued job means the queue is NOT idle: pump immediately instead
-			// of waiting out the poll interval. `settleIfIdle` still runs once the
-			// pump has claimed — it is a no-op when a job was taken, and it releases
-			// `drain()` in the (impossible-but-cheap) case that nothing was due, so a
-			// waiter can never be stranded on a rerun that produced no work.
-			if (rerun) void pump().then(settleIfIdle, settleIfIdle)
-			else settleIfIdle()
+			// Every completion frees capacity, including ordinary successful runs.
+			// Waiting for ALL reviews to finish can strand pending PRs behind one
+			// slow review even though another concurrency slot is available.
+			void pump()
 		}
 	}
 
@@ -125,11 +114,8 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 		while (!stopped) {
 			await pump()
 			if (stopped) break
-			if (inFlight >= cap) {
-				await new Promise<void>((r) => idleWaiters.push(r))
-			} else {
-				await new Promise<void>((r) => setTimeout(r, pollIntervalMs))
-			}
+			// Keep polling even at capacity: a completion may race an active pump.
+			await new Promise<void>((r) => setTimeout(r, pollIntervalMs))
 		}
 	}
 

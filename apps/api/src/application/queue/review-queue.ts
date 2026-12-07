@@ -14,12 +14,12 @@ export interface ReviewJob {
 	/**
 	 * The PR's head commit, when the delivery carries one.
 	 *
-	 * The in-memory queue does not need it to decide anything — it keeps no
-	 * history, so a settled job's key is gone and the next delivery always
-	 * re-queues. The persistent queue DOES need it: a `done` row is only
+	 * Both backends use it to coalesce deliveries while a job is live.
+	 * The memory queue keeps no settled history, so a finished job's next
+	 * delivery always re-queues. The persistent queue's `done` row is only
 	 * re-armed when the delivery names a different commit, and a job that
 	 * cannot say which commit it is for would either never be re-reviewed or be
-	 * re-reviewed on every redelivery. Passed through unchanged for parity.
+	 * re-reviewed on every redelivery.
 	 */
 	headSha?: string
 }
@@ -48,8 +48,9 @@ export class ReviewQueue {
 	private readonly pending: ReviewJob[] = []
 	/** Keys of every job queued or running; an entry clears when the job settles. */
 	private readonly inFlight = new Set<string>()
-	/** Keys that got a duplicate while running — one coalesced re-run follows. */
-	private readonly rerun = new Set<string>()
+	/** Latest delivery requiring a coalesced re-run of a running PR. */
+	private readonly rerun = new Map<string, ReviewJob>()
+	private readonly active = new Map<string, ReviewJob>()
 	private running = 0
 	private waiters: (() => void)[] = []
 	/**
@@ -73,17 +74,26 @@ export class ReviewQueue {
 
 	/**
 	 * Queue a review, or report "deduped" when that PR is already queued/running.
-	 * A deduped PR is re-queued once the in-flight run settles, so a push that
-	 * lands mid-review is never dropped — the re-run reads the current head.
+	 * Pending deliveries are merged; a new or unknown head arriving during a
+	 * run schedules one re-run. A duplicate of the known head needs no re-run.
 	 */
 	enqueue(job: ReviewJob): "queued" | "deduped" {
 		const key = keyOf(job)
 		if (this.inFlight.has(key)) {
-			this.rerun.add(key)
+			const pending = this.pending.find((item) => keyOf(item) === key)
+			if (pending) {
+				// This review has not read the head yet; fold the delivery into it.
+				if (job.headSha !== undefined) pending.headSha = job.headSha
+			} else {
+				const latest = this.rerun.get(key) ?? this.active.get(key)
+				if (!job.headSha || !latest?.headSha || job.headSha !== latest.headSha) {
+					this.rerun.set(key, { ...job, headSha: job.headSha ?? latest?.headSha })
+				}
+			}
 			return "deduped"
 		}
 		this.inFlight.add(key)
-		this.pending.push(job)
+		this.pending.push({ ...job })
 		this.pump()
 		return "queued"
 	}
@@ -125,6 +135,7 @@ export class ReviewQueue {
 			// The length check above guarantees a shift; `!` would hide a future refactor bug.
 			const job = this.pending.shift() as ReviewJob
 			this.running++
+			this.active.set(keyOf(job), job)
 			void this.execute(job)
 		}
 	}
@@ -150,8 +161,10 @@ export class ReviewQueue {
 			// Coalesced re-run: the deduped webhook(s) landed while this ran, so
 			// review the PR again against its current head. Doing it here — before
 			// the idle check below — keeps the "pending implies running" invariant.
-			const rerun = this.rerun.delete(key)
-			if (rerun) this.pending.push(job)
+			const rerun = this.rerun.get(key)
+			this.rerun.delete(key)
+			this.active.delete(key)
+			if (rerun) this.pending.push(rerun)
 			else this.inFlight.delete(key)
 			this.running--
 			this.pump()
