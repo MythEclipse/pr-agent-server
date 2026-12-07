@@ -1,3 +1,10 @@
+## [1.13.15](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.14...v1.13.15) (2026-12-07)
+
+
+### Bug Fixes
+
+* **worker:** pin approvals and guard draft repairs and conflict budgets ([3b5caf2](https://github.com/MythEclipse/pr-agent-server/commit/3b5caf2b67d204c15cd6dc006cc99bdfeb65cd35))
+
 ## [1.13.14](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.13...v1.13.14) (2026-12-07)
 
 
