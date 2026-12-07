@@ -1,3 +1,11 @@
+## [1.13.14](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.13...v1.13.14) (2026-12-07)
+
+
+### Bug Fixes
+
+* **history:** recover queued reviews without changing terminal outcomes ([438eadd](https://github.com/MythEclipse/pr-agent-server/commit/438eadd664fab0dc755db6f8efad4c609d2bf36f))
+* **queue:** coalesce review deliveries and refill free slots ([0665129](https://github.com/MythEclipse/pr-agent-server/commit/0665129c472b203fa120c42a54bce998c7665833))
+
 ## [1.13.13](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.12...v1.13.13) (2026-12-02)
 
 
