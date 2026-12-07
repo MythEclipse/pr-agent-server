@@ -212,10 +212,9 @@ export async function startApp(options: StartOptions = {}) {
 	startLegacyRoutes(app, { queue, onQueued: history.enqueue })
 
 	// HEAL THE HISTORY ROWS A DEAD PROCESS LEFT OPEN, before the queue can claim
-	// anything. `markInterrupted` fails every row with no `finished_at` that
-	// started before now — and "now" is safe as a bound precisely because this
-	// process has not run a review yet: the only thing that can own an open row
-	// is a process that is gone.
+	// anything. `markInterrupted` fails unfinished queued/running rows that
+	// started (or were created without starting) before now. This assumes this
+	// process replaces the previous queue consumer on boot.
 	//
 	// Without this, a crash left a row `queued`/`running` forever. Measured on
 	// the live database before this: 9 such rows, the oldest five days old, all

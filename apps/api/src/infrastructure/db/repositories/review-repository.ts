@@ -1,7 +1,7 @@
 // Drizzle adapter for ReviewRepository. Returns plain domain shapes; no
 // Drizzle type escapes this file (skill §5).
 
-import { and, count, desc, eq, isNull, lt, type SQL } from "drizzle-orm"
+import { and, count, desc, eq, inArray, isNull, lt, type SQL, sql } from "drizzle-orm"
 import type { PgDatabase } from "drizzle-orm/pg-core"
 import type { TReviewStatus } from "../../../domain/review/review.ts"
 import type {
@@ -91,11 +91,9 @@ export function createReviewRepository<TDb extends TAnyPgDatabase>(db: TDb): Rev
 		},
 
 		async markInterrupted(before: Date, message: string): Promise<number> {
-			// `finished_at IS NULL` is the whole predicate, and it is enough: a
-			// terminal row always carries a finish time (`finish()` sets it), so an
-			// open row can only mean the process that owned it is gone. The
-			// `started_at < before` bound is what keeps a review that another
-			// process is running RIGHT NOW from being failed by this boot.
+			// Queued rows have no start time: use creation time for their cutoff.
+			// Restrict recovery to live statuses so older terminal records with a
+			// missing finish time retain their recorded outcome.
 			const healed = await db
 				.update(reviews)
 				.set({
@@ -104,7 +102,13 @@ export function createReviewRepository<TDb extends TAnyPgDatabase>(db: TDb): Rev
 					finishedAt: new Date(),
 					updatedAt: new Date(),
 				})
-				.where(and(isNull(reviews.finishedAt), lt(reviews.startedAt, before)))
+				.where(
+					and(
+						inArray(reviews.status, ["queued", "running"]),
+						isNull(reviews.finishedAt),
+						lt(sql`coalesce(${reviews.startedAt}, ${reviews.createdAt})`, before),
+					),
+				)
 				.returning({ id: reviews.id })
 			return healed.length
 		},

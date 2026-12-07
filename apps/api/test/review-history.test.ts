@@ -26,6 +26,54 @@ afterEach(async () => {
 })
 
 describe("review history", () => {
+	test("restart recovery heals old queued rows without a start time, but preserves newer rows", async () => {
+		const reviews = createReviewRepository(store.db)
+		const before = new Date("2026-01-02T00:00:00Z")
+		const old = await reviews.insertReview({
+			owner: "o",
+			repo: "r",
+			pr: 1,
+			status: "queued",
+			startedAt: null,
+			createdAt: new Date("2026-01-01T00:00:00Z"),
+		})
+		const recent = await reviews.insertReview({
+			owner: "o",
+			repo: "r",
+			pr: 2,
+			status: "queued",
+			startedAt: null,
+			createdAt: new Date("2026-01-03T00:00:00Z"),
+		})
+		expect(await reviews.markInterrupted(before, "interrupted")).toBe(1)
+		expect(await reviews.getReview(old.id)).toMatchObject({
+			status: "failed",
+			error: "interrupted",
+			finishedAt: expect.any(Date),
+		})
+		expect(await reviews.getReview(recent.id)).toMatchObject({ status: "queued", finishedAt: null })
+		expect(await reviews.markInterrupted(before, "interrupted again")).toBe(0)
+	})
+
+	test("restart recovery preserves terminal rows even when their finish time is missing", async () => {
+		const reviews = createReviewRepository(store.db)
+		for (const status of ["success", "failed"] as const) {
+			await reviews.insertReview({
+				owner: "o",
+				repo: "r",
+				pr: 1,
+				status,
+				startedAt: new Date("2026-01-01T00:00:00Z"),
+				finishedAt: null,
+			})
+		}
+		expect(await reviews.markInterrupted(new Date("2026-01-02T00:00:00Z"), "interrupted")).toBe(0)
+		expect((await reviews.listReviews({})).rows.map((row) => row.status)).toEqual([
+			"failed",
+			"success",
+		])
+	})
+
 	test("a successful review leaves ONE row the dashboard can list", async () => {
 		const reviews = createReviewRepository(store.db)
 		const history = makeRecordReview({ reviews })

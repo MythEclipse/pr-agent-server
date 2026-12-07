@@ -41,8 +41,8 @@ export interface ReviewRepository {
 	 */
 	markRunning(owner: string, repo: string, pr: number, startedAt: Date): Promise<TReviewRow | null>
 	/**
-	 * Fail every row that is still open from before `before`, returning how many
-	 * were healed.
+	 * Fail unfinished queued/running rows from before `before`, returning how
+	 * many were healed. Use creation time when the row has no start time.
 	 *
 	 * A row with no `finished_at` is a claim about a live run, and the only thing
 	 * that can keep it open forever is the process dying. Called once on boot,
