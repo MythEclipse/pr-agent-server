@@ -1,3 +1,10 @@
+## [1.14.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.1...v1.14.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **worker:** reclaim the per-run HERMES_HOME after every agent turn ([7cffa7c](https://github.com/MythEclipse/pr-agent-server/commit/7cffa7c3c73c4c5c7c2cb4d51fd81c29e45daceb))
+
 ## [1.14.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.0...v1.14.1) (2026-12-13)
 
 # [1.14.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.15...v1.14.0) (2026-12-13)
