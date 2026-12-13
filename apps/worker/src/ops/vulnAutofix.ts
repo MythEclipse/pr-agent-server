@@ -1534,15 +1534,18 @@ async function applyPlan(
 			// MORE THAN ONE VULNERABLE LINE IS AMBIGUOUS, AND NOT GUESSED AT. The
 			// alert names the patched version, never which locked copy it is
 			// about, so retrying the wrong one either fails or leaves the
-			// vulnerable copy in the lockfile. Fall through to the ordinary
-			// failure below with the candidates named, so the run says what it
-			// could not decide instead of silently picking.
+			// vulnerable copy in the lockfile. Report it as `manual` — the
+			// tooling answered "a human has to decide which locked line the
+			// advisory is about", which is not a failure of the run — with the
+			// candidates named, so the run says what it could not decide
+			// instead of silently picking.
 			const candidates = cargoVulnerableSpecs(why, plan.packageName, plan.patchedVersion)
 			const spec = cargoVulnerableSpec(why, plan.packageName, plan.patchedVersion)
 			if (spec === null && candidates.length > 1) {
 				workdirs.remove(workdir)
 				return {
 					ok: false,
+					manual: true,
 					detail:
 						`${basename(plan.manifestPath)} resolves ${candidates.join(", ")} — more than one copy below ${plan.patchedVersion}, ` +
 						`and the advisory does not say which line it is about, so none was bumped`,

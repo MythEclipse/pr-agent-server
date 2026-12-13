@@ -1712,7 +1712,10 @@ describe("runVulnAutofix", () => {
 
 		// No second cargo invocation: it refused to pick one.
 		expect(h.execCalls).toHaveLength(1)
-		expect(summary.failed).toBe(1)
+		// A human has to decide which locked line the advisory is about, so it
+		// is `manual`, NOT `failed` — a correct decline must not exit the unit 1.
+		expect(summary.manual).toBe(1)
+		expect(summary.failed).toBe(0)
 		expect(summary.blockedUpstream).toBe(0)
 		expect(summary.opened).toBe(0)
 		const out = h.lines.join("\n")
