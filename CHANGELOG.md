@@ -1,3 +1,10 @@
+## [1.14.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.3...v1.14.4) (2026-12-13)
+
+
+### Bug Fixes
+
+* **worker:** count an ambiguous cargo lockfile as manual, not failed ([#36](https://github.com/MythEclipse/pr-agent-server/issues/36)) ([5a6cbce](https://github.com/MythEclipse/pr-agent-server/commit/5a6cbce5eed09e61b03cf174382a570bbdee59c0))
+
 ## [1.14.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.2...v1.14.3) (2026-12-13)
 
 
