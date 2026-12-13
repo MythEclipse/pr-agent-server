@@ -1,3 +1,10 @@
+# [1.14.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.15...v1.14.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** run the AI-fix turn on Hermes Agent instead of Claude Code ([cba6b32](https://github.com/MythEclipse/pr-agent-server/commit/cba6b325d3379c5424a1273002b26353a019f239))
+
 ## [1.13.15](https://github.com/MythEclipse/pr-agent-server/compare/v1.13.14...v1.13.15) (2026-12-07)
 
 
