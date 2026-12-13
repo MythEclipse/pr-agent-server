@@ -1,3 +1,10 @@
+## [1.14.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.2...v1.14.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **worker:** stop counting blocked cargo fixes and lock contention as failures ([#35](https://github.com/MythEclipse/pr-agent-server/issues/35)) ([48fc88f](https://github.com/MythEclipse/pr-agent-server/commit/48fc88f7510de4580e50faf45e5db2bd54836743))
+
 ## [1.14.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.1...v1.14.2) (2026-12-13)
 
 
