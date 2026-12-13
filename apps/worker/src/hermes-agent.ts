@@ -88,7 +88,7 @@ export const DEFAULT_HERMES_MODEL = "claude-sonnet-5-5"
 export const AI_FIX_MAX_TURNS = 100
 
 /** Python `SYNC_CLAUDE_TIMEOUT` (line 988) — conflict resolution + verification. */
-export const SYNC_CLAUDE_TIMEOUT = 3600
+export const SYNC_AGENT_TIMEOUT = 3600
 
 /** Python `AI_FIX_TIMEOUT` (line 76) — seconds per PR, tools included. */
 export const AI_FIX_TIMEOUT = 1800
@@ -278,7 +278,7 @@ export class AgentClient {
 		this.root = opts.root
 		this.driver = opts.driver ?? join(import.meta.dirname, DRIVER_FILE)
 		this.spawn = opts.spawn ?? defaultSpawn
-		this.timeoutSec = opts.timeoutSec ?? SYNC_CLAUDE_TIMEOUT
+		this.timeoutSec = opts.timeoutSec ?? SYNC_AGENT_TIMEOUT
 		this.maxTurns = opts.maxTurns ?? AI_FIX_MAX_TURNS
 		this.model = opts.model ?? process.env.PR_AGENT_HERMES_MODEL ?? DEFAULT_HERMES_MODEL
 		this.baseUrl = opts.baseUrl ?? process.env.PR_AGENT_HERMES_BASE_URL ?? DEFAULT_HERMES_BASE_URL
@@ -307,7 +307,7 @@ export class AgentClient {
 			label: opts.label,
 			// Conflict resolution across a whole upstream history is the long pole,
 			// so it gets the sync budget rather than the per-PR fix budget.
-			timeoutSec: SYNC_CLAUDE_TIMEOUT,
+			timeoutSec: SYNC_AGENT_TIMEOUT,
 		})
 	}
 

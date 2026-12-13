@@ -38,7 +38,7 @@ export const TRACKING_DIR = "/tmp/pr-queue-pids"
  * Python `AI_FIX_TIMEOUT = 1800` (line 76) — seconds per PR, covering agent
  * turns AND tool calls, not one inference. Deliberately NOT a neighbour's
  * constant: `AI_FIX_MAX_TURNS` (100) is the gateway's turn cap and
- * `SYNC_CLAUDE_TIMEOUT` (3600) is the upstream-sync agent's.
+ * `SYNC_AGENT_TIMEOUT` (3600) is the upstream-sync agent's.
  */
 export const AI_FIX_TIMEOUT = 1800
 

@@ -47,7 +47,7 @@ export const SYNC_PR_PREFIX = "upstream-sync-"
 export const SYNC_TMP_BASE = "/tmp/pr-queue-sync-work"
 
 /** Python `SYNC_CLAUDE_TIMEOUT` (line 988) — 3600, and the reason for it. */
-const SYNC_CLAUDE_TIMEOUT = 3600
+const SYNC_AGENT_TIMEOUT = 3600
 
 /** Python `git grep -E '^(<<<<<<<|>>>>>>>|=======)$'` (line 1329), VERBATIM. */
 const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>|=======)$"
@@ -312,7 +312,7 @@ export function setSyncIdentity(run: GitRunner, workdir: string): void {
 
 /** Python's `sync_fork_repo` BUFFER line for the conflict pass (line 1570). */
 export const RESOLVING_LINE = (n: number): string =>
-	`      🤖 resolving ${n} conflict(s) with Hermes (up to ${SYNC_CLAUDE_TIMEOUT}s)...`
+	`      🤖 resolving ${n} conflict(s) with Hermes (up to ${SYNC_AGENT_TIMEOUT}s)...`
 
 /** Python line 1612. */
 export const QUALITY_LINE = (n: number): string =>

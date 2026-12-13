@@ -29,7 +29,7 @@ import {
 	HERMES_TOOLSETS,
 	NOTIFY_ENV_VARS,
 	type Spawner,
-	SYNC_CLAUDE_TIMEOUT,
+	SYNC_AGENT_TIMEOUT,
 } from "../src/hermes-agent.ts"
 
 const dirs: string[] = []
@@ -386,7 +386,7 @@ describe("AgentClient — Hermes Agent", () => {
 			isRoot: () => false,
 		})
 		await c.runSync({ workdir: h.workdir, prompt: "p", label: "sync_1", fork: "o/r" })
-		expect(h.calls[0].timeoutMs).toBe(SYNC_CLAUDE_TIMEOUT * 1000)
+		expect(h.calls[0].timeoutMs).toBe(SYNC_AGENT_TIMEOUT * 1000)
 		delete process.env.PR_AGENT_HERMES_API_KEY
 	})
 
