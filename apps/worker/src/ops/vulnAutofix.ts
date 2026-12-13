@@ -315,8 +315,28 @@ export function fixCommandFor(plan: VulnFixPlan, opts: { yarnBerry?: boolean } =
 					/does not satisfy that requirement|requires php|conflicts with|locked to version|not satisfiable/i,
 			}
 		}
-		case "cargo.lock":
-			return { argv: ["cargo", "update", "-p", pkg, "--precise", ver] }
+		case "cargo.lock": {
+			// CARGO CANNOT NAME THE PACKAGE ALONE when the lockfile holds two major
+			// lines of it. MEASURED on MythEclipse/GMW: `cargo update -p rustls
+			// --precise 0.23.46` exits with
+			//   error: specification `rustls` is ambiguous
+			//   help: re-run this command with one of the following specifications
+			//     rustls@0.22.4
+			//     rustls@0.23.49
+			// because Cargo.lock resolves both 0.22.4 and 0.23.49. The bare spec
+			// never selects anything, so the fix was reported as a FAILURE on a
+			// repo where cargo had just told us exactly how to proceed.
+			//
+			// The disambiguated form is `-p <pkg>@<locked version>`, and the
+			// version has to come from cargo's OWN help text: `VulnFixPlan` does
+			// not carry the locked version, and the caller has the stderr at hand
+			// when this fires. `cargoSpecsIn` reads it back, and the retry picks
+			// the vulnerable line out of it.
+			return {
+				argv: ["cargo", "update", "-p", pkg, "--precise", ver],
+				retryOn: CARGO_AMBIGUOUS,
+			}
+		}
 		case "gemfile.lock":
 			return { argv: ["bundle", "update", pkg, "--conservative"] }
 		case "uv.lock":
@@ -756,6 +776,95 @@ export function composerBlockers(output: string, pkg: string): string[] {
 		}
 	}
 	return out.slice(0, 3)
+}
+
+/**
+ * Cargo's own words for "that package name matches more than one locked copy".
+ *
+ * MEASURED on MythEclipse/GMW's `Cargo.lock` (rustls 0.22.4 and 0.23.49 both
+ * resolved): `cargo update -p rustls --precise 0.23.46` prints
+ *   error: specification `rustls` is ambiguous
+ * and nothing else happens. Kept here so `fixCommandFor`'s `retryOn` and the
+ * caller's disambiguation read the same text.
+ */
+export const CARGO_AMBIGUOUS = /specification .* is ambiguous/i
+
+/**
+ * The `name@version` specifications cargo offers when it refuses an ambiguous
+ * `-p <name>`, in the order it printed them.
+ *
+ * The help block is the only place those versions exist: `VulnFixPlan` carries
+ * the PATCHED version, never the currently-locked one, and re-deriving it from
+ * the lockfile at the call site would be a second parser for the same fact.
+ * Only lines that name THIS package are taken, so a crate called `foo` never
+ * picks up `foo-bar@1.0.0` from the surrounding text.
+ */
+export function cargoSpecsIn(output: string, pkg: string): string[] {
+	const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+	const re = new RegExp(`^\\s*${escaped}@(\\d[^\\s,;]*)\\s*$`, "gm")
+	const out: string[] = []
+	for (const match of output.matchAll(re)) {
+		const version = match[1]
+		if (version === undefined) continue
+		const spec = `${pkg}@${version}`
+		if (!out.includes(spec)) out.push(spec)
+	}
+	return out
+}
+
+/**
+ * The `name@version` specifications worth retrying with: every locked copy still
+ * BELOW the patched version, ascending.
+ *
+ * WHY EVERY BELOW-PATCH COPY AND NOT THE HIGHEST ONE. The old helper returned the
+ * highest spec below the patch, which is a guess dressed as a fact: for a crate
+ * locked at 0.21.9, 0.22.4 and 0.23.49 against a 0.23.46 patch it answered
+ * 0.22.4, but nothing in the data says WHICH line the advisory is about — the
+ * alert carries the patched version and a range, not the resolved line. Moving
+ * the wrong line either fails or, worse, succeeds and leaves the vulnerable copy
+ * in place. The caller therefore refuses to guess when there is more than one
+ * candidate (`cargoVulnerableSpec` below) and names them instead.
+ *
+ * The copies AT OR ABOVE the patch are excluded for a different reason: they are
+ * already fixed, so `--precise <patch>` against one of them is a DOWNGRADE — the
+ * same mistake the npm override scoping exists to prevent.
+ */
+export function cargoVulnerableSpecs(
+	output: string,
+	pkg: string,
+	patchedVersion: string,
+): string[] {
+	const specs: { spec: string; version: string }[] = []
+	for (const spec of cargoSpecsIn(output, pkg)) {
+		const version = spec.slice(pkg.length + 1)
+		if (compareVersions(version, patchedVersion) >= 0) continue
+		specs.push({ spec, version })
+	}
+	return specs.sort((a, b) => compareVersions(a.version, b.version)).map((s) => s.spec)
+}
+
+/**
+ * The ONE specification worth retrying with, or null when there is not exactly
+ * one.
+ *
+ * Null covers two different situations, and the caller must treat both the same
+ * way — refuse to guess and let the ordinary failure path report it:
+ *
+ *   - NOTHING below the patch: nothing to disambiguate, or every copy is
+ *     already patched.
+ *   - MORE THAN ONE below the patch: AMBIGUOUS. The alert does not say which
+ *     locked line it is about, so picking one is a guess. A crate at 0.21.9 and
+ *     0.22.4 under a 0.23.46 patch could have the advisory on either, and the
+ *     retry that "succeeds" on the wrong one leaves the vulnerable copy in the
+ *     lockfile. Naming the candidates in the detail is the honest answer.
+ */
+export function cargoVulnerableSpec(
+	output: string,
+	pkg: string,
+	patchedVersion: string,
+): string | null {
+	const specs = cargoVulnerableSpecs(output, pkg, patchedVersion)
+	return specs.length === 1 ? (specs[0] ?? null) : null
 }
 
 /**
@@ -1395,6 +1504,79 @@ async function applyPlan(
 						ok: false,
 						detail: `${plan.packageName} is pinned by ${parent}, and moving ${parent} failed: ${head(failWhy, 300)}`,
 					}
+				}
+			}
+		}
+		// CARGO: THE PACKAGE NAME MATCHED MORE THAN ONE LOCKED COPY.
+		// MEASURED on MythEclipse/GMW: `cargo update -p rustls --precise 0.23.46`
+		// exits with "specification `rustls` is ambiguous" and a help block naming
+		// rustls@0.22.4 and rustls@0.23.49. Retrying with the VULNERABLE line's
+		// spec is the disambiguated form; the retry either moves that line (and
+		// the checks below confirm it) or cargo refuses it because a parent pins
+		// the old major — `failed to select a version for the requirement`.
+		//
+		// THAT SECOND ANSWER IS NOT ALWAYS A FAILURE. When cargo names the PARENT
+		// that pins the old line, it is the same case the "nothing moved,
+		// vulnerable still present" gate below reports as `blockedUpstream`: the
+		// patch exists, no version this manifest can resolve contains it, and the
+		// next timer run re-checks it for free. Counting it as `failed` is what
+		// made `--fix-vulns` exit 1 and fire the unit's OnFailure alert on a repo
+		// with nothing to fix.
+		//
+		// A NAMED PARENT IS REQUIRED, and it must differ from the package being
+		// bumped. `failed to select a version for the requirement` is also what a
+		// YANKED crate, a version that does not exist and a corrupted index print,
+		// and none of those are upstream's to release — they are breakage, and a
+		// `blockedUpstream` flag would hide them behind "waiting on upstream"
+		// forever. The parse is the one the parent gate above uses, so the two
+		// branches agree on what "a parent pins it" means.
+		if (file === "cargo.lock" && CARGO_AMBIGUOUS.test(why)) {
+			// MORE THAN ONE VULNERABLE LINE IS AMBIGUOUS, AND NOT GUESSED AT. The
+			// alert names the patched version, never which locked copy it is
+			// about, so retrying the wrong one either fails or leaves the
+			// vulnerable copy in the lockfile. Fall through to the ordinary
+			// failure below with the candidates named, so the run says what it
+			// could not decide instead of silently picking.
+			const candidates = cargoVulnerableSpecs(why, plan.packageName, plan.patchedVersion)
+			const spec = cargoVulnerableSpec(why, plan.packageName, plan.patchedVersion)
+			if (spec === null && candidates.length > 1) {
+				workdirs.remove(workdir)
+				return {
+					ok: false,
+					detail:
+						`${basename(plan.manifestPath)} resolves ${candidates.join(", ")} — more than one copy below ${plan.patchedVersion}, ` +
+						`and the advisory does not say which line it is about, so none was bumped`,
+				}
+			}
+			if (spec !== null) {
+				updated = exec(
+					["cargo", "update", "-p", spec, "--precise", plan.patchedVersion],
+					cwd,
+					UPDATE_TIMEOUT_SEC,
+				)
+				if (
+					updated.code !== 0 &&
+					/failed to select a version for the requirement/.test(
+						`${updated.stderr}${updated.stdout}`,
+					)
+				) {
+					const retryWhy = `${updated.stderr}${updated.stdout}`
+					const parent = /required by package `([A-Za-z0-9_.-]+) v/.exec(retryWhy)?.[1]
+					if (parent !== undefined && parent !== plan.packageName) {
+						workdirs.remove(workdir)
+						const failWhy = reportable((updated.stderr || updated.stdout || "").trim())
+						return {
+							ok: false,
+							blockedUpstream: true,
+							detail:
+								`${basename(plan.manifestPath)} resolves ${spec} and ${parent} pins that line — ` +
+								`${plan.patchedVersion} is not reachable from this manifest yet: ${head(failWhy, 300)}`,
+						}
+					}
+					// NO NAMED PARENT (or it named the package itself): a real
+					// resolution failure — a yanked crate, a missing version, a
+					// corrupted index. Falls through to the ordinary `failed`
+					// return so `summary.failed` counts it and the unit exits 1.
 				}
 			}
 		}

@@ -6,11 +6,107 @@
  * workers can never both believe they hold it. A lock file left behind by a
  * crashed / `kill -9`ed worker is recycled by checking whether the recorded PID
  * is still alive under `/proc`.
+ *
+ * A LIVE PID IS NOT ENOUGH TO SAY "THE HOLDER IS STILL RUNNING". PIDs are
+ * recycled: measured on this host, a lock file containing `1` (systemd, up for
+ * eleven days, nothing to do with the worker) blocked every caller for its whole
+ * budget, and no amount of waiting cleared it — the PID was alive, so the lock
+ * was never stale. The file therefore records the process START TIME as well
+ * (`<pid> <starttime>`, field 22 of `/proc/<pid>/stat`), and a lock is stale
+ * when the PID is gone OR its start time differs from the recorded one.
  */
-import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs"
+import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs"
 
 /** Python `LOCK_FILE` (line 65) — the canonical path the run loop must claim. */
 export const LOCK_FILE = "/tmp/pr-queue-worker.lock"
+
+/**
+ * Field 22 (`starttime`, in clock ticks since boot) of one `/proc/<pid>/stat`
+ * line, or null when the line has no such field.
+ *
+ * SPLIT ON THE LAST `)`, because field 2 is `comm` and it can contain both
+ * spaces and parentheses (`(my worker (x))`), so the first `)` is not the end of
+ * it. Field 3 is the next token, and `starttime` is the 20th from there.
+ */
+export function startTimeFromStat(stat: string): string | null {
+	const end = stat.lastIndexOf(")")
+	if (end < 0) return null
+	return (
+		stat
+			.slice(end + 2)
+			.trim()
+			.split(/\s+/)[19] ?? null
+	)
+}
+
+/**
+ * The start time of a live process, or null when the process does not exist.
+ *
+ * Exported so the caller can compare a recorded start time with the live one:
+ * a lock naming a live PID whose start time has CHANGED is a recycled PID, not
+ * the holder.
+ */
+export function processStartTime(pid: number): string | null {
+	let raw: string
+	try {
+		raw = readFileSync(`/proc/${pid}/stat`, "utf8")
+	} catch {
+		return null
+	}
+	return startTimeFromStat(raw)
+}
+
+/**
+ * The recorded holder of `path` as `<pid> <starttime>` would write it, or null
+ * when the file is gone or unreadable.
+ *
+ * Used by the timer modes to say WHO held the lock in their give-up line: after
+ * the fact the file is gone, so a line that names neither the holder nor the
+ * wait cannot be diagnosed from the journal.
+ */
+export function lockHolder(path: string): string | null {
+	try {
+		const raw = readFileSync(path, "utf8").trim()
+		return raw === "" ? null : raw
+	} catch {
+		return null
+	}
+}
+
+/**
+ * How long a TIMER-driven mode waits for the lock before deferring to the next
+ * fire: 10 minutes.
+ *
+ * Sized to outlast a normal queue tick, which can legitimately hold the lock for
+ * `AI_FIX_TIMEOUT` (30 minutes) — so contention is expected, not exceptional —
+ * while staying inside the units' `TimeoutStartSec=1800` with room left for the
+ * work itself. The default budget in `acquireWithWait` stays at 120s: the tick
+ * and the manual modes rely on failing fast.
+ */
+export const TIMER_LOCK_BUDGET_MS = 600_000
+
+/**
+ * The line a TIMER-driven mode prints when it could not get the lock in time.
+ *
+ * NOT A FAILURE. The lock's own contract (`acquireWithWait`) is that a nightly
+ * job waits rather than dies on a collision: a tick can legitimately hold the
+ * lock for up to `AI_FIX_TIMEOUT` (30 minutes), so contention is expected. The
+ * next timer fire does the work. Exiting 1 here is what made
+ * `pr-agent-maintenance.service` report `Result: exit-code` at 00:49 and fire
+ * `OnFailure=pr-agent-alert@…`, a signal indistinguishable from a real failure.
+ *
+ * IT NAMES THE HOLDER AND THE WAIT, because the journal is all anyone has
+ * afterwards and the lock file is gone by then: `held the lock for 2 minutes`
+ * could not be diagnosed at all.
+ */
+export function lockDeferredLine(prefix: string, path: string, waitedMs: number): string {
+	const holder = lockHolder(path)
+	const who =
+		holder === null
+			? "lock file unreadable when reporting"
+			: `lock held by pid ${holder.split(/\s+/)[0] ?? holder}`
+	return `${prefix}: deferred — ${who} (waited ${waitedMs}ms); the next timer fire will do this work`
+}
 
 /**
  * Wait up to `budgetMs` for the worker lock, then give up.
@@ -52,15 +148,31 @@ export class WorkerLock {
 	static acquire(path: string): WorkerLock | null {
 		if (WorkerLock.claim(path)) return new WorkerLock(path)
 
-		// EEXIST — read the recorded PID and decide whether the holder is alive.
+		// EEXIST — read the recorded holder and decide whether it is still the
+		// same process that took the lock.
 		let alive = false
 		try {
 			const raw = readFileSync(path, "utf8").trim()
+			// `<pid> <starttime>` is the current form; a bare PID is the older one.
+			const [pidField, startField] = raw.split(/\s+/)
 			// `int(raw)` semantics: whole-string integer only. `Number.parseInt`
 			// would accept "12abc"; `Number` would accept "" as 0.
-			const pid = /^[+-]?\d+$/.test(raw) ? Number(raw) : Number.NaN
+			const pid = /^[+-]?\d+$/.test(pidField ?? "") ? Number(pidField) : Number.NaN
 			if (Number.isNaN(pid)) throw new Error(`non-numeric PID in ${path}`)
-			alive = existsSync(`/proc/${pid}`)
+			const start = processStartTime(pid)
+			if (start === null) {
+				alive = false // the PID is gone
+			} else if (startField === undefined) {
+				// BACKWARD COMPATIBLE: a file written before start times were
+				// recorded carries no second field. Declaring it stale on that
+				// basis would steal a lock from a worker that is genuinely
+				// running, so the old liveness-only rule stands for these.
+				alive = true
+			} else {
+				// A live PID whose start time has changed is a RECYCLED PID — an
+				// unrelated process that inherited the number, not the holder.
+				alive = start === startField
+			}
 		} catch {
 			alive = false // unreadable or non-numeric → treat as stale, same as Python
 		}
@@ -86,15 +198,20 @@ export class WorkerLock {
 	}
 
 	/**
-	 * One `O_EXCL` open + PID write. The fd is closed on every path, including
+	 * One `O_EXCL` open + holder write. The fd is closed on every path, including
 	 * the failure paths — this worker runs for the life of a cron tick and a
 	 * leaked descriptor would accumulate (Python's `finally`, lines 226-231).
+	 *
+	 * The content is `<pid> <starttime>`. An unreadable start time writes the
+	 * bare PID, which the reader treats as the legacy liveness-only form — a
+	 * lock that cannot be proven recycled must not be stolen.
 	 */
 	private static claim(path: string): boolean {
 		let fd: number | null = null
 		try {
 			fd = openSync(path, "wx", 0o644)
-			writeSync(fd, String(process.pid))
+			const start = processStartTime(process.pid)
+			writeSync(fd, start === null ? String(process.pid) : `${process.pid} ${start}`)
 			closeSync(fd)
 			fd = null
 			return true

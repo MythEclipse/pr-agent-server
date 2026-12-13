@@ -5,6 +5,10 @@ import type { DependabotAlert } from "../src/ops/security.ts"
 import {
 	alertUrl,
 	buildVulnPrBody,
+	CARGO_AMBIGUOUS,
+	cargoSpecsIn,
+	cargoVulnerableSpec,
+	cargoVulnerableSpecs,
 	compareVersions,
 	dependabotUrl,
 	directoryOf,
@@ -417,6 +421,11 @@ describe("fixCommandFor", () => {
 		})
 		expect(fixCommandFor(plan("Cargo.lock", "rust"))).toEqual({
 			argv: ["cargo", "update", "-p", "lodash", "--precise", "4.17.21"],
+			// The bare name is AMBIGUOUS when the lockfile holds two major lines of
+			// the crate, and cargo says so instead of doing anything. The retry is
+			// the caller's, built from cargo's own help text — see
+			// `cargoVulnerableSpec`.
+			retryOn: CARGO_AMBIGUOUS,
 		})
 		// Composer carries a fallback too, and it is the measured one: `-W` moves
 		// the packages that DEPEND on the one being bumped, and
@@ -471,6 +480,90 @@ describe("fixCommandFor", () => {
 		const maven = fixCommandFor(plan("pom.xml", "maven"))
 		expect("manual" in maven).toBe(true)
 		expect(fixCommandFor(plan("requirements.txt", "pip"))).toHaveProperty("manual")
+	})
+})
+
+/**
+ * Cargo's ambiguity, measured on MythEclipse/GMW.
+ *
+ * `Cargo.lock` there resolves BOTH rustls 0.22.4 and 0.23.49, so
+ * `cargo update -p rustls --precise 0.23.46` answers
+ *   error: specification `rustls` is ambiguous
+ * and does nothing. The disambiguated form has to name a locked version, and
+ * the only place those versions exist is cargo's own help block.
+ */
+describe("cargo ambiguity", () => {
+	const AMBIGUOUS_STDERR = [
+		"error: specification `rustls` is ambiguous",
+		"help: re-run this command with one of the following specifications",
+		"  rustls@0.22.4",
+		"  rustls@0.23.49",
+		"",
+	].join("\n")
+
+	it("the command carries a retry trigger for cargo's ambiguity text", () => {
+		const plan: VulnFixPlan = {
+			repo: "o/r",
+			ecosystem: "rust",
+			manifestPath: "Cargo.lock",
+			directory: "/",
+			packageName: "rustls",
+			patchedVersion: "0.23.46",
+			severity: "high",
+			alertNumbers: [1],
+			ghsaIds: ["GHSA-aaaa-bbbb-cccc"],
+			transitive: true,
+			vulnerableRange: "<0.23.46",
+		}
+		const command = fixCommandFor(plan)
+		expect(command).toHaveProperty("retryOn")
+		const retryOn = "retryOn" in command ? command.retryOn : undefined
+		expect(retryOn?.test(AMBIGUOUS_STDERR)).toBe(true)
+		// ...and it does NOT fire on an ordinary tool failure, or every network
+		// error would be retried as if it were an ambiguity.
+		expect(retryOn?.test("error: failed to get `rustls` as a dependency")).toBe(false)
+	})
+
+	it("reads the offered specs back out of cargo's help block", () => {
+		expect(cargoSpecsIn(AMBIGUOUS_STDERR, "rustls")).toEqual(["rustls@0.22.4", "rustls@0.23.49"])
+		// A crate whose name is a PREFIX of another must not pick up the other's
+		// spec: `rustls` is a prefix of `rustls-webpki`, which is also ambiguous
+		// on that lockfile.
+		const both = `${AMBIGUOUS_STDERR}  rustls-webpki@0.102.8\n  rustls-webpki@0.103.17\n`
+		expect(cargoSpecsIn(both, "rustls")).toEqual(["rustls@0.22.4", "rustls@0.23.49"])
+		expect(cargoSpecsIn(both, "rustls-webpki")).toEqual([
+			"rustls-webpki@0.102.8",
+			"rustls-webpki@0.103.17",
+		])
+	})
+
+	it("picks the VULNERABLE line, never the one already past the patch", () => {
+		// 0.23.49 is above the 0.23.46 patch, so `--precise 0.23.46` against it
+		// would be a DOWNGRADE. 0.22.4 is the only copy below the patch, so it is
+		// the one to move and there is nothing to guess.
+		expect(cargoVulnerableSpec(AMBIGUOUS_STDERR, "rustls", "0.23.46")).toBe("rustls@0.22.4")
+		// Every copy already patched: nothing to disambiguate, so no retry.
+		expect(cargoVulnerableSpec(AMBIGUOUS_STDERR, "rustls", "0.22.0")).toBeNull()
+	})
+
+	it("REFUSES TO GUESS when more than one copy is below the patch", () => {
+		// Three locked lines, a patch on the newest: the alert names the patched
+		// version and a range, never WHICH resolved copy it is about. Picking the
+		// highest below the patch is a guess — and a successful move of the wrong
+		// line leaves the vulnerable copy in the lockfile.
+		const three = [
+			"error: specification `rustls` is ambiguous",
+			"help: re-run this command with one of the following specifications",
+			"  rustls@0.21.9",
+			"  rustls@0.22.4",
+			"  rustls@0.23.49",
+			"",
+		].join("\n")
+		expect(cargoVulnerableSpecs(three, "rustls", "0.23.46")).toEqual([
+			"rustls@0.21.9",
+			"rustls@0.22.4",
+		])
+		expect(cargoVulnerableSpec(three, "rustls", "0.23.46")).toBeNull()
 	})
 })
 
@@ -1340,6 +1433,328 @@ describe("runVulnAutofix", () => {
 		expect(summary.opened).toBe(0)
 		expect(h.gitCalls.some((c) => c[0] === "push")).toBe(false)
 		expect(h.lines.join("\n")).toContain("still resolves 0.18.5")
+	})
+
+	it("cargo ambiguity is retried with the VULNERABLE locked spec", async () => {
+		// MEASURED on MythEclipse/GMW: `cargo update -p rustls --precise 0.23.46`
+		// answers "specification `rustls` is ambiguous" because Cargo.lock holds
+		// both 0.22.4 and 0.23.49. The bare name selects nothing, and before this
+		// the whole plan was counted as a FAILURE.
+		const plan: VulnFixPlan = {
+			repo: "o/r",
+			ecosystem: "rust",
+			manifestPath: "Cargo.lock",
+			directory: "/",
+			packageName: "rustls",
+			patchedVersion: "0.23.46",
+			severity: "high",
+			alertNumbers: [1],
+			ghsaIds: ["GHSA-aaaa-bbbb-cccc"],
+			transitive: true,
+			vulnerableRange: "<0.23.46",
+		}
+		const workdir = `/tmp/pr-queue-work/_vuln_o_r_${vulnBranchName(plan).replace("fix/vuln-", "")}`
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr: [
+						"error: specification `rustls` is ambiguous",
+						"help: re-run this command with one of the following specifications",
+						"  rustls@0.22.4",
+						"  rustls@0.23.49",
+						"",
+					].join("\n"),
+				},
+				// The disambiguated retry succeeds.
+				{ code: 0, stdout: "", stderr: "" },
+			],
+			// The lockfile is the tool's OWN output here, not the fake's
+			// single-package rewrite: the vulnerable 0.22.4 line moved to the
+			// patch and the already-patched 0.23.49 copy stayed, so the package
+			// count holds and the lockfile still resolves nothing vulnerable.
+			keepVulnerableLock: true,
+			files: {
+				[`${workdir}/Cargo.lock`]:
+					'[[package]]\nname = "rustls"\nversion = "0.23.46"\n\n[[package]]\nname = "rustls"\nversion = "0.23.49"\n',
+			},
+			diff: " M Cargo.lock\n",
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		expect(summary.failed).toBe(0)
+		expect(summary.opened).toBe(1)
+		expect(h.execCalls[0]).toEqual(["cargo", "update", "-p", "rustls", "--precise", "0.23.46"])
+		// 0.22.4 is the VULNERABLE line; 0.23.49 is already past the patch, so
+		// targeting it with --precise 0.23.46 would be a downgrade.
+		expect(h.execCalls[1]).toEqual([
+			"cargo",
+			"update",
+			"-p",
+			"rustls@0.22.4",
+			"--precise",
+			"0.23.46",
+		])
+	})
+
+	it("a disambiguated cargo retry refused by a PARENT is blocked upstream, not failed", async () => {
+		// The follow-on measured on the same repo: retrying with the vulnerable
+		// line's spec is refused because `tokio-tungstenite 0.21` pins
+		// `rustls ^0.22`. That is the parent-pins-the-old-line case — the patch
+		// exists but no reachable version contains it — which the "nothing moved"
+		// gate already reports as `blockedUpstream`. Counting it as `failed` is
+		// what made `--fix-vulns` exit 1 and fire the unit's OnFailure alert.
+		const plan: VulnFixPlan = {
+			repo: "o/r",
+			ecosystem: "rust",
+			manifestPath: "Cargo.lock",
+			directory: "/",
+			packageName: "rustls",
+			patchedVersion: "0.23.46",
+			severity: "high",
+			alertNumbers: [1],
+			ghsaIds: ["GHSA-aaaa-bbbb-cccc"],
+			transitive: true,
+			vulnerableRange: "<0.23.46",
+		}
+		const workdir = `/tmp/pr-queue-work/_vuln_o_r_${vulnBranchName(plan).replace("fix/vuln-", "")}`
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						"error: specification `rustls` is ambiguous\n" +
+						"help: re-run this command with one of the following specifications\n" +
+						"  rustls@0.22.4\n  rustls@0.23.49\n",
+				},
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						'error: failed to select a version for the requirement `rustls = "^0.22.0"`\n' +
+						"candidate versions found which didn't match: 0.23.46\n" +
+						"required by package `tokio-tungstenite v0.21.0`\n",
+				},
+			],
+			// Nothing moved: the retry was refused.
+			diffSequence: [""],
+			files: {
+				[`${workdir}/Cargo.lock`]:
+					'[[package]]\nname = "rustls"\nversion = "0.22.4"\n\n[[package]]\nname = "rustls"\nversion = "0.23.49"\n',
+			},
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		expect(summary.blockedUpstream).toBe(1)
+		expect(summary.failed).toBe(0)
+		expect(summary.manual).toBe(0)
+		expect(summary.opened).toBe(0)
+		expect(h.gitCalls.some((c) => c[0] === "push")).toBe(false)
+		const out = h.lines.join("\n")
+		expect(out).toContain("blocked upstream")
+		expect(out).toContain("rustls@0.22.4")
+	})
+
+	it("a disambiguated cargo retry refused WITHOUT a named parent is FAILED, not blocked", async () => {
+		// `failed to select a version for the requirement` is ALSO what a yanked
+		// crate, a version that does not exist and a corrupted index print. None
+		// of those are upstream's to release — they are breakage, and a
+		// `blockedUpstream` flag would hide them behind "waiting on upstream"
+		// forever. Without a parent NAMED, it must count as `failed` so the unit
+		// exits 1.
+		const plan: VulnFixPlan = {
+			repo: "o/r",
+			ecosystem: "rust",
+			manifestPath: "Cargo.lock",
+			directory: "/",
+			packageName: "rustls",
+			patchedVersion: "0.23.46",
+			severity: "high",
+			alertNumbers: [1],
+			ghsaIds: ["GHSA-aaaa-bbbb-cccc"],
+			transitive: true,
+			vulnerableRange: "<0.23.46",
+		}
+		const workdir = `/tmp/pr-queue-work/_vuln_o_r_${vulnBranchName(plan).replace("fix/vuln-", "")}`
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						"error: specification `rustls` is ambiguous\n" +
+						"help: re-run this command with one of the following specifications\n" +
+						"  rustls@0.22.4\n  rustls@0.23.49\n",
+				},
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						'error: failed to select a version for the requirement `rustls = "^0.22.0"`\n' +
+						"candidate versions found which didn't match: 0.22.5 (yanked)\n",
+				},
+			],
+			diffSequence: [""],
+			files: {
+				[`${workdir}/Cargo.lock`]:
+					'[[package]]\nname = "rustls"\nversion = "0.22.4"\n\n[[package]]\nname = "rustls"\nversion = "0.23.49"\n',
+			},
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		expect(summary.failed).toBe(1)
+		expect(summary.blockedUpstream).toBe(0)
+		expect(summary.opened).toBe(0)
+		expect(h.gitCalls.some((c) => c[0] === "push")).toBe(false)
+		expect(h.lines.join("\n")).not.toContain("blocked upstream")
+	})
+
+	it("an ambiguous cargo lockfile with TWO vulnerable lines is not guessed at", async () => {
+		// 0.21.9 and 0.22.4 are both below the 0.23.46 patch, and the advisory
+		// does not say which one it is about. Moving either is a guess — and a
+		// successful move of the wrong one leaves the vulnerable copy in place —
+		// so nothing is retried and the run reports the candidates it could not
+		// choose between.
+		const plan: VulnFixPlan = {
+			repo: "o/r",
+			ecosystem: "rust",
+			manifestPath: "Cargo.lock",
+			directory: "/",
+			packageName: "rustls",
+			patchedVersion: "0.23.46",
+			severity: "high",
+			alertNumbers: [1],
+			ghsaIds: ["GHSA-aaaa-bbbb-cccc"],
+			transitive: true,
+			vulnerableRange: "<0.23.46",
+		}
+		const workdir = `/tmp/pr-queue-work/_vuln_o_r_${vulnBranchName(plan).replace("fix/vuln-", "")}`
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						"error: specification `rustls` is ambiguous\n" +
+						"help: re-run this command with one of the following specifications\n" +
+						"  rustls@0.21.9\n  rustls@0.22.4\n  rustls@0.23.49\n",
+				},
+			],
+			diffSequence: [""],
+			files: {
+				[`${workdir}/Cargo.lock`]:
+					'[[package]]\nname = "rustls"\nversion = "0.21.9"\n\n[[package]]\nname = "rustls"\nversion = "0.22.4"\n\n[[package]]\nname = "rustls"\nversion = "0.23.49"\n',
+			},
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		// No second cargo invocation: it refused to pick one.
+		expect(h.execCalls).toHaveLength(1)
+		expect(summary.failed).toBe(1)
+		expect(summary.blockedUpstream).toBe(0)
+		expect(summary.opened).toBe(0)
+		const out = h.lines.join("\n")
+		expect(out).toContain("rustls@0.21.9, rustls@0.22.4")
+		expect(out).toContain("more than one copy below 0.23.46")
+	})
+
+	it("a cargo tool failure with no ambiguity is STILL a failure", async () => {
+		// The ambiguity retry must not become a catch-all: a genuine tool failure
+		// (network, permission) has to keep counting as `failed`, or
+		// `--fix-vulns` would stop exiting 1 for real breakage.
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr: "error: failed to get `rustls` as a dependency\n  Caused by: network failure",
+				},
+			],
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		expect(summary.failed).toBe(1)
+		expect(summary.blockedUpstream).toBe(0)
+		expect(summary.manual).toBe(0)
+		// No retry was attempted: the first argv is the only one that ran.
+		expect(h.execCalls).toHaveLength(1)
 	})
 
 	it("a lockfile that resolves nothing vulnerable is STALE, not manual", async () => {
