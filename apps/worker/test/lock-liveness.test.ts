@@ -2,17 +2,25 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import { WorkerLock } from "../src/lock.ts"
+import { processStartTime, WorkerLock } from "../src/lock.ts"
 
 const tmpLock = () => join(mkdtempSync(join(tmpdir(), "wl-")), "l.lock")
 
 describe("WorkerLock liveness", () => {
 	// If the lock file ever stopped recording the real PID, stale-recycling would
 	// steal locks from running workers (or never recycle anything).
-	test("records the current PID in the lock file", () => {
+	//
+	// The PID now carries the process START TIME after it, so a lock whose PID has
+	// been recycled by an unrelated long-lived process can be told apart from the
+	// real holder. Measured: a file containing `1` (systemd) blocked every caller
+	// for its whole budget and no wait ever cleared it.
+	test("records the current PID and its start time in the lock file", () => {
 		const p = tmpLock()
 		const l = WorkerLock.acquire(p)
-		expect(readFileSync(p, "utf8")).toBe(String(process.pid))
+		const [pid, start, ...rest] = readFileSync(p, "utf8").trim().split(/\s+/)
+		expect(pid).toBe(String(process.pid))
+		expect(rest).toHaveLength(0)
+		expect(start).toBe(processStartTime(process.pid))
 		l?.release()
 	})
 

@@ -1,4 +1,4 @@
-import { acquireWithWait, LOCK_FILE } from "../lock.ts"
+import { acquireWithWait, LOCK_FILE, lockDeferredLine, TIMER_LOCK_BUDGET_MS } from "../lock.ts"
 import { guardDisk, nodeDiskDeps } from "../ops/diskGuard.ts"
 import { listAllOwnedRepos } from "../ops/repoList.ts"
 import { dependabotTemplateBody, runSyncHooks } from "../ops/syncHooks.ts"
@@ -56,11 +56,13 @@ export async function fixVulns(argv: string[], context: WorkerCliContext): Promi
 	}
 	const dry = argv.includes("--dry")
 	// WAIT, do not fail — same reason as `syncHooks`: a nightly-style job colliding
-	// with a 36-second tick must not report a failure.
-	const lock = await acquireWithWait(LOCK_FILE)
+	// with a 36-second tick must not report a failure. And when the wait runs out,
+	// DEFER with exit 0 rather than fail: the next timer fire does the work.
+	const waitedFrom = Date.now()
+	const lock = await acquireWithWait(LOCK_FILE, TIMER_LOCK_BUDGET_MS)
 	if (!lock) {
-		console.log("another pr-queue-worker run held the lock for 2 minutes — giving up")
-		return 1
+		console.log(lockDeferredLine("vuln-fix", LOCK_FILE, Date.now() - waitedFrom))
+		return 0
 	}
 	setReleaseHeld(() => lock.release())
 	try {

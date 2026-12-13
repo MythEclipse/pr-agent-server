@@ -16,7 +16,7 @@
 // it would have done. It takes the worker lock so it cannot interleave with a
 // tick that is mid-write on the same repos.
 
-import { acquireWithWait, LOCK_FILE } from "../lock.ts"
+import { acquireWithWait, LOCK_FILE, lockDeferredLine, TIMER_LOCK_BUDGET_MS } from "../lock.ts"
 import { runTriage } from "../ops/ciTriage.ts"
 import { guardDisk, nodeDiskDeps } from "../ops/diskGuard.ts"
 import { runHygiene } from "../ops/hygiene.ts"
@@ -35,10 +35,14 @@ export async function maintain(argv: string[], context: WorkerCliContext): Promi
 	// them wants. `--maintain` runs all of them.
 	const only = (flag: string): boolean => argv.includes("--maintain") || argv.includes(flag)
 
-	const lock = await acquireWithWait(LOCK_FILE)
+	// A TIMER JOB WAITS AND THEN DEFERS; IT DOES NOT FAIL. See `lockDeferredLine`:
+	// a collision with a tick that may legitimately run for 30 minutes is
+	// expected, and exiting 1 turned it into an OnFailure alert.
+	const waitedFrom = Date.now()
+	const lock = await acquireWithWait(LOCK_FILE, TIMER_LOCK_BUDGET_MS)
 	if (!lock) {
-		console.log("another pr-queue-worker run held the lock for 2 minutes — giving up")
-		return 1
+		console.log(lockDeferredLine("maintenance", LOCK_FILE, Date.now() - waitedFrom))
+		return 0
 	}
 	setReleaseHeld(() => lock.release())
 

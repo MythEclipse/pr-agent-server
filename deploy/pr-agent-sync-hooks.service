@@ -21,7 +21,11 @@ WorkingDirectory=/opt/pr-agent-worker
 ExecStart=/usr/local/bin/bws-exec pr-agent /opt/pr-agent-worker/run-worker.sh --sync-hooks
 User=pr-agent
 Group=pr-agent
-TimeoutStartSec=900
+# 30 minutes, matching pr-agent-maintenance: the lock wait budget for the timer
+# modes is 600s, and ~50 API calls per repo across 48 repos needs the rest. At
+# 900 the two together could be SIGTERMed mid-run, which is the `Result:
+# exit-code` this job exists to stop producing.
+TimeoutStartSec=1800
 Nice=10
 
 # ── The gate, and the three paths it needs ───────────────────────────────────

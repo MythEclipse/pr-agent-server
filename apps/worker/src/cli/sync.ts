@@ -1,4 +1,10 @@
-import { acquireWithWait, LOCK_FILE, WorkerLock } from "../lock.ts"
+import {
+	acquireWithWait,
+	LOCK_FILE,
+	lockDeferredLine,
+	TIMER_LOCK_BUDGET_MS,
+	WorkerLock,
+} from "../lock.ts"
 import { runSyncHooks } from "../ops/syncHooks.ts"
 import { Report } from "../report.ts"
 import { runUpstreamSync } from "../sync/run.ts"
@@ -93,11 +99,13 @@ export async function syncHooks(argv: string[], context: WorkerCliContext): Prom
 	// WAIT, do not fail. A nightly run that dies because a 36-second tick happened
 	// to be in flight is reported as `Result: exit-code` — the same signal as a
 	// real failure, and this job was just dug out of exactly that noise. See
-	// `acquireWithWait`.
-	const lock = await acquireWithWait(LOCK_FILE)
+	// `acquireWithWait`. When the wait runs out, DEFER with exit 0: the next timer
+	// fire does the work.
+	const waitedFrom = Date.now()
+	const lock = await acquireWithWait(LOCK_FILE, TIMER_LOCK_BUDGET_MS)
 	if (!lock) {
-		console.log("another pr-queue-worker run held the lock for 2 minutes — giving up")
-		return 1
+		console.log(lockDeferredLine("sync-hooks", LOCK_FILE, Date.now() - waitedFrom))
+		return 0
 	}
 	setReleaseHeld(() => lock.release())
 	try {
