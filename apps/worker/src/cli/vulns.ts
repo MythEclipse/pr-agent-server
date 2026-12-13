@@ -55,13 +55,15 @@ export async function fixVulns(argv: string[], context: WorkerCliContext): Promi
 		return 1
 	}
 	const dry = argv.includes("--dry")
+	// Defaults to the canonical path; only a test overrides it (see `lockPath`).
+	const lockPath = context.lockPath ?? LOCK_FILE
 	// WAIT, do not fail — same reason as `syncHooks`: a nightly-style job colliding
 	// with a 36-second tick must not report a failure. And when the wait runs out,
 	// DEFER with exit 0 rather than fail: the next timer fire does the work.
 	const waitedFrom = Date.now()
-	const lock = await acquireWithWait(LOCK_FILE, TIMER_LOCK_BUDGET_MS)
+	const lock = await acquireWithWait(lockPath, TIMER_LOCK_BUDGET_MS)
 	if (!lock) {
-		console.log(lockDeferredLine("vuln-fix", LOCK_FILE, Date.now() - waitedFrom))
+		console.log(lockDeferredLine("vuln-fix", lockPath, Date.now() - waitedFrom))
 		return 0
 	}
 	setReleaseHeld(() => lock.release())

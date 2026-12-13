@@ -96,15 +96,17 @@ export function syncHooksExitCode(lines: readonly string[]): number {
  */
 export async function syncHooks(argv: string[], context: WorkerCliContext): Promise<number> {
 	const { buildDeps, webhookSecret, setReleaseHeld } = context
+	// Defaults to the canonical path; only a test overrides it (see `lockPath`).
+	const lockPath = context.lockPath ?? LOCK_FILE
 	// WAIT, do not fail. A nightly run that dies because a 36-second tick happened
 	// to be in flight is reported as `Result: exit-code` — the same signal as a
 	// real failure, and this job was just dug out of exactly that noise. See
 	// `acquireWithWait`. When the wait runs out, DEFER with exit 0: the next timer
 	// fire does the work.
 	const waitedFrom = Date.now()
-	const lock = await acquireWithWait(LOCK_FILE, TIMER_LOCK_BUDGET_MS)
+	const lock = await acquireWithWait(lockPath, TIMER_LOCK_BUDGET_MS)
 	if (!lock) {
-		console.log(lockDeferredLine("sync-hooks", LOCK_FILE, Date.now() - waitedFrom))
+		console.log(lockDeferredLine("sync-hooks", lockPath, Date.now() - waitedFrom))
 		return 0
 	}
 	setReleaseHeld(() => lock.release())

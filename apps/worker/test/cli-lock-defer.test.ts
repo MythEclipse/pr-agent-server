@@ -13,19 +13,30 @@
  * `--sync-only` is deliberately NOT in this list: it is a human at a terminal,
  * and it must be told why nothing happened, so exiting 1 there is correct.
  *
- * THE FAKE IS A LOCK FILE, NOT A MOCKED MODULE. `LOCK_FILE` is a fixed path and
- * these tests run in their own worker process, so a file naming this process
- * with the right start time is a genuinely-held lock as far as `WorkerLock` is
+ * THE FAKE IS A LOCK FILE, NOT A MOCKED MODULE. A file naming this process with
+ * the right start time is a genuinely-held lock as far as `WorkerLock` is
  * concerned — the real acquisition path, not a stand-in for it.
+ *
+ * THE LOCK PATH IS A TEMP DIRECTORY, AND IT MUST STAY ONE. The canonical path
+ * (`LOCK_FILE`, `/tmp/pr-queue-worker.lock`) belongs to a LIVE worker on this
+ * host, claimed every five minutes. Writing it here failed with
+ * `EPERM, Operation not permitted` while a tick held it (the file is owned by
+ * `pr-agent`, the suite runs as another user), and DELETING it while a tick ran
+ * would let a second worker take a lock the first believes it holds — two
+ * concurrent workers on the same repos, a worse bug than the one above. So the
+ * modes take `lockPath` from the context and this file points it at a fresh
+ * `mkdtemp` directory. The real `acquireWithWait` still runs; only the path
+ * differs. Nothing here may reference the production path.
  */
 
-import { rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { WorkerCliContext } from "../src/cli/context.ts"
 import { maintain } from "../src/cli/maintain.ts"
 import { syncHooks } from "../src/cli/sync.ts"
 import { fixVulns } from "../src/cli/vulns.ts"
-import { LOCK_FILE } from "../src/lock.ts"
 
 /**
  * The wait budget these tests expect, as a literal.
@@ -36,6 +47,9 @@ import { LOCK_FILE } from "../src/lock.ts"
  * `lock.test.ts`.
  */
 const TIMER_LOCK_BUDGET_MS = 600_000
+
+/** A lock path inside a directory this test owns, so no real worker can see it. */
+let lockPath: string
 
 /**
  * A context whose `buildDeps` throws: these tests assert the DEFERRED path, and
@@ -49,6 +63,7 @@ function deferringContext(): WorkerCliContext {
 		},
 		webhookSecret: "",
 		setReleaseHeld: () => {},
+		lockPath,
 	}
 }
 
@@ -60,17 +75,18 @@ function deferringContext(): WorkerCliContext {
  * so the test exercises the EXIT CODE rather than a lock-file format change.
  */
 function holdLock(): void {
-	writeFileSync(LOCK_FILE, String(process.pid))
+	writeFileSync(lockPath, String(process.pid))
 }
 
 describe("timer modes defer instead of failing on lock contention", () => {
 	let printed: string[]
+	let dir: string
 
 	beforeEach(() => {
-		// The real lock path is shared with a live worker on this host; clear any
-		// leftover before the test claims it, and restore nothing afterwards —
-		// a stale file would be recycled by the next caller anyway.
-		rmSync(LOCK_FILE, { force: true })
+		// A private directory per test: the production lock path is shared with a
+		// live worker on this host and must not be touched from here.
+		dir = mkdtempSync(join(tmpdir(), "cli-lock-defer-"))
+		lockPath = join(dir, "worker.lock")
 		holdLock()
 		printed = []
 		vi.spyOn(console, "log").mockImplementation((line: string) => {
@@ -88,7 +104,7 @@ describe("timer modes defer instead of failing on lock contention", () => {
 		vi.useRealTimers()
 		vi.restoreAllMocks()
 		vi.unstubAllEnvs()
-		rmSync(LOCK_FILE, { force: true })
+		rmSync(dir, { recursive: true, force: true })
 	})
 
 	/** Run a mode and let its lock wait expire. */

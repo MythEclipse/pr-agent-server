@@ -30,6 +30,8 @@ const WORK_BASE = process.env.PR_AGENT_WORK_DIR || "/tmp/pr-queue-work"
 
 export async function maintain(argv: string[], context: WorkerCliContext): Promise<number> {
 	const { buildDeps, setReleaseHeld } = context
+	// Defaults to the canonical path; only a test overrides it (see `lockPath`).
+	const lockPath = context.lockPath ?? LOCK_FILE
 	const dry = argv.includes("--dry")
 	// The four steps can also be run alone, which is what a person debugging one of
 	// them wants. `--maintain` runs all of them.
@@ -39,9 +41,9 @@ export async function maintain(argv: string[], context: WorkerCliContext): Promi
 	// a collision with a tick that may legitimately run for 30 minutes is
 	// expected, and exiting 1 turned it into an OnFailure alert.
 	const waitedFrom = Date.now()
-	const lock = await acquireWithWait(LOCK_FILE, TIMER_LOCK_BUDGET_MS)
+	const lock = await acquireWithWait(lockPath, TIMER_LOCK_BUDGET_MS)
 	if (!lock) {
-		console.log(lockDeferredLine("maintenance", LOCK_FILE, Date.now() - waitedFrom))
+		console.log(lockDeferredLine("maintenance", lockPath, Date.now() - waitedFrom))
 		return 0
 	}
 	setReleaseHeld(() => lock.release())
