@@ -407,6 +407,72 @@ describe("AgentClient — Hermes Agent", () => {
 		expect(h.calls[0].argv[0]).toBe(join(h.root, ".venv", "bin", "python"))
 		delete process.env.PR_AGENT_HERMES_API_KEY
 	})
+	// THE PER-RUN HOME IS A DIRECTORY AND MUST BE REMOVED. Hermes provisions its
+	// toolchain into `HERMES_HOME`; one measured sync run left 620M behind
+	// because `cleanup()` never listed it AND `rmSync` without `recursive` throws
+	// EISDIR, which the empty catch swallowed. So this asserts BOTH: the path is
+	// passed to cleanup, and the removal actually recurses.
+	test("the per-run HERMES_HOME is removed after a successful run", async () => {
+		const h = harness(OK_RESULT)
+		process.env.PR_AGENT_HERMES_API_KEY = "k"
+		// Make the fake spawn provision the home the way Hermes really does, so a
+		// non-recursive removal fails instead of passing on a directory that was
+		// never there.
+		const realSpawn = h.spawn
+		const spawn: Spawner = (argv, opts) => {
+			const home = opts.env.HERMES_HOME as string
+			mkdirSync(join(home, "tools", "python"), { recursive: true })
+			writeFileSync(join(home, "tools", "python", "marker"), "provisioned")
+			return realSpawn(argv, opts)
+		}
+		const c = new AgentClient({
+			spawn,
+			root: h.root,
+			python: "python3",
+			driver: "/driver.py",
+			isRoot: () => false,
+		})
+		const r = await c.post("p", { workdir: h.workdir, label: "pr_7" })
+		expect(r.ok).toBe(true)
+		const home = h.calls[0].env.HERMES_HOME as string
+		expect(existsSync(home)).toBe(false)
+		delete process.env.PR_AGENT_HERMES_API_KEY
+	})
+
+	// Same invariant on the timeout path, which is the one that leaked in
+	// production: a run that exceeds its budget is exactly when nobody returns to
+	// tidy up.
+	test("the per-run HERMES_HOME is removed after a timeout", async () => {
+		const h = harness(OK_RESULT)
+		process.env.PR_AGENT_HERMES_API_KEY = "k"
+		const spawn: Spawner = (argv, opts) => {
+			mkdirSync(join(opts.env.HERMES_HOME as string, "cache"), { recursive: true })
+			// Record the call the harness way, so the assertion below reads the home
+			// the CLIENT built rather than one this test guessed.
+			h.calls.push({
+				argv,
+				...opts,
+				spec: JSON.parse(readFileSync(argv[2], "utf8")),
+			})
+			return { code: 124, stdout: "", stderr: "", exitedDueToTimeout: true }
+		}
+		const c = new AgentClient({
+			spawn,
+			root: h.root,
+			python: "python3",
+			driver: "/driver.py",
+			isRoot: () => false,
+		})
+		const r = await c.post("p", { workdir: h.workdir, label: "pr_7" })
+		expect(r.ok).toBe(false)
+		expect(r.snippet).toContain("timed out")
+		// Read the home from the spec the client built, not from a value the test
+		// guessed — the stem carries the pid and a timestamp.
+		const home = h.calls[0]?.env.HERMES_HOME as string | undefined
+		expect(home).toBeTruthy()
+		expect(existsSync(home as string)).toBe(false)
+		delete process.env.PR_AGENT_HERMES_API_KEY
+	})
 })
 
 describe("prompt audit trail", () => {

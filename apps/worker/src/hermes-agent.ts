@@ -411,14 +411,14 @@ export class AgentClient {
 		try {
 			r = this.spawn(argv, { cwd: workdir, timeoutMs: timeout * 1000, env })
 		} catch (e) {
-			cleanup([specPath, resultPath])
+			cleanup([specPath, resultPath, hermesHome])
 			return { ok: false, snippet: `[INFRA] failed to launch ${python}: ${errorText(e)}` }
 		}
 
 		const output = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim()
 
 		if (r.exitedDueToTimeout) {
-			cleanup([specPath, resultPath])
+			cleanup([specPath, resultPath, hermesHome])
 			return { ok: false, snippet: `[INFRA] Hermes Agent timed out after ${timeout}s` }
 		}
 
@@ -428,7 +428,7 @@ export class AgentClient {
 		// the ONLY place the status is trusted: the agent's own failures (a
 		// rejected credential, a capped turn) arrive as exit 0 with a result.
 		const result = readResult(resultPath)
-		cleanup([specPath, resultPath])
+		cleanup([specPath, resultPath, hermesHome])
 
 		if (!result) {
 			const detail = output.replace(/\n/g, " ").slice(0, DETAIL_HEAD)
@@ -581,11 +581,18 @@ function readResult(path: string): DriverResult | undefined {
 	}
 }
 
-/** Remove the run's scratch files; a leftover is harmless but unbounded. */
+/**
+ * Remove the run's scratch files.
+ *
+ * `recursive` is REQUIRED, not belt-and-braces: the per-run `HERMES_HOME` is a
+ * DIRECTORY, and `rmSync` on a directory without `recursive` throws EISDIR. The
+ * catch would swallow that and the leak would survive a "fixed" deploy — one
+ * measured sync run left 620M of provisioned toolchain behind this way.
+ */
 function cleanup(paths: string[]): void {
 	for (const p of paths) {
 		try {
-			rmSync(p, { force: true })
+			rmSync(p, { recursive: true, force: true })
 		} catch {}
 	}
 }
