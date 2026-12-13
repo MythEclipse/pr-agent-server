@@ -91,7 +91,7 @@ const credentialUrl = (token: string, repo: string): string =>
 
 /**
  * Python `sync_fork_repo(...)` (lines 1518-1687): "One sync attempt for one
- * fork: clone → merge upstream → Claude Code when needed → push (or open a PR
+ * fork: clone → merge upstream → Hermes Agent when needed → push (or open a PR
  * when the branch is protected)."
  *
  * NEVER THROWS: the Python's `except Exception` becomes the `try`/`finally`

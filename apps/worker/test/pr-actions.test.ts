@@ -652,7 +652,7 @@ describe("credential redaction", () => {
 	 * worker just cloned. Git persists the credentialed clone URL in plaintext in
 	 * `.git/config` there, and "here is what I found" is a natural thing for the
 	 * agent to say. So these two summaries are the reachable path from a live
-	 * installation token to the ops Discord channel. `redactApiKey` in claude-agent.ts
+	 * installation token to the ops Discord channel. `redactApiKey` in hermes-agent.ts
 	 * does NOT cover it — that only strips `API_SERVER_KEY`, a different secret.
 	 */
 	const LEAKED = "ghp_FIXTUREnotAreal000000000000000000"
@@ -893,7 +893,7 @@ describe("runAiFix — worktree, prompt and push", () => {
 			ok: true,
 			commits: 2,
 			tipSha: "a".repeat(40),
-			summary: "Claude Code pushed 2 improvement commit(s)",
+			summary: "Hermes Agent pushed 2 improvement commit(s)",
 		})
 		// The count comes from `rev-list --count <headSha[:12]>..HEAD` (line 930) —
 		// twelve characters, and the WORKER pushes, never the agent.
@@ -930,8 +930,8 @@ describe("runAiFix — worktree, prompt and push", () => {
 		expect(calls[0].prompt).toContain('git commit --message="fix: auto-fix code quality"')
 		expect(calls[0].opts).toEqual({ workdir: AI_WD, timeoutSec: 1800, label: "claude_pr_7" })
 		expect(AI_FIX_TIMEOUT).toBe(1800)
-		expect(notes).toEqual(["   🤖 Running Claude Code AI fix (max 100 turns)..."])
-		// The prompt file is AgentClient.post's job (claude-agent.ts), not a second write.
+		expect(notes).toEqual(["   🤖 Running Hermes Agent AI fix (max 100 turns)..."])
+		// The prompt file is AgentClient.post's job (hermes-agent.ts), not a second write.
 		expect(fs.written).toEqual([])
 	})
 
@@ -981,7 +981,7 @@ describe("runAiFix — worktree, prompt and push", () => {
 		expect(proc.calls.map((c) => c.args[0])).not.toContain("push")
 		expect(r.ok).toBe(true)
 		expect(r.summary).toBe(
-			"Claude Code found nothing to improve — no changes needed (fatal: bad revision)",
+			"Hermes Agent found nothing to improve — no changes needed (fatal: bad revision)",
 		)
 	})
 

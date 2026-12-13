@@ -128,7 +128,7 @@ const SECONDS_PER_DAY = 86_400
  * agent-unresolvable merge conflict is recorded under. A contract string, and
  * the test pins it against the Python's literal.
  */
-export const UNRESOLVABLE_CONFLICT = "Unresolvable merge conflict (Claude Code made no push)"
+export const UNRESOLVABLE_CONFLICT = "Unresolvable merge conflict (Hermes Agent made no push)"
 
 /**
  * Python line 2026, `summary.replace("[INFRA] ", "")`. `String.replace` with a
@@ -156,10 +156,15 @@ export const isInfra = (s: string): boolean => s.startsWith("[INFRA]")
  */
 export const isBudgetExhaustion = (s: string): boolean =>
 	isInfra(s) &&
-	// `claude-agent.ts`: `[INFRA] Claude Code timed out after ${timeout}s`.
-	// The CLI's own wording when `--max-turns` runs out, surfaced through the
-	// `[INFRA] Claude Code exited 1: Error: Reached max turns (100)` arm.
-	(/timed out after \d+s/i.test(s) || /Reached max turns|max turns \(\d+\)/i.test(s))
+	// `hermes-agent.ts`: `[INFRA] Hermes Agent timed out after ${timeout}s`.
+	// `hermes-agent.ts`: `[INFRA] Hermes Agent reached its ${maxTurns}-turn budget`.
+	// The Claude Code wording (`Reached max turns (100)`) is kept because a
+	// failure recorded under the old engine is still sitting in the state file
+	// and must keep classifying the same way — the classifier reads history, not
+	// just this run.
+	(/timed out after \d+s/i.test(s) ||
+		/reached its \d+-turn budget/i.test(s) ||
+		/Reached max turns|max turns \(\d+\)/i.test(s))
 
 /**
  * Is this `[INFRA]` failure TRANSIENT — one that must be retried — rather than
@@ -197,9 +202,15 @@ export const isTransientInfra = (s: string): boolean => {
 	// A missing binary or an unusable credential is a property of the INSTALL.
 	// No amount of waiting changes either, so they stay permanent — and they are
 	// checked first, because their text can contain a status-shaped substring.
+	//
+	// Both engine wordings are listed. The Claude Code strings still live in the
+	// state file from runs before the Hermes migration, and a classifier that
+	// only knew the new text would silently reclassify them as retryable.
 	if (
 		/binary not found/i.test(s) ||
+		/install not found/i.test(s) ||
 		/no Anthropic credential/i.test(s) ||
+		/no Hermes credential/i.test(s) ||
 		/not authenticated/i.test(s)
 	) {
 		return false

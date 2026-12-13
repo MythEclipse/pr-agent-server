@@ -16,8 +16,8 @@
  * import them from `./run`. Re-exporting means this move touched no caller.
  */
 
-import type { PostResult } from "../claude-agent.ts"
 import type { GitRunner } from "../git.ts"
+import type { PostResult } from "../hermes-agent.ts"
 import type { Workdirs } from "../pr/lockfix.ts"
 import type { GhAppClient } from "../pr/scan.ts"
 import type { RepoOverrides, SyncConfig, SyncState } from "./config.ts"

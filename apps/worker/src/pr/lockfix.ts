@@ -351,7 +351,7 @@ export function sweepStaleWorkdirs(
 /**
  * Reclaim prompt-audit files in a workdir parent that are older than the floor.
  *
- * THE SECOND LEAK. `claude-agent.ts` writes `<label>.prompt.txt` beside the
+ * THE SECOND LEAK. `hermes-agent.ts` writes `<label>.prompt.txt` beside the
  * workdir rather than inside it (`writeBestEffort(dirname(opts.workdir), …)`), so
  * it lands in `TMP_BASE` itself and is NOT covered by the workdir sweep — sweeping
  * directories removes the clone but leaves the file standing next to it forever.

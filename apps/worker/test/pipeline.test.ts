@@ -37,8 +37,8 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import type { PostResult } from "../src/claude-agent.ts"
 import type { GitResult, GitRunner } from "../src/git.ts"
+import type { PostResult } from "../src/hermes-agent.ts"
 import { WorkerLock } from "../src/lock.ts"
 import { AI_FIX_BUDGET_CEILING, AI_FIX_RETRY_CEILING } from "../src/pr/context.ts"
 import type { ProcRunner, Workdirs } from "../src/pr/lockfix.ts"
@@ -884,7 +884,7 @@ describe("case 4 — an agent run that exhausts its BUDGET is retried, then stop
 
 describe("case 4b — a TRANSIENT [INFRA] failure is retried, never pinned", () => {
 	// The live incident: a 403 FreeTierError from the gateway exited the CLI 1,
-	// `claude-agent.ts` wrapped it as [INFRA] verbatim, and `isInfra`'s bare
+	// the engine wrapped it as [INFRA] verbatim, and `isInfra`'s bare
 	// prefix check wrote it into `skip_reason` — which pipeline.ts enforces
 	// "until head SHA changes". Nothing would ever move that SHA, because the
 	// cause was quota, not code. hub#46 and pr-agent-server#5 sat pinned like
@@ -1038,7 +1038,7 @@ describe("case 6 — red CI closes a stale dependabot PR and skips everyone else
 		expect(out).toEqual({ merged: false, triggered: false, fixed: true, skipped: true })
 		expect(closes(h.calls)).toHaveLength(0)
 		expect(h.lines).toContain(
-			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+			"   🔧 Dependabot CI failed — checking repair options with Hermes Agent",
 		)
 		expect(h.lines).toContain("   🧪 CI: CI FAILED: typecheck")
 		expect(h.lines).toContain(
@@ -1087,7 +1087,7 @@ describe("case 6 — red CI closes a stale dependabot PR and skips everyone else
 		expect(out).toEqual({ merged: false, triggered: false, fixed: true, skipped: true })
 		expect(closes(h.calls)).toHaveLength(0)
 		expect(h.lines).toContain(
-			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+			"   🔧 Dependabot CI failed — checking repair options with Hermes Agent",
 		)
 		expect(h.agentPosts).not.toEqual([])
 	})
@@ -1134,7 +1134,7 @@ describe("case 7 — mergeable:false resolves once, then skips permanently", () 
 
 		expect(h.lines).toContain("   📝 PR-Agent found no code to review; checking CI before merge")
 		expect(h.lines).toContain("   🔴 Merge conflicts")
-		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
+		expect(h.lines).toContain("   🤖 Asking Hermes Agent to resolve merge conflicts…")
 		expect(h.lines).toContain("   ⚠️  Conflict repair failed: conflict with main, gave up")
 		expect(h.lines).toContain(`   🔔 Skip notified: ${UNRESOLVABLE_CONFLICT}`)
 		expect((h.fixState[REPO][String(PR_NUM)] as any).skip_reason).toBe(UNRESOLVABLE_CONFLICT)
@@ -1143,7 +1143,7 @@ describe("case 7 — mergeable:false resolves once, then skips permanently", () 
 	})
 
 	test("the reason is the Python's literal, not a paraphrase", () => {
-		expect(UNRESOLVABLE_CONFLICT).toBe("Unresolvable merge conflict (Claude Code made no push)")
+		expect(UNRESOLVABLE_CONFLICT).toBe("Unresolvable merge conflict (Hermes Agent made no push)")
 	})
 
 	test("an [INFRA] failure records the stripped INFRA reason instead", async () => {
@@ -1215,7 +1215,9 @@ describe("case 7 — mergeable:false resolves once, then skips permanently", () 
 		})
 
 		expect(out).toEqual({ merged: false, triggered: false, fixed: true, skipped: true })
-		expect(h.lines).toContain("   ✨ Conflict resolved: Claude Code pushed 1 improvement commit(s)")
+		expect(h.lines).toContain(
+			"   ✨ Conflict resolved: Hermes Agent pushed 1 improvement commit(s)",
+		)
 		expect(merges(h.calls)).toBe(0)
 	})
 
@@ -1584,7 +1586,7 @@ describe("a conflicted Dependabot bump requests a rebase instead of the agent", 
 
 	// A HUMAN PR's conflict still goes to the agent: the rebase path is
 	// Dependabot-only, and a human's branch is theirs to resolve.
-	test("a human PR's conflict still goes to Claude Code", async () => {
+	test("a human PR's conflict still goes to the agent", async () => {
 		// A trivial TITLE with a human AUTHOR is the combination that reaches the
 		// resolver: `isTrivialPr` is title-only, so `NO_CODE_MARKER` is honoured
 		// and the AI fix is skipped, while `c.author` is still a human — which is
@@ -1601,7 +1603,7 @@ describe("a conflicted Dependabot bump requests a rebase instead of the agent", 
 
 		expect(commentsPosted(h.calls)).toHaveLength(0)
 		expect(h.agentPosts).toHaveLength(1)
-		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
+		expect(h.lines).toContain("   🤖 Asking Hermes Agent to resolve merge conflicts…")
 	})
 })
 
@@ -1660,7 +1662,7 @@ describe("a conflict run that pushes nothing is not a resolution", () => {
 		// And the report says what happened rather than claiming a resolution.
 		// The summary is `runAiFix`'s own wording for the clean-tree arm.
 		expect(h.lines).toContain(
-			"   ⏭️  No conflict repair was pushed: Claude Code found nothing to improve — no changes needed (nothing to change)",
+			"   ⏭️  No conflict repair was pushed: Hermes Agent found nothing to improve — no changes needed (nothing to change)",
 		)
 		expect(h.lines.some((l) => l.includes("✨ Conflict resolved"))).toBe(false)
 	})
@@ -1674,7 +1676,7 @@ describe("a conflict run that pushes nothing is not a resolution", () => {
 		expect(h.lines).not.toContain("   ⏭️  Skipping (conflict, already attempted at this SHA)")
 		// The agent WAS asked, and the budget is reported.
 		expect(h.agentPosts).toHaveLength(1)
-		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
+		expect(h.lines).toContain("   🤖 Asking Hermes Agent to resolve merge conflicts…")
 		expect(h.lines).toContain(
 			"   🔁 Conflict still unresolved (1/2 at this SHA — retrying next tick)",
 		)
@@ -1809,7 +1811,7 @@ describe("a conflict run that pushes nothing is not a resolution", () => {
 		// The agent is offered, which is the whole point: the old code printed
 		// `⏭️ Already fixed at this SHA — skip AI fix` and stopped here.
 		expect(h.agentPosts).toHaveLength(1)
-		expect(h.lines).toContain("   🤖 Asking Claude Code to resolve merge conflicts…")
+		expect(h.lines).toContain("   🤖 Asking Hermes Agent to resolve merge conflicts…")
 		expect(h.lines).not.toContain("   ⏭️  Skipping (conflict, already attempted at this SHA)")
 		expect(out.skipped).toBe(true)
 		expect(out.fixed).toBe(false)
@@ -1901,7 +1903,7 @@ describe("runTick frames the report and counts the four booleans", () => {
 		expect(lines[0]).toMatch(/^🔍 PR Queue Worker — /)
 		expect(lines[1]).toBe("=".repeat(50))
 		expect(lines[2]).toBe("📋 Found 1 open PR(s) to process")
-		expect(lines[3]).toBe("   ✨ AI repair enabled (Claude Code)")
+		expect(lines[3]).toBe("   ✨ AI repair enabled (Hermes Agent)")
 		expect(lines[4]).toBe(`\n${"─".repeat(40)}`)
 		expect(lines[5]).toBe(`🔀 ${REPO} #${PR_NUM} — Refactor: harden the parser`)
 		expect(lines[6]).toBe("   👤 alice | branch: feature/harden → main")
@@ -2412,7 +2414,7 @@ describe("prevention — a no-commit 'fix' does not lock out the agent", () => {
 		})
 
 		// The whole point: the agent is actually asked, not merely announced.
-		expect(h.lines.some((l) => l.includes("Running Claude Code AI fix"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("Running Hermes Agent AI fix"))).toBe(true)
 	})
 
 	test("a fix that DID commit is re-offered while CI remains red", async () => {
@@ -2433,9 +2435,9 @@ describe("prevention — a no-commit 'fix' does not lock out the agent", () => {
 		})
 
 		expect(h.lines).toContain(
-			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+			"   🔧 Dependabot CI failed — checking repair options with Hermes Agent",
 		)
-		expect(h.lines.some((l) => l.includes("Running Claude Code AI fix"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("Running Hermes Agent AI fix"))).toBe(true)
 	})
 
 	test("a HUMAN PR with a no-commit fix is offered a repair for red CI", async () => {
@@ -2481,9 +2483,9 @@ describe("prevention — a no-commit 'fix' does not lock out the agent", () => {
 		})
 
 		expect(h.lines).toContain(
-			"   🔧 Dependabot CI failed — checking repair options with Claude Code",
+			"   🔧 Dependabot CI failed — checking repair options with Hermes Agent",
 		)
-		expect(h.lines.some((l) => l.includes("Running Claude Code AI fix"))).toBe(true)
+		expect(h.lines.some((l) => l.includes("Running Hermes Agent AI fix"))).toBe(true)
 	})
 })
 
@@ -3001,7 +3003,7 @@ describe("clone workdirs are swept for closed PRs", () => {
 
 	test("prompt audits in the PARENT dir are reclaimed by age", () => {
 		// The second leak, and it is invisible to a sweep that only walks the
-		// clone directory: `claude-agent.ts` writes `<label>.prompt.txt` beside the
+		// clone directory: `hermes-agent.ts` writes `<label>.prompt.txt` beside the
 		// workdir, so it lands in TMP_BASE itself. 35 had accumulated when this was
 		// found — one per agent run, none ever removed, because sweeping the
 		// directory removes the clone and leaves the file standing next to it.

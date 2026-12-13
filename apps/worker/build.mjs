@@ -35,4 +35,10 @@ await build({
 await cp("src/ops/templates", `${outdir}/templates`, { recursive: true })
 await cp("src/ops/templates", `${outdir}/ops/templates`, { recursive: true })
 
+// The Hermes driver is a Python program, so esbuild treats it as data and would
+// otherwise leave it behind. It ships beside the bundle because inside
+// `dist/index.js` `import.meta.dirname` is `dist/`, which is where
+// `hermes-agent.ts` looks for it.
+await cp("src/hermes-driver.py", `${outdir}/hermes-driver.py`)
+
 console.log("built dist/")

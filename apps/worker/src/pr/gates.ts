@@ -113,7 +113,7 @@ export async function resolveConflict(
 	// A conflicted dependency bump is not an agent problem. The agent edits source
 	// files and cannot regenerate a lockfile or a pin graph, so it makes no push,
 	// and `resolveConflict`'s failure arm then writes
-	// `Unresolvable merge conflict (Claude Code made no push)` as a `skip_reason`
+	// `Unresolvable merge conflict (Hermes Agent made no push)` as a `skip_reason`
 	// — enforced "until head SHA changes", which no failed run ever does. The PR
 	// was pinned permanently; ML-Tapi#4/#5 sat on exactly that line.
 	//
@@ -246,7 +246,7 @@ export async function resolveConflict(
 		}
 		const [valid] = await checkPrStillValid(deps.api, c.token, c.repo, c.prNum, c.headSha)
 		if (valid) {
-			deps.report.push("   🤖 Asking Claude Code to resolve merge conflicts…")
+			deps.report.push("   🤖 Asking Hermes Agent to resolve merge conflicts…")
 			killOrphanedAgent(deps.procs, c.repo, c.prNum)
 			const { ok, summary, tipSha, commits } = await runAiFix(
 				subDeps(deps),

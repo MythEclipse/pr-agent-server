@@ -23,13 +23,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import type { PostResult } from "../src/claude-agent.ts"
 import {
 	type GitResult,
 	type GitRunner,
 	isProtectedPushError,
 	isWorkflowPushError,
 } from "../src/git.ts"
+import type { PostResult } from "../src/hermes-agent.ts"
 import type { Workdirs } from "../src/pr/lockfix.ts"
 import type { GhAppClient } from "../src/pr/scan.ts"
 import {

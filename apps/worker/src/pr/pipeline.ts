@@ -187,7 +187,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	let already = alreadyFixed(c.fixState, repo, c.prNum, c.headSha)
 	if (dependabotStatus.state === "red") {
 		already = false
-		deps.report.push("   🔧 Dependabot CI failed — checking repair options with Claude Code")
+		deps.report.push("   🔧 Dependabot CI failed — checking repair options with Hermes Agent")
 	}
 	const skipReason = getSkipReason(c.fixState, repo, c.prNum, c.headSha)
 	if (skipReason) {
@@ -326,7 +326,7 @@ export async function runTick(deps: WorkerDeps): Promise<string[]> {
 		for (const line of syncLines) report.push(line) // Python lines 1852-1853
 		if (allPrs.length) {
 			report.push(`📋 Found ${allPrs.length} open PR(s) to process`)
-			if (AI_FIX_ENABLED) report.push("   ✨ AI repair enabled (Claude Code)")
+			if (AI_FIX_ENABLED) report.push("   ✨ AI repair enabled (Hermes Agent)")
 		}
 
 		const counts: PrCounts = { merged: 0, triggered: 0, fixed: 0, skipped: 0 }

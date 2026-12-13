@@ -20,6 +20,23 @@ NODE_BIN="${NODE_BIN:-/opt/node/bin/node}"
 export PR_AGENT_APP_ID="${GITHUB_APP_ID:?GITHUB_APP_ID missing from BWS}"
 export PR_AGENT_WEBHOOK_SECRET="${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET missing from BWS}"
 
+# The Hermes credential for the AI-fix turn.
+#
+# MAPPED, not duplicated: `OMNIROUTE_API_KEY` is the same 9router key the review
+# path already uses, and it is proven to authenticate against
+# https://9router.asepharyana.my.id/v1 (HTTP 200 on a chat completion). Storing a
+# second copy of the same secret in Bitwarden would let the two drift, and a
+# stale copy fails as a rejected credential at the moment a fix is needed.
+#
+# It travels as `PR_AGENT_HERMES_API_KEY` because that is the name the driver
+# reads from the environment — never argv, never the spec file, both of which
+# the agent itself can read.
+export PR_AGENT_HERMES_API_KEY="${OMNIROUTE_API_KEY:?OMNIROUTE_API_KEY missing from BWS}"
+
+# The base URL the Hermes turn talks to. `OPENAI_API_BASE` already carries the
+# `/v1` suffix the OpenAI-compatible shape needs.
+export PR_AGENT_HERMES_BASE_URL="${OPENAI_API_BASE:-https://9router.asepharyana.my.id/v1}"
+
 # The worker refuses to run without a token; fail here with a clear message
 # rather than deep inside the worker's first API call.
 if [[ -z "${PR_AGENT_APP_ID}" ]]; then

@@ -6,7 +6,7 @@
  * `AI_FIX_TIMEOUT` constant from line 76.
  *
  * THE SHAPE OF THE FLOW: clone the PR branch, work out which files it touches,
- * ask Claude Code to improve them, then decide whether it actually did anything,
+ * ask Hermes Agent to improve them, then decide whether it actually did anything,
  * and if so push for it. Three properties of that are contracts:
  *
  * 1. THE AGENT NEVER PUSHES. The prompt says so, and is transcribed byte-exact
@@ -25,8 +25,8 @@
  *    kills the orphan before starting a second agent on the branch.
  */
 import { statSync } from "node:fs"
-import type { PostResult } from "../claude-agent.ts"
 import type { GitResult, GitRunner } from "../git.ts"
+import type { PostResult } from "../hermes-agent.ts"
 import { ciFailureSection, collectCiFailures } from "./ci-evidence.ts"
 import { clonePr, head, reportable, TMP_BASE, type Workdirs } from "./lockfix.ts"
 import type { GhClient } from "./scan.ts"
@@ -68,7 +68,7 @@ export type AgentPort = {
 	post(prompt: string, opts: PostOptions): Promise<PostResult>
 }
 
-/** `claude-agent.ts`'s `PostOptions`, narrowed to the two fields set here. */
+/** `hermes-agent.ts`'s `PostOptions`, narrowed to the two fields set here. */
 export type PostOptions = { workdir?: string; label?: string; timeoutSec?: number }
 
 /** The report buffer (report.ts) — optional, so a caller can drop the line. */
@@ -140,7 +140,7 @@ export function nodeProcessDeps(workdirs: Workdirs): ProcessDeps {
 
 /**
  * Python `kill_orphaned_claude(repo_full, pr_num)` (lines 794-810): "Kill any
- * previously-running Claude process on this PR." The sequence is TERM, wait 2s,
+ * previously-running agent process on this PR." The sequence is TERM, wait 2s,
  * KILL — escalation, because a `git merge` in flight should be allowed to
  * unwind. The write of OUR OWN pid happens on EVERY path: that write is the
  * lease, and skipping it would leave the next tick no orphan to clean up. A
@@ -305,7 +305,7 @@ export type AiFixResult = { ok: boolean; summary: string; commits: number; tipSh
  * Python `run_ai_fix(repo_full, pr_num, title, head_sha, head_ref, base_ref,
  * token)` (lines 825-961).
  *
- * "REAL AI auto-fix: clone PR branch, run Claude Code for quality improvements,
+ * "REAL AI auto-fix: clone PR branch, run Hermes Agent for quality improvements,
  * commit + push fixes." Three Python behaviours worth naming because they look
  * like mistakes:
  *   - the changed-file set comes from a 3-dot diff (`origin/base...`) — "files
@@ -314,7 +314,7 @@ export type AiFixResult = { ok: boolean; summary: string; commits: number; tipSh
  *     swallowed (lines 864-876) — git's answer is authoritative. That `try` also
  *     holds the `f["filename"]` lookup, so a malformed entry ends the fallback
  *     rather than yielding `undefined`;
- *   - the agent's prompt is written to disk by `AgentClient.post` (claude-agent.ts),
+ *   - the agent's prompt is written to disk by `AgentClient.post` (hermes-agent.ts),
  *     not here. Python line 917 does it inline, but doing it twice would let
  *     the file's content drift from what the agent received.
  */
@@ -452,7 +452,7 @@ export async function runAiFix(
 	// Python line 913.
 	// The turn cap is the CLI's `--max-turns` budget. Reported for the operator's
 	// benefit; the CLI enforces its own default when the flag is omitted.
-	deps.report?.push(`   🤖 Running Claude Code AI fix (max ${AI_FIX_MAX_TURNS} turns)...`)
+	deps.report?.push(`   🤖 Running Hermes Agent AI fix (max ${AI_FIX_MAX_TURNS} turns)...`)
 
 	const label = `claude_pr_${pr}`
 	const { ok, snippet } = await agent.post(prompt, {
@@ -563,7 +563,7 @@ export async function runAiFix(
 			ok: true,
 			commits: newCommits,
 			tipSha,
-			summary: `Claude Code pushed ${newCommits} improvement commit(s)`,
+			summary: `Hermes Agent pushed ${newCommits} improvement commit(s)`,
 		} // line 959
 	// `reportable` BEFORE `head()`: same untrusted-agent-text reasoning as the
 	// `[INFRA]` site above, and truncating first would not help — the credential
@@ -599,8 +599,8 @@ export async function runAiFix(
 		// Nothing was pushed, so there is no new head to name.
 		tipSha: "",
 		summary: cleanTree
-			? `Claude Code found nothing to improve — no changes needed (${head(said, SNIPPET)})`
-			: `Claude Code ran but left uncommitted changes (${head(said, SNIPPET)})`,
+			? `Hermes Agent found nothing to improve — no changes needed (${head(said, SNIPPET)})`
+			: `Hermes Agent ran but left uncommitted changes (${head(said, SNIPPET)})`,
 	} // line 961
 }
 

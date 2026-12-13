@@ -165,7 +165,7 @@ export function syncFinishMerge(run: GitRunner, workdir: string): MergeOutcome {
 /**
  * Python `_sync_commit_if_dirty(workdir, message)` (lines 1355-1365): "Commit
  * pending edits made by a quality pass. Returns True if a commit was created
- * (Claude normally commits itself; this is the safety net)."
+ * (Hermes normally commits itself; this is the safety net)."
  *
  * The return value is what the caller reports as "the quality pass committed"
  * vs "made no changes", so it is a real signal and not a convenience: the

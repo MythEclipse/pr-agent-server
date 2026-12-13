@@ -4,10 +4,10 @@
  *
  * THE BUG THIS EXISTS FOR. A Dependabot PR conflicts with its base branch when
  * the base moved under the bump, and the pipeline's answer was to hand the
- * conflict to Claude Code. That agent edits SOURCE files; it cannot regenerate a
+ * conflict to Hermes Agent. That agent edits SOURCE files; it cannot regenerate a
  * `package-lock.json` or a `requirements.txt` pin graph, so on a dependency bump
  * it reliably makes no push. `resolveConflict` then recorded
- * `Unresolvable merge conflict (Claude Code made no push)` as a `skip_reason`,
+ * `Unresolvable merge conflict (Hermes Agent made no push)` as a `skip_reason`,
  * which is enforced "until head SHA changes" — and nothing about a failed agent
  * run moves the head. The PR was pinned permanently.
  *

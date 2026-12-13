@@ -37,20 +37,24 @@ const LIVE_ENV_VARS = [
 ] as const
 
 /**
- * Agent/gateway variables the host may already export.
+ * Agent variables the host may already export.
  *
  * Unlike LIVE_ENV_VARS these do not notify anyone, but they silently change what
- * a test observes: `AgentClient` resolves its base URL as
- * `opts.baseUrl ?? $ANTHROPIC_BASE_URL ?? DEFAULT`, so a developer running the
- * suite from a shell that points at a local gateway failed the "env is handed to
- * the CLI" test for a reason that had nothing to do with the code. A test that
+ * a test observes: `AgentClient` resolves its model and base URL as
+ * `opts.model ?? $PR_AGENT_HERMES_MODEL ?? DEFAULT`, so a developer running the
+ * suite from a shell that points at a local gateway failed the "spec carries the
+ * base URL" test for a reason that had nothing to do with the code. A test that
  * cares about these sets them explicitly; everything else sees the defaults.
+ *
+ * `PR_AGENT_HERMES_API_KEY` is stripped for a stronger reason: it is a live
+ * credential, and `post()` refuses to run without one, so leaving it set would
+ * make a test that expects the "no credential" arm silently take the other path.
  */
 const AGENT_ENV_VARS = [
-	"ANTHROPIC_BASE_URL",
-	"ANTHROPIC_API_KEY",
-	"ANTHROPIC_AUTH_TOKEN",
-	"PR_AGENT_CLAUDE_MODEL",
+	"PR_AGENT_HERMES_MODEL",
+	"PR_AGENT_HERMES_BASE_URL",
+	"PR_AGENT_HERMES_API_KEY",
+	"PR_AGENT_HERMES_ROOT",
 ] as const
 
 /**

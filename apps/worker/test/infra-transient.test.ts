@@ -1,7 +1,7 @@
 // REGRESSION: a TRANSIENT upstream rejection must not become a permanent skip.
 //
 // A 403 FreeTierError from the model gateway reached the worker's agent runner
-// and exited 1. `claude-agent.ts` correctly wrapped it as `[INFRA] ...`, but
+// and exited 1. `claude-agent.ts` (the engine then in use) wrapped it as `[INFRA] ...`, but
 // `stepAiFix` classified EVERY `[INFRA]` failure as permanent and wrote it into
 // `skip_reason`, so hub#46 and pr-agent-server#5 were pinned "until head SHA
 // changes" — a SHA nobody would ever move, because the fix is a credential or
