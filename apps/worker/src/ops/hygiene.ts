@@ -172,7 +172,8 @@ export async function runHygiene(deps: HygieneDeps): Promise<HygieneSummary> {
 				deleted += 1
 				continue
 			}
-			const res = await deps.api.request("DELETE", `/repos/${repo}/git/refs/heads/${name}`, {
+			const encoded = name.split("/").map(encodeURIComponent).join("/")
+			const res = await deps.api.request("DELETE", `/repos/${repo}/git/refs/heads/${encoded}`, {
 				token: deps.token,
 			})
 			// 204 is the delete; 422 means the ref moved under us, which the next run

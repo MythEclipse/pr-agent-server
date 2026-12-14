@@ -96,9 +96,18 @@ export function loadConfig(): Config {
 	let fallbackModels: string[] = ["claude-opus-5-5", "claude-haiku-4-5-20251001"]
 	if (env.PR_AGENT_FALLBACK_MODELS) {
 		try {
-			fallbackModels = JSON.parse(env.PR_AGENT_FALLBACK_MODELS)
+			const parsed: unknown = JSON.parse(env.PR_AGENT_FALLBACK_MODELS)
+			if (Array.isArray(parsed)) {
+				fallbackModels = parsed.map((s) => String(s).trim()).filter(Boolean)
+			} else {
+				fallbackModels = env.PR_AGENT_FALLBACK_MODELS.split(",")
+					.map((s) => s.trim())
+					.filter(Boolean)
+			}
 		} catch {
-			fallbackModels = env.PR_AGENT_FALLBACK_MODELS.split(",").map((s) => s.trim())
+			fallbackModels = env.PR_AGENT_FALLBACK_MODELS.split(",")
+				.map((s) => s.trim())
+				.filter(Boolean)
 		}
 	}
 

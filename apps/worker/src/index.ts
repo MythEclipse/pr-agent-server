@@ -52,7 +52,8 @@ const APP_ID = process.env.PR_AGENT_APP_ID || "4319749"
 /** Python `PRIVATE_KEY_PATH` (line 60). */
 const KEY_PATH = process.env.PR_AGENT_KEY_PATH || "/home/code/.hermes/keys/pr-agent-key.pem"
 /** Python `WEBHOOK_SECRET` (line 61) — empty means signing with the empty key. */
-const WEBHOOK_SECRET = process.env.PR_AGENT_WEBHOOK_SECRET || ""
+const WEBHOOK_SECRET =
+	process.env.PR_AGENT_WEBHOOK_SECRET || process.env.GITHUB_WEBHOOK_SECRET || ""
 /** Python `PR_AGENT_WEBHOOK_URL` (line 62). */
 const WEBHOOK_URL =
 	process.env.PR_AGENT_WEBHOOK_URL || "https://pr-agent.asepharyana.my.id/api/v1/github_webhooks"

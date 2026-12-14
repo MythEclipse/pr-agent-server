@@ -231,15 +231,38 @@ function assertNotRoot(isRoot: boolean): void {
  * session store and one lock; the driver also runs with the operator's identity
  * files skipped, so the home is only scratch. The caller passes a per-run dir.
  */
+const ALLOWED_INHERITED_ENV = [
+	"USER",
+	"LANG",
+	"LC_ALL",
+	"TZ",
+	"TMPDIR",
+	"XDG_CACHE_HOME",
+	"XDG_CONFIG_HOME",
+	"XDG_DATA_HOME",
+	"CARGO_HOME",
+	"RUSTUP_HOME",
+	"NVM_DIR",
+	"NODE_EXTRA_CA_CERTS",
+	"SSL_CERT_FILE",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
+] as const
+
 function buildEnv(opts: {
 	hermesHome: string
 	apiKey: string
 	extra: NodeJS.ProcessEnv
 }): NodeJS.ProcessEnv {
+	const inherited: NodeJS.ProcessEnv = {}
+	for (const key of ALLOWED_INHERITED_ENV) {
+		if (process.env[key] !== undefined) inherited[key] = process.env[key]
+	}
 	const env: NodeJS.ProcessEnv = {
-		...process.env,
+		...inherited,
 		...opts.extra,
-		PATH: "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
+		PATH: "/opt/node/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
 		HOME: process.env.HOME || "/var/lib/pr-agent-server",
 		SHELL: "/bin/sh",
 		// Non-interactive: never prompt, never page, never colour-code.

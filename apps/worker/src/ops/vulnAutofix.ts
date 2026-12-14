@@ -525,7 +525,7 @@ export function lockPackageCount(workdirs: Workdirs, lockPath: string): number |
 	if (file === "pnpm-lock.yaml") {
 		// `packages:` (v6) or `snapshots:` (v9) — count the top-level entries of
 		// whichever is present, at exactly one indent level.
-		const block = /^(?:packages|snapshots):\s*\n((?:[ \t]+\S.*\n?)*)/m.exec(raw)?.[1]
+		const block = /^(?:packages|snapshots):\s*\n((?:(?:[ \t]+\S.*|\s*)\n?)*)/m.exec(raw)?.[1]
 		if (block === undefined) return null
 		return block.split("\n").filter((line) => /^ {2}[^\s]/.test(line)).length
 	}
@@ -664,13 +664,27 @@ export function lockedVersionsOf(
 	}
 	if (/^(package-lock\.json|npm-shrinkwrap\.json)$/i.test(basename(lockPath))) {
 		try {
-			const lock = JSON.parse(raw) as { packages?: Record<string, { version?: string }> }
+			type NpmV1Dep = { version?: string; dependencies?: Record<string, NpmV1Dep> }
+			const lock = JSON.parse(raw) as {
+				packages?: Record<string, { version?: string }>
+				dependencies?: Record<string, NpmV1Dep>
+			}
 			const out: string[] = []
-			for (const [path, entry] of Object.entries(lock.packages ?? {})) {
-				// Every nesting depth, not just the root: the whole reason this check
-				// exists is a vulnerable copy nested under another package.
-				if (!path.endsWith(`node_modules/${pkg}`)) continue
-				if (typeof entry?.version === "string") out.push(entry.version)
+			if (lock.packages) {
+				for (const [path, entry] of Object.entries(lock.packages)) {
+					// Every nesting depth, not just the root: the whole reason this check
+					// exists is a vulnerable copy nested under another package.
+					if (!path.endsWith(`node_modules/${pkg}`)) continue
+					if (typeof entry?.version === "string") out.push(entry.version)
+				}
+			} else if (lock.dependencies) {
+				const walk = (deps: Record<string, NpmV1Dep>) => {
+					for (const [name, entry] of Object.entries(deps)) {
+						if (name === pkg && typeof entry?.version === "string") out.push(entry.version)
+						if (entry?.dependencies) walk(entry.dependencies)
+					}
+				}
+				walk(lock.dependencies)
 			}
 			return out
 		} catch {
@@ -708,7 +722,7 @@ export function lockedVersionsOf(
 		// `packages:` (v6) or `snapshots:` (v9). Both are indented keys, so one
 		// pattern covers both without a YAML parser (this bundle has none).
 		const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-		const re = new RegExp(`^\\s+'?${escaped}@([^:'"\\s(]+)'?:`, "gm")
+		const re = new RegExp(`^\\s+'?/?${escaped}[@/]([^:'"\\s(]+)'?:`, "gm")
 		const out: string[] = []
 		for (const match of raw.matchAll(re)) if (match[1]) out.push(match[1])
 		return out

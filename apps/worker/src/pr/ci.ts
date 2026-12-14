@@ -112,14 +112,7 @@ export const isSelfCheck = (check: any): boolean =>
  * a conclusion GitHub adds later defaults to GREEN under a green-list, and this
  * gate's failure mode is a merge.
  */
-const FAILED_CONCLUSIONS = new Set([
-	"failure",
-	"cancelled",
-	"timed_out",
-	"action_required",
-	"stale",
-	"startup_failure",
-])
+const PASSED_CONCLUSIONS = new Set(["success", "neutral", "skipped"])
 
 /** Page size and hard stop for the check-run walk. */
 const CHECK_PAGE_SIZE = 100
@@ -247,7 +240,7 @@ export async function checkCiPassed(
 	// required-check rule does not count them as failures either; treating them
 	// as red would block every PR in a repo that skips a job on some paths.
 	const failed = checks.filter(
-		(c) => c?.status === "completed" && FAILED_CONCLUSIONS.has(c?.conclusion),
+		(c) => c?.status === "completed" && !PASSED_CONCLUSIONS.has(c?.conclusion),
 	)
 	if (failed.length) return { ok: false, msg: `CI FAILED: ${joinNames(failed)}` }
 	// A FAILURE OUTRANKS A PENDING RUN (checked above), and pending is flagged

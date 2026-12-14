@@ -41,6 +41,7 @@ export async function sendDiscord(webhook: string, content: string, title?: stri
 				username: "PR-Agent Ops",
 				embeds: [{ title, description: content.slice(0, 4000), color: 0x5865f2 }],
 			}),
+			signal: AbortSignal.timeout(10_000),
 		})
 	} catch {
 		// never raise

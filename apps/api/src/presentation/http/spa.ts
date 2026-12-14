@@ -52,7 +52,7 @@ export function serveSpa(app: Hono, distPath: string): void {
 		if (!asset) return c.notFound()
 		return c.body(asset.body, 200, {
 			"content-type": asset.contentType,
-			"cache-control": "public, max-age=31536000, immutable",
+			"cache-control": asset.isAsset ? "public, max-age=31536000, immutable" : "no-cache",
 		})
 	})
 
@@ -61,7 +61,7 @@ export function serveSpa(app: Hono, distPath: string): void {
 		// answer an unknown /api/* with 200 and an HTML body, which hides a
 		// typo'd webhook URL and makes /api/health-style probes report healthy.
 		// c.notFound() hands it to the app-level notFound handler instead.
-		if (c.req.path.startsWith("/api/")) return c.notFound()
+		if (c.req.path === "/api" || c.req.path.startsWith("/api/")) return c.notFound()
 
 		const file = await readIfPresent(root, c.req.path)
 		if (file) {
@@ -83,7 +83,7 @@ export function serveSpa(app: Hono, distPath: string): void {
 async function readIfPresent(
 	root: string,
 	urlPath: string,
-): Promise<{ body: Uint8Array<ArrayBuffer>; contentType: string } | null> {
+): Promise<{ body: Uint8Array<ArrayBuffer>; contentType: string; isAsset: boolean } | null> {
 	let decoded: string
 	try {
 		decoded = decodeURIComponent(urlPath)
@@ -98,9 +98,11 @@ async function readIfPresent(
 	if (!existsSync(candidate)) return null
 	if (!statSync(candidate).isFile()) return null
 
+	const rel = candidate.slice(root.length + 1)
 	return {
 		body: await readBytes(candidate),
 		contentType: contentTypeFor(candidate),
+		isAsset: rel.startsWith("assets/"),
 	}
 }
 

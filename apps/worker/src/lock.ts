@@ -15,7 +15,15 @@
  * (`<pid> <starttime>`, field 22 of `/proc/<pid>/stat`), and a lock is stale
  * when the PID is gone OR its start time differs from the recorded one.
  */
-import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs"
+import {
+	closeSync,
+	linkSync,
+	openSync,
+	readFileSync,
+	statSync,
+	unlinkSync,
+	writeSync,
+} from "node:fs"
 
 /** Python `LOCK_FILE` (line 65) — the canonical path the run loop must claim. */
 export const LOCK_FILE = "/tmp/pr-queue-worker.lock"
@@ -138,7 +146,13 @@ export async function acquireWithWait(
 }
 
 export class WorkerLock {
-	private constructor(private readonly path: string) {}
+	private readonly ino: number | null
+	private constructor(
+		private readonly path: string,
+		ino: number | null,
+	) {
+		this.ino = ino
+	}
 
 	/**
 	 * Try to claim `path`. Returns null when another live worker holds it.
@@ -146,12 +160,15 @@ export class WorkerLock {
 	 * Python, where only `FileExistsError` is caught.
 	 */
 	static acquire(path: string): WorkerLock | null {
-		if (WorkerLock.claim(path)) return new WorkerLock(path)
+		const claimed = WorkerLock.claim(path)
+		if (claimed !== null) return new WorkerLock(path, claimed)
 
 		// EEXIST — read the recorded holder and decide whether it is still the
 		// same process that took the lock.
 		let alive = false
+		let staleIno: number | null = null
 		try {
+			staleIno = statSync(path).ino
 			const raw = readFileSync(path, "utf8").trim()
 			// `<pid> <starttime>` is the current form; a bare PID is the older one.
 			const [pidField, startField] = raw.split(/\s+/)
@@ -181,42 +198,40 @@ export class WorkerLock {
 		// Stale lock: the holder is dead, so stealing is safe. Retry exactly ONCE —
 		// a retry loop would spin against a lock that keeps being recreated.
 		try {
-			unlinkSync(path) // Python `unlink(missing_ok=True)`
+			if (staleIno === null || statSync(path).ino === staleIno) {
+				unlinkSync(path) // Python `unlink(missing_ok=True)`
+			}
 		} catch {
 			/* already gone, or unremovable — the retry below decides */
 		}
-		return WorkerLock.claim(path) ? new WorkerLock(path) : null
+		const retried = WorkerLock.claim(path)
+		return retried !== null ? new WorkerLock(path, retried) : null
 	}
 
 	/** Release the lock. Safe to call more than once. */
 	release(): void {
 		try {
-			unlinkSync(this.path)
+			if (this.ino === null || statSync(this.path).ino === this.ino) {
+				unlinkSync(this.path)
+			}
 		} catch {
 			/* missing_ok semantics */
 		}
 	}
 
-	/**
-	 * One `O_EXCL` open + holder write. The fd is closed on every path, including
-	 * the failure paths — this worker runs for the life of a cron tick and a
-	 * leaked descriptor would accumulate (Python's `finally`, lines 226-231).
-	 *
-	 * The content is `<pid> <starttime>`. An unreadable start time writes the
-	 * bare PID, which the reader treats as the legacy liveness-only form — a
-	 * lock that cannot be proven recycled must not be stolen.
-	 */
-	private static claim(path: string): boolean {
+	private static claim(path: string): number | null {
+		const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
 		let fd: number | null = null
 		try {
-			fd = openSync(path, "wx", 0o644)
+			fd = openSync(tmp, "wx", 0o600)
 			const start = processStartTime(process.pid)
 			writeSync(fd, start === null ? String(process.pid) : `${process.pid} ${start}`)
 			closeSync(fd)
 			fd = null
-			return true
+			linkSync(tmp, path)
+			return statSync(path).ino
 		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code === "EEXIST") return false
+			if ((err as NodeJS.ErrnoException).code === "EEXIST") return null
 			throw err
 		} finally {
 			if (fd !== null) {
@@ -225,6 +240,11 @@ export class WorkerLock {
 				} catch {
 					/* already closed */
 				}
+			}
+			try {
+				unlinkSync(tmp)
+			} catch {
+				/* already unlinked or never created */
 			}
 		}
 	}

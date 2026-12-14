@@ -27,6 +27,7 @@
 import { statSync } from "node:fs"
 import type { GitResult, GitRunner } from "../git.ts"
 import type { PostResult } from "../hermes-agent.ts"
+import { processStartTime } from "../lock.ts"
 import { ciFailureSection, collectCiFailures } from "./ci-evidence.ts"
 import { clonePr, head, reportable, TMP_BASE, type Workdirs } from "./lockfix.ts"
 import type { GhClient } from "./scan.ts"
@@ -150,19 +151,29 @@ export function killOrphanedAgent(deps: ProcessDeps, repo: string, pr: number): 
 	const pidFile = pidFileFor(repo, pr)
 	if (deps.workdirs.exists(pidFile)) {
 		try {
-			// Python line 799: `int(pid_file.read_text().strip())`.
-			const oldPid = Number.parseInt(deps.workdirs.readFile(pidFile).trim(), 10)
-			if (Number.isInteger(oldPid) && deps.procExists(oldPid)) {
-				deps.kill(oldPid, "SIGTERM")
-				deps.sleep(SIGKILL_GRACE_MS)
-				if (deps.procExists(oldPid)) deps.kill(oldPid, "SIGKILL")
+			const [pidField, startField] = deps.workdirs.readFile(pidFile).trim().split(/\s+/)
+			const oldPid = /^[+-]?\d+$/.test(pidField ?? "") ? Number(pidField) : Number.NaN
+			if (
+				Number.isInteger(oldPid) &&
+				oldPid > 1 &&
+				oldPid !== deps.pid &&
+				deps.procExists(oldPid)
+			) {
+				const liveStart = processStartTime(oldPid)
+				const sameProcess = !startField || liveStart === null || liveStart === startField
+				if (sameProcess) {
+					deps.kill(oldPid, "SIGTERM")
+					deps.sleep(SIGKILL_GRACE_MS)
+					if (deps.procExists(oldPid)) deps.kill(oldPid, "SIGKILL")
+				}
 			}
 		} catch {
 			/* Python line 807: `except (ValueError, OSError, ProcessLookupError)` */
 		}
 	}
 	deps.workdirs.mkdir(TRACKING_DIR) // Python line 809
-	deps.workdirs.writeFile(pidFile, String(deps.pid)) // Python line 810
+	const myStart = processStartTime(deps.pid)
+	deps.workdirs.writeFile(pidFile, myStart ? `${deps.pid} ${myStart}` : String(deps.pid))
 }
 
 // ── check_pr_still_valid ────────────────────────────────────────────────────
@@ -356,6 +367,7 @@ export async function runAiFix(
 		const cloned = clonePr(run, repo, headRef, token, workdir, 20) // Python line 840
 		if (cloned.code !== 0) {
 			workdirs.remove(workdir)
+			workdirs.remove(pidFile)
 			return {
 				ok: false,
 				commits: 0,
@@ -366,6 +378,11 @@ export async function runAiFix(
 	} else {
 		// Fast-forward onto the current head; fall back to a fresh clone if the
 		// worktree cannot get there (diverged, or the branch moved under us).
+		run(
+			["remote", "set-url", "origin", `https://x-access-token:${token}@github.com/${repo}.git`],
+			workdir,
+			10,
+		)
 		const ff = run(["fetch", "origin", headRef], workdir, FETCH_TIMEOUT_SEC)
 		const co = run(["checkout", "-B", headRef, `FETCH_HEAD`], workdir, CHECKOUT_TIMEOUT_SEC)
 		if (ff.code !== 0 || co.code !== 0) {
@@ -455,11 +472,17 @@ export async function runAiFix(
 	deps.report?.push(`   🤖 Running Hermes Agent AI fix (max ${AI_FIX_MAX_TURNS} turns)...`)
 
 	const label = `claude_pr_${pr}`
+	run(["remote", "set-url", "origin", `https://github.com/${repo}.git`], workdir, 10)
 	const { ok, snippet } = await agent.post(prompt, {
 		workdir,
 		timeoutSec: AI_FIX_TIMEOUT,
 		label,
 	})
+	run(
+		["remote", "set-url", "origin", `https://x-access-token:${token}@github.com/${repo}.git`],
+		workdir,
+		10,
+	)
 	if (!ok) {
 		workdirs.remove(workdir)
 		workdirs.remove(pidFile) // Python lines 922-923

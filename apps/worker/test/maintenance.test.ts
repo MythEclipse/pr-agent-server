@@ -19,7 +19,7 @@ import {
 } from "../src/ops/syncHooks.ts"
 
 /** A GitHub client that answers from a script and records every call. */
-function fakeApi(routes: Record<string, { status: number; data?: any }>) {
+function fakeApi(routes: Record<string, { status: number; data?: unknown }>) {
 	const calls: { method: string; path: string; json?: unknown }[] = []
 	const api = {
 		calls,

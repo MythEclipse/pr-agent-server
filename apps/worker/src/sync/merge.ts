@@ -50,7 +50,7 @@ export const SYNC_TMP_BASE = "/tmp/pr-queue-sync-work"
 const SYNC_AGENT_TIMEOUT = 3600
 
 /** Python `git grep -E '^(<<<<<<<|>>>>>>>|=======)$'` (line 1329), VERBATIM. */
-const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>|=======)$"
+const CONFLICT_MARKER_PATTERN = "^(<<<<<<<(\\s.*)?|>>>>>>>(\\s.*)?|=======)$"
 
 /** One budget per Python `subprocess.run(..., timeout=N)`; none is a guess. */
 const UNMERGED_TIMEOUT_SEC = 60 // 1319

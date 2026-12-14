@@ -94,27 +94,19 @@ export async function mergePr(
 	// The App token is still needed as a fallback: a PAT may be absent, or may
 	// not have write access to a repo the App can reach.
 	const pat = deps.fetchGhToken()
-	let patTried = false
 	if (pat) {
-		patTried = true
 		const viaPat = await api.request("PUT", path, { token: pat, json })
-		// A PAT that is merely unauthorised (401/403) falls through to the App;
-		// anything else is a real answer and is returned as-is.
-		if (viaPat.status !== 401 && viaPat.status !== 403) return viaPat
+		// A PAT that is merely unauthorised (401/403) or lacks private-repo
+		// visibility (404) falls through to the App; anything else is a real
+		// answer and is returned as-is.
+		if (viaPat.status !== 401 && viaPat.status !== 403 && viaPat.status !== 404) return viaPat
 		console.error(
 			`[merge] ${repo}#${pr}: PAT merge returned HTTP ${viaPat.status} — falling back to the App token, whose push will NOT trigger workflows`,
 		)
 	}
 
 	const first = await api.request("PUT", path, { token, json })
-	if (first.status === 403 && pat && !patTried) {
-		// Python lines 463-469.
-		//
-		// The RETRY's result is what the caller gets — a successful PAT merge must
-		// not be reported as the App's 403.
-		return api.request("PUT", path, { token: pat, json })
-	}
-	if (!pat) {
+	if (!pat && first.status === 403) {
 		// No PAT means the returned 403 is the App's refusal alone, and the caller
 		// cannot tell that from a 403 the owner token also received — which is how
 		// a missing `gh auth token` reads as a GitHub policy block.

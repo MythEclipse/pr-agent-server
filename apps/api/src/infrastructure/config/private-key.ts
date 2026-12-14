@@ -32,9 +32,8 @@ function readKey(path: string): string {
  */
 export function resolvePrivateKeyPem(env: NodeJS.ProcessEnv = process.env): string {
 	const appDir = env.PR_AGENT_APP_DIR || DEFAULT_APP_DIR
+	const envPath = env.PRIVATE_KEY_PATH?.trim() || env.PR_AGENT_KEY_PATH?.trim()
 	return (
-		readKey(env.PRIVATE_KEY_PATH || `${appDir}/private-key.pem`) ||
-		readKey(`${appDir}/private-key.pem`) ||
-		""
+		readKey(envPath || `${appDir}/private-key.pem`) || readKey(`${appDir}/private-key.pem`) || ""
 	)
 }

@@ -252,7 +252,7 @@ export async function findTrivialNoReviewMarker(
 	for (const c of comments) {
 		if (loginOf(c).toLowerCase() === `${BOT_LOGIN}[bot]`) {
 			const body = bodyOf(c)
-			if (body.includes("PR Code Suggestions") && body.includes("No code suggestions found")) {
+			if (body.includes("PR Code Suggestions") && /No (?:code )?suggestions found/i.test(body)) {
 				return true
 			}
 		}

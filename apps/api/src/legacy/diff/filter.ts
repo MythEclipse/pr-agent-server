@@ -16,6 +16,7 @@ const AUTO_GENERATED_EXACT = new Set([
 	"Pipfile.lock",
 	"mix.lock",
 	"pubspec.lock",
+	"bun.lock",
 	"bun.lockb",
 ])
 const AUTO_GENERATED_SUFFIXES = [".min.js", ".min.css", ".js.map", ".ts.map", ".css.map"]
@@ -57,10 +58,13 @@ const BAD_EXTENSIONS = new Set([
 
 export function isGeneratedOrInvalidFile(filename: string): boolean {
 	if (!filename) return false
-	const base = filename.replace(/\\/g, "/").split("/").pop() ?? ""
+	const base = (filename.replace(/\\/g, "/").split("/").pop() ?? "").toLowerCase()
 	if (AUTO_GENERATED_EXACT.has(base)) return true
-	if (AUTO_GENERATED_SUFFIXES.some((s) => filename.endsWith(s))) return true
-	const ext = filename.split(".").pop() ?? ""
+	const lower = filename.toLowerCase()
+	if (AUTO_GENERATED_SUFFIXES.some((s) => lower.endsWith(s))) return true
+	const dot = base.lastIndexOf(".")
+	if (dot <= 0) return false
+	const ext = base.slice(dot + 1)
 	return BAD_EXTENSIONS.has(ext)
 }
 

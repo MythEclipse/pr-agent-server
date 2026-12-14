@@ -85,7 +85,8 @@ const SEC_SECTION_END = /<\/td>|^\s*###\s|\n\s*(?:🔒|⚡|🧪|⏱️|🏅|🔫
  * against the row's CONTENT with the heading already stripped, so the leading
  * word is the verdict and any prose after it cannot flip the reading.
  */
-const SEC_NEGATION = /^(?:no|none|n\/a|na)\b/i
+const SEC_NEGATION =
+	/^(?:no(?:\s+(?:security\s+concerns?|key\s+issues?|major\s+issues?|issues?|problems?)(?:\s+(?:identified|detected|found))?)?|none(?:\s+(?:identified|detected|found))?|n\/a|na)[.\s!]*$/i
 
 /**
  * Read the `🔒` row's VERDICT rather than matching a phrase in it.

@@ -153,7 +153,7 @@ export const PACKAGE_MANAGERS: readonly PackageManager[] = [
 		frozenInstall: ["uv", "sync", "--locked"],
 		syncInstall: ["uv", "lock"],
 		managed: ["uv.lock"],
-		commitMessage: "chore: refresh uv.lock after dependabot bump [skip ci]",
+		commitMessage: "chore: refresh uv.lock after dependabot bump",
 		frozenTimeoutSec: 300,
 		syncTimeoutSec: 180,
 	},

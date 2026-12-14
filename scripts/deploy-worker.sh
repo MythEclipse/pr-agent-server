@@ -37,7 +37,7 @@ fi
 # were supposed to catch it were the only thing that noticed.
 #
 # So: refuse to deploy a bundle older than the newest source file.
-NEWEST_SRC="$(find "$SRC/src" -type f -name '*.ts' -newer "$SRC/dist/index.js" -print -quit)"
+NEWEST_SRC="$(find "$SRC/src" -type f \( -name '*.ts' -o -name '*.py' -o -name '*.yml' \) -newer "$SRC/dist/index.js" -print -quit)"
 if [[ -n "$NEWEST_SRC" ]]; then
   echo "deploy-worker: dist is STALE — $NEWEST_SRC is newer than dist/index.js." >&2
   echo "              Run 'pnpm run build' before deploying; a stale bundle passes every" >&2

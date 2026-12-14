@@ -28,6 +28,9 @@ describe("safety", () => {
 	})
 	test("a security concern blocks", () => {
 		expect(analyzeReviewSafety("🔒 Security concerns: SQL injection risk").safe).toBe(false)
+		expect(
+			analyzeReviewSafety("🔒 Security concerns: No authentication check on /admin").safe,
+		).toBe(false)
 	})
 	test("a major issue blocks", () => {
 		expect(analyzeReviewSafety("⚡ Breaking change detected").safe).toBe(false)

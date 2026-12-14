@@ -2,6 +2,7 @@
 // migrations stay decoupled from application boot: a schema change and a code
 // rollback are then independent operations.
 
+import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { migrate } from "drizzle-orm/node-postgres/migrator"
 import { z } from "zod"
@@ -30,7 +31,9 @@ async function main(): Promise<void> {
 		// Relative to this file, not the cwd: systemd runs the unit from
 		// WorkingDirectory=/opt/pr-agent-server while dist/migrate.js sits in
 		// dist/, so "./drizzle" would resolve to a directory that is not there.
-		await migrate(db, { migrationsFolder: resolve(import.meta.dirname, "./drizzle") })
+		const sameDir = resolve(import.meta.dirname, "./drizzle")
+		const parentDir = resolve(import.meta.dirname, "../drizzle")
+		await migrate(db, { migrationsFolder: existsSync(sameDir) ? sameDir : parentDir })
 		console.log("pr-agent-api: migrations applied")
 	} finally {
 		await close()

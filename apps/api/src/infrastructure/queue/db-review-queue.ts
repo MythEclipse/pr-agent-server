@@ -12,6 +12,8 @@ export interface IDbReviewQueue {
 	enqueue(job: ReviewJob): Promise<"queued" | "deduped">
 	/** Re-claim interrupted work and start pumping. Call once on boot. */
 	start(): Promise<void>
+	/** Stop polling and claiming new jobs. */
+	stop(): void
 	/** Resolves when nothing is in flight. */
 	drain(): Promise<void>
 	/** Row counts, the same four the in-memory queue reports. */
@@ -25,6 +27,8 @@ export interface DbReviewQueueOptions {
 	run: (job: ReviewJob) => Promise<void>
 	log?: (message: string) => void
 	pollIntervalMs?: number
+	/** Awaited after persisting a newly queued job and before pumping it. */
+	onQueued?: (job: ReviewJob) => void | Promise<void>
 }
 
 /**
@@ -59,7 +63,9 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 
 	let inFlight = 0
 	let pumping = false
-	const stopped = false
+	let stopped = false
+	let retryTimer: ReturnType<typeof setInterval> | undefined
+	let sleepTimer: ReturnType<typeof setTimeout> | undefined
 
 	const execute = async (job: ReviewJob): Promise<void> => {
 		inFlight++
@@ -115,7 +121,10 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 			await pump()
 			if (stopped) break
 			// Keep polling even at capacity: a completion may race an active pump.
-			await new Promise<void>((r) => setTimeout(r, pollIntervalMs))
+			await new Promise<void>((r) => {
+				sleepTimer = setTimeout(r, pollIntervalMs)
+				sleepTimer.unref?.()
+			})
 		}
 	}
 
@@ -131,7 +140,10 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 				// PR — see the conflict clause in the repository.
 				headSha: job.headSha ?? null,
 			})
-			if (!deduped) void pump()
+			if (!deduped) {
+				await opts.onQueued?.(job)
+				void pump()
+			}
 			return deduped ? ("deduped" as const) : ("queued" as const)
 		},
 		async start() {
@@ -161,11 +173,22 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 				}
 			}
 			await retryFailed()
-			const timer = setInterval(() => void retryFailed(), RETRY_EVERY_MS)
+			retryTimer = setInterval(() => void retryFailed(), RETRY_EVERY_MS)
 			// `unref` so a test (or a short-lived process) is not held open by a
 			// housekeeping timer that has nothing to do.
-			timer.unref?.()
+			retryTimer.unref?.()
 			void loop()
+		},
+		stop() {
+			stopped = true
+			if (retryTimer) {
+				clearInterval(retryTimer)
+				retryTimer = undefined
+			}
+			if (sleepTimer) {
+				clearTimeout(sleepTimer)
+				sleepTimer = undefined
+			}
 		},
 		/**
 		 * The same four counters the in-memory queue reports, so the admin
@@ -192,9 +215,13 @@ export function makeDbReviewQueue(opts: DbReviewQueueOptions): IDbReviewQueue {
 			// unsettled in the store. `inFlight > 0` is still checked because a job
 			// claimed but not yet marked running-in-store is invisible to `stats()`.
 			while (true) {
-				await pump()
-				const stats = await store.stats()
-				if (inFlight === 0 && stats.pending === 0 && stats.running === 0) return
+				if (stopped) {
+					if (inFlight === 0) return
+				} else {
+					await pump()
+					const stats = await store.stats()
+					if (inFlight === 0 && stats.pending === 0 && stats.running === 0) return
+				}
 				await new Promise<void>((r) => setTimeout(r, pollIntervalMs))
 			}
 		},

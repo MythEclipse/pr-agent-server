@@ -136,6 +136,18 @@ export async function runTriage(deps: TriageDeps): Promise<TriageSummary> {
 					continue
 				}
 				for (const id of runIds) {
+					const runMeta = await deps.api.request("GET", `/repos/${repo}/actions/runs/${id}`, {
+						token: deps.token,
+					})
+					if (
+						runMeta.status === 200 &&
+						Number((runMeta.data as { run_attempt?: number })?.run_attempt ?? 1) > 1
+					) {
+						lines.push(
+							`⏭️  ${repo}#${number}: workflow run ${id} already retried once — skipping re-run`,
+						)
+						continue
+					}
 					const res = await deps.api.request(
 						"POST",
 						`/repos/${repo}/actions/runs/${id}/rerun-failed-jobs`,

@@ -168,6 +168,10 @@ export async function runDescribe(
 	const entries = Object.entries(cleanup)
 	for (let idx = 0; idx < entries.length; idx++) {
 		const [key, value] = entries[idx]
+		if (key === "pr_files") {
+			// walkthrough table appended separately below
+			continue
+		}
 		const keyPublish = key
 			.replace(/:$/, "")
 			.replace(/_/g, " ")
@@ -175,9 +179,8 @@ export async function runDescribe(
 		const header = keyPublish === "Type" ? "PR Type" : keyPublish
 		prBody += `### **${header}**\n`
 		if (key === "changes_diagram") {
-			prBody += `${value}\n`
-		} else if (key === "pr_files") {
-			// walkthrough table appended separately below
+			const diag = String(value ?? "").trim()
+			prBody += diag ? `\`\`\`mermaid\n${diag}\n\`\`\`\n` : ""
 		} else if (key === "description") {
 			const v = Array.isArray(value)
 				? value.map((x) => String(x).replace(/\s+$/, "")).join(", ")
@@ -353,9 +356,7 @@ function processPrFilesPrediction(
 				deltaNbsp = "&nbsp; ".repeat(Math.max(0, 8 - diffPlusMinus.length))
 			}
 			const descBr = insertBrAfterXChars(f.changesSummary, 70)
-			out += collapsible
-				? ""
-				: `<tr>\n  <td>\n    <details>\n      <summary>${filenamePublish}</summary>\n<hr>\n\n${filename}\n\n${descBr}\n\n\n</details>\n\n\n  </td>\n  <td>${diffPlusMinus}${deltaNbsp}</td>\n\n</tr>\n`
+			out += `<tr>\n  <td>\n    <details>\n      <summary>${filenamePublish}</summary>\n<hr>\n\n${filename}\n\n${descBr}\n\n\n</details>\n\n\n  </td>\n  <td>${diffPlusMinus}${deltaNbsp}</td>\n\n</tr>\n`
 		}
 		out += collapsible ? `</table></details></td></tr>` : `</table></td></tr>`
 	}

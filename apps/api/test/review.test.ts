@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "vitest"
 import { getModelTokenLimit, loadConfig } from "../src/infrastructure/config/legacy-config.ts"
-import { convertToMarkdownV2 } from "../src/legacy/core/markdown.ts"
+import { convertToMarkdownV2, isValueNo } from "../src/legacy/core/markdown.ts"
 import { renderTemplate } from "../src/legacy/core/render.ts"
 import { countTokens } from "../src/legacy/core/token.ts"
 import { loadYaml } from "../src/legacy/core/yaml.ts"
@@ -378,5 +378,13 @@ describe("partial-review disclosure", () => {
 		// The caller only appends when the list is non-empty; assert the empty case
 		// is not accidentally producing a "0 files" banner.
 		expect(largePrNotice([])).toContain("0 file(s)")
+	})
+})
+
+describe("isValueNo", () => {
+	test("rejects real findings that start with 'No'", () => {
+		expect(isValueNo("No")).toBe(true)
+		expect(isValueNo("No security concerns identified")).toBe(true)
+		expect(isValueNo("No, missing auth check on /admin")).toBe(false)
 	})
 })

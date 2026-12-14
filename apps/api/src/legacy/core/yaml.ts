@@ -133,7 +133,6 @@ export function tryFixYaml(
 			if (isKey(line) && blockIndent !== -1 && indentOf(line) <= keyIndent) {
 				blockIndent = -1
 				keyIndent = -1
-				continue
 			}
 			if (isKey(line)) {
 				if (isHeader(line)) {

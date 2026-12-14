@@ -159,4 +159,20 @@ describe("webhook", () => {
 		expect(r.status).toBe(500)
 		expect(r.body).toEqual({ error: "enqueue failed" })
 	})
+
+	test.each(["labeled", "edited", "assigned"])("ignores non-code PR action: %s", async (action) => {
+		const jobs: ReviewJob[] = []
+		const body = JSON.stringify({
+			action,
+			pull_request: {
+				number: 15,
+				state: "open",
+				draft: false,
+				url: "https://api.github.com/repos/o/r/pulls/15",
+			},
+		})
+		const r = await handleWebhook(env, body, sign(body), "pull_request", fakeQueue(jobs))
+		expect(r).toEqual({ status: 200, body: { ok: true, ignored: true } })
+		expect(jobs).toEqual([])
+	})
 })

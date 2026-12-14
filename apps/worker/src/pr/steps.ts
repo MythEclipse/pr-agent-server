@@ -117,6 +117,10 @@ export async function stepReview(
 		return NO_CODE_REVIEW
 	}
 	deps.report.push("   📡 No review for this commit — requesting PR-Agent review…")
+	if (deps.dry) {
+		deps.report.push("   [dry] Would trigger PR-Agent review")
+		return null
+	}
 	const result = await triggerReview(
 		{
 			api: deps.api,
@@ -169,6 +173,10 @@ export async function stepReview(
  * the toolchain made explicit.
  */
 export async function stepLockPrefix(deps: WorkerDeps, c: Ctx): Promise<void> {
+	if (c.isForkPr) {
+		deps.report.push("   ⏭️  Fork PR — skipping lockfile repair")
+		return
+	}
 	const early = await checkCiPassed(deps.api, c.token, c.repo, c.headSha, deps.fetchGhToken())
 	// A RUNNING SUITE IS NOT A RED ONE. `ok: false` covers three different
 	// verdicts now (failed, pending, unreadable), and this arm's whole purpose is
@@ -310,6 +318,11 @@ export async function stepAiFix(
 		return
 	}
 
+	if (c.isForkPr) {
+		deps.report.push("   ⏭️  Fork PR — skipping AI repair")
+		return
+	}
+
 	// ── NO AGENT RUN WHEN CI IS ALREADY GREEN ────────────────────────────────
 	//
 	// THE ORDER THIS FIXES. `stepAiFix` ran unconditionally: nothing between the
@@ -439,7 +452,7 @@ export async function stepAiFix(
 		deps.report.push(`   ✨ ${summary}`)
 		markFixed(c.fixState, c.repo, c.prNum, tipSha || c.headSha, commits)
 		persist(deps, c.fixState)
-		c.out.fixed = true
+		if (commits > 0) c.out.fixed = true
 
 		if (commits === 0) {
 			// Nothing was pushed. There is no new head, but there may still be a RED
@@ -470,7 +483,7 @@ export async function stepAiFix(
 
 		// New commit on the branch: adopt the head and WAIT for CI on it.
 		const fresh = await refetchHead(deps, c)
-		const sha = movedSha(fresh, c.headSha)
+		const sha = movedSha(fresh, c.headSha) ?? (tipSha && tipSha !== c.headSha ? tipSha : null)
 		if (sha) {
 			deps.report.push("   🔄 Branch updated — checking the new commit before merge")
 			c.headSha = sha
@@ -479,6 +492,7 @@ export async function stepAiFix(
 
 		const verdict = await waitForCiSettled(deps.api, c.token, c.repo, c.headSha, {
 			sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+			startupGraceMs: deps.sleep ? 60_000 : 0,
 			// The fix MUST be verified by the real suite: a head with no workflow run
 			// reads as green on zero checks otherwise, which is how an untested fix
 			// got auto-merged.

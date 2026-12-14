@@ -81,8 +81,8 @@ const isTransient = (e: unknown) => {
 	// through to the next model, and once every configured model had been unlucky
 	// once the review failed as "All models failed: Empty content in model
 	// response". That is the exact text of all 58 production failures.
-	if (/Empty content in model response/.test(m)) return true
-	return /LLM request failed \(5\d\d\)|fetch failed|aborted|timeout|timed out|Unable to connect|ECONN|ECONNREFUSED|socket/i.test(
+	if (/Empty content in model response|Invalid JSON in model response/i.test(m)) return true
+	return /LLM request failed \((?:408|429|5\d\d)\)|fetch failed|aborted|timeout|timed out|Unable to connect|ECONN|ECONNREFUSED|socket/i.test(
 		m,
 	)
 }
@@ -289,7 +289,7 @@ export async function chatCompletion(opts: {
 			}
 			throw new Error(`LLM request failed (${resp.status}): ${detail || resp.statusText}`)
 		}
-		const data = (await resp.json()) as {
+		type ChatPayload = {
 			model?: string
 			choices?: { message?: { content?: string | null }; finish_reason?: string }[]
 			usage?: {
@@ -298,6 +298,12 @@ export async function chatCompletion(opts: {
 				total_tokens?: number
 				prompt_tokens_details?: { cached_tokens?: number }
 			}
+		}
+		let data: ChatPayload
+		try {
+			data = (await resp.json()) as ChatPayload
+		} catch (e) {
+			throw new Error(`Invalid JSON in model response: ${String(e)}`)
 		}
 
 		const choice = data.choices?.[0]

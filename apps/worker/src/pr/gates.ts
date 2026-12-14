@@ -233,6 +233,10 @@ export async function resolveConflict(
 	}
 
 	if (AI_FIX_ENABLED) {
+		if (c.isForkPr) {
+			deps.report.push("   ⏭️  Fork PR — skipping agent conflict resolution")
+			return
+		}
 		const budgetRuns = budgetRunCount(c.fixState, c.repo, c.prNum, c.headSha)
 		if (budgetRuns >= AI_FIX_BUDGET_CEILING) {
 			deps.report.push(
@@ -276,6 +280,10 @@ export async function resolveConflict(
 				// treated the head as untested-but-trustworthy and could merge it on
 				// a third-party app's green check alone — the `[skip ci]` trap this
 				// whole mechanism exists to close, reachable through the resolver.
+				const prevConflictRuns =
+					c.fixState[c.repo]?.[String(c.prNum)]?.conflict_sha === c.headSha
+						? Number(c.fixState[c.repo]?.[String(c.prNum)]?.conflict_runs ?? 0)
+						: 0
 				markFixed(c.fixState, c.repo, c.prNum, tipSha || c.headSha, commits)
 				persist(deps, c.fixState)
 				c.out.fixed = true
@@ -283,26 +291,15 @@ export async function resolveConflict(
 					const fresh = await refetchHead(deps, c)
 					const sha = movedSha(fresh, c.headSha)
 					if (sha) deps.report.push(onFixed)
-					// VERIFY THE CLAIM BEFORE MAKING IT. A push is evidence the agent
-					// CHANGED something, not that the branch now merges — it can
-					// resolve one file and leave another in conflict. `mergeable` is
-					// `null` while GitHub recomputes, which is why only a definitive
-					// `false` is reported; anything else is left to the next tick's
-					// mergeable gate, which is where that question belongs.
 					if (fresh?.mergeable === false) {
 						deps.report.push(
 							"   ⚠️  Branch still conflicts after the push — the next tick re-examines it",
 						)
-						// CHARGE THE NEW HEAD. The ceiling is keyed on `conflict_sha`,
-						// so the agent's own push would otherwise RESET it — and a run
-						// that keeps pushing partial fixes while leaving the branch
-						// unmergeable would then loop forever, one 30-minute run per
-						// head. Recording the run against the head the push created
-						// makes the ceiling survive the push it caused, which is the
-						// only way it bounds this shape. Not a pin: the count still
-						// clears when a human pushes, when the base moves, or when the
-						// conflict finally clears.
-						bumpConflictRun(c.fixState, c.repo, c.prNum, sha ?? c.headSha)
+						c.fixState[c.repo] ??= {}
+						c.fixState[c.repo][String(c.prNum)] ??= {}
+						const entry = c.fixState[c.repo][String(c.prNum)]
+						entry.conflict_sha = sha ?? c.headSha
+						entry.conflict_runs = prevConflictRuns + 1
 						persist(deps, c.fixState)
 					}
 				} else {
@@ -640,6 +637,12 @@ export async function stepMerge(deps: WorkerDeps, c: Ctx): Promise<boolean> {
 		return false
 	}
 	if (status === 409) {
+		const fresh = await refetchHead(deps, c)
+		const freshSha = strOf((fresh as { head?: { sha?: unknown } } | null)?.head?.sha)
+		if (freshSha && freshSha !== c.headSha) {
+			deps.report.push("   🔄 Head moved during merge — retrying next tick")
+			return false
+		}
 		// GitHub said mergeable and then refused — a stale `mergeable` read. Same
 		// one-attempt resolve as the 2066 gate, and equally not retried.
 		deps.report.push("   ⚠️  Merge conflict")

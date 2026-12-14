@@ -7,23 +7,23 @@
 //   - Google, for any address on the server's AUTH_ALLOWED_EMAILS list. Google
 //     authenticates anybody, so the allowlist — not this page — is the boundary.
 
-import { createFileRoute, useNavigate } from "@tanstack/react-router"
+import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 import { Button } from "#/components/ui/button.tsx"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "#/components/ui/card.tsx"
 import { Input } from "#/components/ui/input.tsx"
 import { authClient } from "#/libs/auth/client.ts"
+import { getCachedSession } from "#/router.tsx"
 
 export const Route = createFileRoute("/_public/login")({
-	/**
-	 * `error` comes back from the OAuth callback as a query param, because the
-	 * failure happens in a full-page redirect that the SPA cannot catch. Without
-	 * reading it, a rejected Google sign-in would return the user to a login form
-	 * with no explanation and look like nothing happened.
-	 */
 	validateSearch: (search: Record<string, unknown>): { error?: string } => ({
 		error: typeof search.error === "string" ? search.error : undefined,
 	}),
+	beforeLoad: async ({ context }) => {
+		const session = await getCachedSession(context.queryClient)
+		const user = session.data?.user as { role?: string } | undefined
+		if (user?.role === "admin") throw redirect({ to: "/reviews" })
+	},
 	component: LoginPage,
 })
 
@@ -40,26 +40,35 @@ function LoginPage() {
 		event.preventDefault()
 		setPending(true)
 		setError(null)
-		const result = await authClient.signIn.email({ email, password })
-		setPending(false)
-		if (result.error) {
-			setError(result.error.message ?? "Sign-in failed. Try again.")
-			return
+		try {
+			const result = await authClient.signIn.email({ email, password })
+			if (result.error) {
+				setError(result.error.message ?? "Sign-in failed. Try again.")
+				return
+			}
+			await navigate({ to: "/reviews" })
+		} catch {
+			setError("Network error while signing in. Please try again.")
+		} finally {
+			setPending(false)
 		}
-		await navigate({ to: "/reviews" })
 	}
 
 	async function onGoogle() {
 		setGooglePending(true)
 		setError(null)
-		// This navigates away to Google, so there is nothing to reset on success —
-		// but a failed start (provider not configured) must not leave a dead button.
-		const result = await authClient.signIn.social({
-			provider: "google",
-			callbackURL: `${window.location.origin}/reviews`,
-		})
-		if (result?.error) {
-			setError(result.error.message ?? "Google Sign-in failed. Try again.")
+		try {
+			const result = await authClient.signIn.social({
+				provider: "google",
+				callbackURL: `${window.location.origin}/reviews`,
+				errorCallbackURL: `${window.location.origin}/login`,
+			})
+			if (result?.error) {
+				setError(result.error.message ?? "Google Sign-in failed. Try again.")
+				setGooglePending(false)
+			}
+		} catch {
+			setError("Network error starting Google sign-in. Please try again.")
 			setGooglePending(false)
 		}
 	}
@@ -146,6 +155,6 @@ function describeOAuthError(code: string | undefined): string | null {
 		case "not_allowed":
 			return "This account does not have access to this dashboard."
 		default:
-			return "Google Sign-in failed. Try again.. Please try again."
+			return "Google Sign-in failed. Please try again."
 	}
 }

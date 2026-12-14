@@ -27,6 +27,8 @@ export interface LegacyRouteDeps {
 	 * and optional, because the webhook path must work without a history table.
 	 */
 	onQueued?: (job: { owner: string; repo: string; pr: number }) => Promise<unknown> | unknown
+	/** Optional auth gate for `/api/analytics` (which exposes repo/PR URLs and errors). */
+	authorizeAnalytics?: (req: Request) => Promise<boolean> | boolean
 }
 
 export function startLegacyRoutes(app: Hono, deps: LegacyRouteDeps): void {
@@ -55,7 +57,9 @@ export function startLegacyRoutes(app: Hono, deps: LegacyRouteDeps): void {
 
 	// 2. /setup/callback — the GitHub App manifest flow.
 	app.all("/setup/callback", async (c) => {
-		const result = await setupCallback(new URL(c.req.url), appDir)
+		const result = await setupCallback(new URL(c.req.url), appDir, {
+			allowOverwrite: process.env.PR_AGENT_ALLOW_SETUP_OVERWRITE === "1",
+		})
 		return result ?? c.json({ status: "ok", message: "callback received" })
 	})
 
@@ -131,7 +135,12 @@ export function startLegacyRoutes(app: Hono, deps: LegacyRouteDeps): void {
 	}): Response =>
 		analyticsRoutes(new URL(c.req.url), fullEnv) ?? c.json({ error: "not found" }, 404)
 	app.all("/api/metrics", analyticsOr404)
-	app.all("/api/analytics", analyticsOr404)
+	app.all("/api/analytics", async (c) => {
+		if (deps.authorizeAnalytics && !(await deps.authorizeAnalytics(c.req.raw))) {
+			return c.json({ error: "unauthorized" }, 401)
+		}
+		return analyticsOr404(c)
+	})
 
 	// 6. The fallthrough. Deliberately NOT app.all("*"): that would swallow
 	// /rpc/*, which is mounted after this function by the composition root,

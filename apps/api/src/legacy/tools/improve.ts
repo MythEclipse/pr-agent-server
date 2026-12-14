@@ -157,14 +157,10 @@ export async function runImprove(
 	const data = { code_suggestions: all }
 	const markdown = all.length
 		? await generateSummariasedSuggestions(all, provider)
-		: "## PR Code Suggestions ✨\n\nNo suggestions found for this PR."
+		: "## PR Code Suggestions ✨\n\nNo code suggestions found for this PR."
 
 	if (opts?.publish !== false) {
-		if (all.length) {
-			await publishPersistent(provider, markdown, "## PR Code Suggestions ✨", "suggestions", false)
-		} else {
-			await provider.publishComment(markdown)
-		}
+		await publishPersistent(provider, markdown, "## PR Code Suggestions ✨", "suggestions", false)
 	}
 
 	return {

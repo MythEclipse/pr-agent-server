@@ -419,7 +419,7 @@ describe("fixUvLock", () => {
 			"uv lock",
 			"diff --name-only",
 			"add -A", // `-A` here, `bun.lock` there — Python lines 691 / 776
-			"commit -m chore: refresh uv.lock after dependabot bump [skip ci]",
+			"commit -m chore: refresh uv.lock after dependabot bump",
 			"push origin HEAD:dependabot/uv/x",
 		])
 		expect(proc.calls.map((c) => c.timeoutSec)).toEqual([60, 10, 10, 30, 30, 180, 15, 15, 30, 60])

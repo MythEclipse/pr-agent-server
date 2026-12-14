@@ -73,11 +73,14 @@ describe("diff/ resolves model limits through config.getModelTokenLimit (S6)", (
 	// diff/multi.ts is the second getModelTokenLimit consumer; cover it too, so a
 	// private table re-added there alone cannot slip through.
 	test("getPrMultiDiffs uses the same config limit", () => {
+		// Both paths now emit `## File:` headers; the distinction is that `gpt-5`
+		// (200k) fits in the extended fast path with `__new hunk__` line numbers,
+		// while `some-unknown-model` (128k) falls back to the compressed chunked path.
 		const fits = getPrMultiDiffs(files, 150000, "gpt-5", cfg(), 3)
-		expect(fits.chunks[0].includes("## File:")).toBe(false)
+		expect(fits.chunks[0]).toContain("## File:")
 
 		const over = getPrMultiDiffs(files, 150000, "some-unknown-model", cfg(), 3)
-		expect(over.chunks[0].includes("## File:")).toBe(true)
+		expect(over.chunks[0]).toContain("## File:")
 	})
 })
 

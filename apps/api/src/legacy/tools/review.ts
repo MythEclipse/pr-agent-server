@@ -58,6 +58,7 @@ export async function runReview(
 ): Promise<ReviewResult> {
 	const provider = new GitHubProvider(cfg, repoOwner, repoName, prNumber, privateKeyPem)
 	const pr = await provider.getPr()
+	const rawFiles = await provider.getRawDiffFiles()
 	const files = await provider.getDiffFiles()
 
 	// main language
@@ -117,6 +118,39 @@ export async function runReview(
 	// build diff with token budget (reuses prompt tokens); main-language files
 	// are ordered first inside getPrDiff using the languages fetched above
 	const { diff, remainingFiles } = getPrDiff(files, promptTokens, cfg.modelReview, cfg, languages)
+
+	if (files.length === 0 || !diff.trim()) {
+		const depReport = analyseDependencyPr(rawFiles)
+		const depFacts = renderDependencyFacts(depReport)
+		const fallbackMd = depFacts
+			? `${depFacts}\n\n## PR Reviewer Guide 🔍\n\nNo reviewable code changes found (dependency/lockfile-only bump).`
+			: "## PR Reviewer Guide 🔍\n\nNo reviewable code changes found."
+		if (opts?.publish !== false) {
+			if (r.persistentComment) {
+				await publishPersistent(
+					provider,
+					fallbackMd,
+					"## PR Reviewer Guide 🔍",
+					"review",
+					r.finalUpdateMessage,
+				)
+			} else {
+				await provider.publishComment(fallbackMd)
+			}
+		}
+		return {
+			markdown: fallbackMd,
+			data: {},
+			model: cfg.modelReview,
+			promptTokens: 0,
+			completionTokens: 0,
+			cachedTokens: 0,
+			headSha: pr.head?.sha ?? "",
+			remainingFiles: [],
+			diff: "",
+			status: "success",
+		}
+	}
 
 	// render final prompts with diff
 	const systemPrompt = renderTemplate(REVIEW_SYSTEM_TEMPLATE, { ...vars, diff })
@@ -204,7 +238,7 @@ export async function runReview(
 	// facts below say which packages moved, by how much, and whether the lockfile
 	// kept up — and they are true regardless of which model answers, or whether
 	// the gateway substitutes a weaker one.
-	const depReport = analyseDependencyPr(files)
+	const depReport = analyseDependencyPr(rawFiles)
 	const depFacts = renderDependencyFacts(depReport)
 
 	const published =

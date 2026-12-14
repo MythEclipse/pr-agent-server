@@ -23,8 +23,9 @@ export function getPrMultiDiffs(
 ): { chunks: string[]; chunksNoLineNumbers: string[] } {
 	const maxTokensModel = getModelTokenLimit(model, cfg)
 
-	// First try a single extended diff (no line numbers, no deletions)
+	// First try a single extended diff
 	const patchesExtended: string[] = []
+	const patchesExtendedNoLn: string[] = []
 	let totalTokens = promptTokens
 	for (const file of files) {
 		if (!file.patch) continue
@@ -37,19 +38,22 @@ export function getPrMultiDiffs(
 			file.headFile,
 			cfg,
 		)
-		patchesExtended.push(extended)
-		totalTokens += countTokens(extended)
+		const converted = decoupleAndConvertToHunksWithLinesNumbers(extended, file)
+		patchesExtended.push(converted)
+		patchesExtendedNoLn.push(`## File: '${file.filename.trim()}'\n\n${extended.trim()}`)
+		totalTokens += countTokens(converted)
 	}
 	const single = patchesExtended.join("\n")
+	const singleNoLn = patchesExtendedNoLn.join("\n\n")
 	if (totalTokens + cfg.outputBufferSoftThreshold < maxTokensModel) {
 		return {
 			chunks: [single],
-			chunksNoLineNumbers: [single],
+			chunksNoLineNumbers: [singleNoLn],
 		}
 	}
 
 	// Chunked path: sort files by tokens desc within language groups
-	const fileDict: { filename: string; patch: string; tokens: number }[] = []
+	const fileDict: { filename: string; patch: string; rawPatch: string; tokens: number }[] = []
 	for (const file of files) {
 		if (!file.patch) continue
 		const patched = handlePatchDeletions(
@@ -62,16 +66,20 @@ export function getPrMultiDiffs(
 		if (!patched) continue
 		if (isGeneratedOrInvalidFile(file.filename)) continue
 		const converted = decoupleAndConvertToHunksWithLinesNumbers(patched, file)
-		fileDict.push({ filename: file.filename, patch: converted, tokens: countTokens(converted) })
+		fileDict.push({
+			filename: file.filename,
+			patch: converted,
+			rawPatch: patched,
+			tokens: countTokens(converted),
+		})
 	}
 	fileDict.sort((a, b) => b.tokens - a.tokens)
 
 	const chunks: string[] = []
 	const chunksNoLineNumbers: string[] = []
-	let currTokens = promptTokens
 	let callNumber = 1
 	let curChunk: string[] = []
-	let curChunkTokens = 0
+	let curChunkTokens = promptTokens
 	let curChunkNoLn: string[] = []
 	const flush = () => {
 		if (!curChunk.length) return
@@ -79,17 +87,13 @@ export function getPrMultiDiffs(
 		chunksNoLineNumbers.push(curChunkNoLn.join("\n"))
 		curChunk = []
 		curChunkNoLn = []
-		curChunkTokens = 0
+		curChunkTokens = promptTokens
 	}
 
 	for (const data of fileDict) {
 		if (callNumber > maxCalls) break
-		if (currTokens + data.tokens > maxTokensModel - cfg.outputBufferHardThreshold) {
-		}
-		const patchLn = addLineNumbers
-			? data.patch
-			: `\n\n## File: '${data.filename.trim()}' \n\n${data.patch.trim()}\n`
-		const patchNoLn = `\n\n## File: '${data.filename.trim()}' \n\n${data.patch.trim()}\n`
+		const patchNoLn = `\n\n## File: '${data.filename.trim()}' \n\n${data.rawPatch.trim()}\n`
+		const patchLn = addLineNumbers ? data.patch : patchNoLn
 		// if this file alone would overflow the chunk budget, start a new chunk
 		if (
 			curChunkTokens + data.tokens > maxTokensModel - cfg.outputBufferSoftThreshold &&
@@ -102,12 +106,11 @@ export function getPrMultiDiffs(
 		curChunk.push(patchLn)
 		curChunkNoLn.push(patchNoLn)
 		curChunkTokens += data.tokens
-		currTokens += data.tokens
 	}
 	flush()
 	return {
 		chunks: chunks.length ? chunks : [single],
-		chunksNoLineNumbers: chunksNoLineNumbers.length ? chunksNoLineNumbers : [single],
+		chunksNoLineNumbers: chunksNoLineNumbers.length ? chunksNoLineNumbers : [singleNoLn],
 	}
 }
 

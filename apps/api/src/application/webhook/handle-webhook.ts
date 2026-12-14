@@ -108,7 +108,12 @@ export async function handleWebhook(
 	// the comment there and announced "updated to latest commit" on a finished PR.
 	// Probed before this fix: a closed payload reached the queue with
 	// `{ ok: true, triggered: true }`.
-	if (!pr?.number || payload.action === "closed" || pr.state !== "open" || pr.draft) {
+	const action = payload.action
+	const reviewableActions = new Set(["opened", "reopened", "synchronize", "ready_for_review"])
+	if (typeof action === "string" && action.length > 0 && !reviewableActions.has(action)) {
+		return { status: 200, body: { ok: true, ignored: true } }
+	}
+	if (!pr?.number || pr.state !== "open" || pr.draft) {
 		return { status: 200, body: { ok: true, ignored: true } }
 	}
 

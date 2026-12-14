@@ -211,6 +211,19 @@ export class GitHubProvider {
 		}
 	}
 
+	async getRawDiffFiles(): Promise<{ filename: string; patch: string }[]> {
+		await this.ensureToken()
+		const [owner, repo] = this.repo.split("/")
+		const files = await this.listAll((page) =>
+			this.octokit.pulls
+				.listFiles({ owner, repo, pull_number: this.prNumber, per_page: LIST_PAGE_SIZE, page })
+				.then((r) => r.data),
+		)
+		return files
+			.filter((f): f is typeof f & { filename: string } => Boolean(f.filename))
+			.map((f) => ({ filename: f.filename, patch: f.patch ?? "" }))
+	}
+
 	async getDiffFiles(): Promise<FilePatchInfo[]> {
 		await this.ensureToken()
 		if (this.diffs) return this.diffs
@@ -236,12 +249,20 @@ export class GitHubProvider {
 			counterValid++
 			const avoidLoad = counterValid >= MAX_FILES_ALLOWED_FULL && patch.length > 0
 			if (!avoidLoad) {
-				newContent = await this.getRepoFileContent(filename, pr.head.sha)
-				baseContent = await this.getRepoFileContent(f.previous_filename ?? filename, mergeBaseSha)
+				if (f.status !== "removed") {
+					newContent = await this.getRepoFileContent(filename, pr.head.sha)
+				}
+				if (f.status !== "added") {
+					baseContent = await this.getRepoFileContent(f.previous_filename ?? filename, mergeBaseSha)
+				}
 			}
+			if (newContent.includes("\0") || baseContent.includes("\0")) continue
 			if (!patch) {
 				// build diff from base/head
 				patch = buildLargeDiff(filename, baseContent, newContent)
+				if (!patch && f.status === "renamed" && f.previous_filename) {
+					patch = `@@ -0,0 +0,0 @@\n# Renamed from ${f.previous_filename} to ${filename}`
+				}
 			}
 			if (!patch) continue
 
@@ -461,8 +482,11 @@ export class GitHubProvider {
 
 			await this.editComment(target.id, stamped)
 			if (finalUpdateMessage) {
+				const commitHref = latestCommitUrl.startsWith("http")
+					? latestCommitUrl
+					: `${target.htmlUrl.replace(/\/pull\/\d+.*$/, "")}/commit/${latestCommitUrl}`
 				await this.publishComment(
-					`**[Persistent ${name}](<${target.htmlUrl}>)** updated to latest commit [${latestCommitUrl}](${latestCommitUrl})`,
+					`**[Persistent ${name}](<${target.htmlUrl}>)** updated to latest commit [${latestCommitUrl}](${commitHref})`,
 				)
 			}
 			return
@@ -491,13 +515,23 @@ export class GitHubProvider {
 				return await fn()
 			} catch (e) {
 				lastErr = e
-				const err = e as { status?: number; message?: string }
-				// retry only on rate limit-ish errors
-				if (
-					err.status === 403 ||
+				const err = e as {
+					status?: number
+					message?: string
+					response?: { headers?: Record<string, string | undefined> }
+				}
+				const headers = err.response?.headers ?? {}
+				const msg = (err.message ?? "").toLowerCase()
+				const isRateLimit =
 					err.status === 429 ||
-					(err.message ?? "").includes("rate limit")
-				) {
+					(err.status === 403 &&
+						(headers["x-ratelimit-remaining"] === "0" ||
+							headers["retry-after"] !== undefined ||
+							msg.includes("rate limit") ||
+							msg.includes("abuse") ||
+							msg.includes("secondary rate"))) ||
+					msg.includes("rate limit")
+				if (isRateLimit) {
 					const delay =
 						this.cfg.github.rateLimitDelaySec * 2 ** attempt * 1000 + Math.random() * 1000
 					await new Promise((r) => setTimeout(r, delay))

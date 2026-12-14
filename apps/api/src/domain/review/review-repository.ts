@@ -49,7 +49,7 @@ export interface ReviewRepository {
 	 * this is what stops `queued`/`running` from being permanent lies in the
 	 * dashboard after a crash.
 	 */
-	markInterrupted(before: Date, message: string): Promise<number>
+	markInterrupted(before: Date, message: string, statuses?: TReviewStatus[]): Promise<number>
 	/**
 	 * How many rows carry each status.
 	 *

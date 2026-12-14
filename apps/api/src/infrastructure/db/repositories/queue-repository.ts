@@ -9,7 +9,7 @@
 //   - a job that fails is still completed, so one bad PR cannot wedge the
 //     queue (the in-memory queue logs and moves on; so does this).
 
-import { and, asc, count, eq, gte, inArray, lt, lte, sql } from "drizzle-orm"
+import { and, asc, count, eq, gte, inArray, lte, sql } from "drizzle-orm"
 import type { PgDatabase } from "drizzle-orm/pg-core"
 import type {
 	QueueRepository,
@@ -78,7 +78,11 @@ export function createQueueRepository<TDb extends TAnyPgDatabase>(db: TDb): Queu
 			const prior =
 				(
 					await db
-						.select({ state: reviewQueueJobs.state })
+						.select({
+							state: reviewQueueJobs.state,
+							rerunRequested: reviewQueueJobs.rerunRequested,
+							headSha: reviewQueueJobs.headSha,
+						})
 						.from(reviewQueueJobs)
 						.where(eq(reviewQueueJobs.key, key))
 						.limit(1)
@@ -238,6 +242,7 @@ export function createQueueRepository<TDb extends TAnyPgDatabase>(db: TDb): Queu
 						// dropping it could lose a real push.
 						rerunRequested: sql`(
 							CASE
+								WHEN "review_queue_jobs"."state" = 'failed' THEN false
 								WHEN "review_queue_jobs"."state" = 'running'
 									AND (
 										excluded."head_sha" IS NULL
@@ -286,7 +291,13 @@ export function createQueueRepository<TDb extends TAnyPgDatabase>(db: TDb): Queu
 				prior.state !== "pending" &&
 				prior.state !== "running" &&
 				row.state === "pending"
-			const flaggedRerun = row.rerunRequested === true
+			const flaggedRerun =
+				row.rerunRequested === true &&
+				!(
+					prior?.state === "running" &&
+					prior.rerunRequested === true &&
+					(row.headSha == null || prior.headSha === row.headSha)
+				)
 
 			return { job: toJob(row), deduped: !reArmed && !flaggedRerun }
 		},
@@ -410,11 +421,17 @@ export function createQueueRepository<TDb extends TAnyPgDatabase>(db: TDb): Queu
 			const since = new Date(Date.now() - opts.withinMs)
 			const requeued = await db
 				.update(reviewQueueJobs)
-				.set({ state: "pending", runAfter: new Date(), updatedAt: new Date() })
+				.set({
+					state: "pending",
+					rerunRequested: false,
+					attempts: sql`CASE WHEN ${reviewQueueJobs.attempts} >= ${opts.maxAttempts} THEN 0 ELSE ${reviewQueueJobs.attempts} END`,
+					runAfter: new Date(),
+					updatedAt: new Date(),
+				})
 				.where(
 					and(
 						eq(reviewQueueJobs.state, "failed"),
-						lt(reviewQueueJobs.attempts, opts.maxAttempts),
+						sql`(${reviewQueueJobs.attempts} < ${opts.maxAttempts} OR ${reviewQueueJobs.rerunRequested} = true)`,
 						gte(reviewQueueJobs.updatedAt, since),
 					),
 				)

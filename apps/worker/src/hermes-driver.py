@@ -69,7 +69,7 @@ def main() -> int:
     result_file = spec["resultFile"]
     workdir = spec["workdir"]
 
-    api_key = os.environ.get("PR_AGENT_HERMES_API_KEY", "")
+    api_key = os.environ.pop("PR_AGENT_HERMES_API_KEY", "")
     if not api_key:
         _write(result_file, {"ok": False, "error": "no PR_AGENT_HERMES_API_KEY in the environment"})
         return 0

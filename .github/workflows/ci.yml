@@ -450,7 +450,7 @@ jobs:
           #
           # As pr-agent, matching User= in the unit, so the migration applies as
           # the role that will own the tables.
-          sudo -n -u pr-agent /usr/local/bin/bws-exec pr_agent \
+          sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent \
             /opt/node/bin/node /opt/pr-agent-server/dist/migrate.js
 
           # --- the unit ------------------------------------------------------
@@ -627,4 +627,12 @@ jobs:
             sleep 1
           done
 
-          echo "::error::the Node server did not take :4023 within 30s — either it is crash-looping or another unit holds the port (see the owner above). The previously running server was left untouched."
+          echo "::error::the Node server did not take :4023 within 30s — rolling back if .prev exists."
+          ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" '
+            if [ -d /opt/pr-agent-server.prev ]; then
+              sudo -n rm -rf /opt/pr-agent-server
+              sudo -n mv /opt/pr-agent-server.prev /opt/pr-agent-server
+              sudo -n systemctl restart pr-agent-server.service || true
+            fi
+          ' || true
+          exit 1

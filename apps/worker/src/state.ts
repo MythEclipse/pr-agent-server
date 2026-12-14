@@ -21,7 +21,7 @@
  * the mutation stays in memory (which is what the unit tests do, so they
  * never touch the production state path). Prefer passing the file.
  */
-import { readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 
 /** Python `FIX_STATE_FILE` (line 66) — the canonical path for `saveFixState`. */
 export const FIX_STATE_FILE = "/tmp/pr-queue-fix-state.json"
@@ -330,7 +330,11 @@ export type SyncState = Record<string, Record<string, unknown>>
 /** Read a JSON file, falling back when it is missing, unreadable or corrupt. */
 function readJsonTolerant<T>(file: string, fallback: T): T {
 	try {
-		return JSON.parse(readFileSync(file, "utf8")) as T
+		const parsed: unknown = JSON.parse(readFileSync(file, "utf8"))
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return fallback
+		}
+		return parsed as T
 	} catch {
 		return fallback
 	}
@@ -407,9 +411,28 @@ export function pruneClosedFixState(
 	return removed
 }
 
+function writeJsonAtomic(file: string, payload: string): void {
+	const tmp = `${file}.${process.pid}.tmp`
+	writeFileSync(tmp, payload)
+	try {
+		renameSync(tmp, file)
+	} catch (err) {
+		try {
+			rmSync(tmp, { force: true })
+		} catch {
+			// best effort
+		}
+		throw err
+	}
+}
+
 /** Compact, no indent — byte-compatible with Python's `json.dumps(state)`. */
 export function saveFixState(file: string, state: FixState): void {
-	writeFileSync(file, JSON.stringify(state))
+	try {
+		writeJsonAtomic(file, JSON.stringify(state))
+	} catch {
+		// avoid crashing the tick on transient tmpfs ENOSPC
+	}
 }
 
 export function loadSyncState(file: string = SYNC_STATE_FILE): SyncState {
@@ -419,7 +442,7 @@ export function loadSyncState(file: string = SYNC_STATE_FILE): SyncState {
 /** indent=1, mirroring Python's `json.dumps(state, indent=1)`. OSError is swallowed. */
 export function saveSyncState(file: string, state: SyncState): void {
 	try {
-		writeFileSync(file, JSON.stringify(state, null, 1))
+		writeJsonAtomic(file, JSON.stringify(state, null, 1))
 	} catch {
 		/* Python: `except OSError: pass` */
 	}

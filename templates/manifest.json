@@ -8,13 +8,22 @@
 	"redirect_url": "https://pr-agent.asepharyana.my.id/setup/callback",
 	"callback_urls": ["https://pr-agent.asepharyana.my.id/setup/callback"],
 	"public": false,
-	"default_events": ["pull_request", "issue_comment"],
+	"default_events": [
+		"pull_request",
+		"issue_comment",
+		"pull_request_review",
+		"pull_request_review_comment"
+	],
 	"default_permissions": {
 		"pull_requests": "write",
 		"issues": "write",
-		"contents": "read",
+		"contents": "write",
 		"metadata": "read",
 		"checks": "write",
-		"statuses": "read"
+		"statuses": "read",
+		"dependabot_alerts": "write",
+		"administration": "write",
+		"actions": "write",
+		"workflows": "write"
 	}
 }

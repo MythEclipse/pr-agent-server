@@ -18,7 +18,28 @@ export const Route = createFileRoute("/_authenticated/reviews/$reviewId")({
 function ReviewDetail() {
 	const { reviewId } = Route.useParams()
 	const id = Number(reviewId)
+	const isValidId = Number.isInteger(id) && id > 0
 
+	if (!isValidId) {
+		return (
+			<Card>
+				<CardHeader>
+					<CardTitle>Invalid review ID</CardTitle>
+					<p className="text-sm text-slate-500">Review IDs must be positive integers.</p>
+				</CardHeader>
+				<CardContent>
+					<Link to="/reviews" className="text-sm text-blue-600 hover:underline">
+						← Back to reviews
+					</Link>
+				</CardContent>
+			</Card>
+		)
+	}
+
+	return <ReviewDetailView id={id} />
+}
+
+function ReviewDetailView({ id }: { id: number }) {
 	const { data: row } = useSuspenseQuery(
 		orpc.review.get.queryOptions({
 			input: { id },
@@ -78,7 +99,7 @@ function ReviewDetail() {
 							 * an attribution it could not support.
 							 */}
 							<dd>
-								{row.model}
+								{row.model ?? "—"}
 								{row.servedModel && row.servedModel !== row.model ? (
 									<span className="text-amber-600"> → served {row.servedModel}</span>
 								) : null}

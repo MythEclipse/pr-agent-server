@@ -9,13 +9,29 @@
 // Measured: the callback returned 200 and `credentials_callback.json` was
 // absent, so reviews failed later with `privateKey option is required`.
 
-import { open } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { mkdir, open } from "node:fs/promises"
+import { dirname, join } from "node:path"
 
 /** GitHub's current API version, so a future default cannot change the reply. */
 const GITHUB_API_VERSION = "2022-11-28"
 
-export async function setupCallback(url: URL, appDir: string): Promise<Response | null> {
+export async function setupCallback(
+	url: URL,
+	appDir: string,
+	opts?: { allowOverwrite?: boolean },
+): Promise<Response | null> {
 	if (url.pathname !== "/setup/callback") return null
+	if (
+		opts?.allowOverwrite === false &&
+		(existsSync(join(appDir, "private-key.pem")) ||
+			existsSync(join(appDir, "credentials_callback.json")))
+	) {
+		return Response.json(
+			{ status: "error", error: "GitHub App is already configured" },
+			{ status: 409 },
+		)
+	}
 	const code = url.searchParams.get("code") || ""
 	if (!code) {
 		// No code means the manifest flow was not completed (or the URL was
@@ -108,6 +124,7 @@ export async function setupCallback(url: URL, appDir: string): Promise<Response 
 
 /** Restrict both new and existing files before writing any credential bytes. */
 async function writeSecret(path: string, content: string): Promise<void> {
+	await mkdir(dirname(path), { recursive: true })
 	const file = await open(path, "w", 0o600)
 	try {
 		// The creation mode alone does not change permissions of existing files.

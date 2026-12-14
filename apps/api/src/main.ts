@@ -171,7 +171,7 @@ export async function startApp(options: StartOptions = {}) {
 				{ owner: job.owner, repo: job.repo, pr: job.pr },
 				{
 					status: "success",
-					model: r.model,
+					model: r.servedModel || r.model,
 					promptTokens: r.promptTokens,
 					completionTokens: r.completionTokens,
 					cachedTokens: r.cachedTokens,
@@ -206,10 +206,33 @@ export async function startApp(options: StartOptions = {}) {
 
 	const queue =
 		env.QUEUE_BACKEND === "db"
-			? makeDbReviewQueue({ store: queueStore, concurrency: 2, run: runJob })
-			: new ReviewQueue({ concurrency: 2, run: runJob })
+			? makeDbReviewQueue({
+					store: queueStore,
+					concurrency: 2,
+					run: runJob,
+					onQueued: async (job) => {
+						await history.enqueue(job)
+					},
+				})
+			: new ReviewQueue({
+					concurrency: 2,
+					run: runJob,
+					onQueued: (job) => {
+						void history.enqueue(job)
+					},
+				})
 
-	startLegacyRoutes(app, { queue, onQueued: history.enqueue })
+	const analyticsToken = process.env.PR_AGENT_ANALYTICS_TOKEN?.trim() || ""
+	startLegacyRoutes(app, {
+		queue,
+		authorizeAnalytics: async (req) => {
+			if (analyticsToken && req.headers.get("authorization") === `Bearer ${analyticsToken}`) {
+				return true
+			}
+			const session = await resolveSession(req.headers)
+			return session?.role === "admin"
+		},
+	})
 
 	// HEAL THE HISTORY ROWS A DEAD PROCESS LEFT OPEN, before the queue can claim
 	// anything. `markInterrupted` fails unfinished queued/running rows that
@@ -222,9 +245,12 @@ export async function startApp(options: StartOptions = {}) {
 	// nothing running — and they were the entire content of the dashboard's
 	// `queued` filter.
 	try {
+		const interruptedStatuses =
+			env.QUEUE_BACKEND === "db" ? (["running"] as const) : (["queued", "running"] as const)
 		const healed = await reviews.markInterrupted(
 			new Date(),
 			"interrupted: the process exited while this review was running",
+			[...interruptedStatuses],
 		)
 		if (healed > 0) console.log(`[history] marked ${healed} interrupted review(s) as failed`)
 	} catch (err) {
@@ -306,6 +332,9 @@ export async function startApp(options: StartOptions = {}) {
 		// GET /api/docs/spec is the spec itself. Checked before the handler,
 		// which would otherwise match its own /spec route.
 		if (url.pathname === "/spec") return c.json(spec as unknown as Record<string, unknown>)
+		if (c.req.method === "GET" && url.pathname === "/") {
+			return c.html(renderDocsPage("/api/docs/spec"))
+		}
 		const result = await openApiHandler.handle(new Request(url, c.req.raw), {
 			context: await buildContext(c.req.raw.headers, {
 				useCases,
@@ -316,7 +345,7 @@ export async function startApp(options: StartOptions = {}) {
 			}),
 		})
 		if (result.matched) return result.response
-		return c.html(renderDocsPage("/api/docs/spec"))
+		return c.json({ error: "not found" }, 404)
 	}
 	app.all("/api/docs", mountDocs)
 	app.all("/api/docs/*", mountDocs)
@@ -336,6 +365,29 @@ export async function startApp(options: StartOptions = {}) {
 	const address = server.address()
 	const port = typeof address === "object" && address !== null ? address.port : env.PORT
 	console.log(`PR-Agent API listening on :${port} (queue=${env.QUEUE_BACKEND})`)
+
+	let shuttingDown = false
+	const shutdown = async (signal: string) => {
+		if (shuttingDown) return
+		shuttingDown = true
+		console.log(`[shutdown] received ${signal}, draining queue...`)
+		try {
+			server.close()
+			if ("stop" in queue && typeof queue.stop === "function") queue.stop()
+			await Promise.race([
+				queue.drain(),
+				new Promise<void>((resolve) => setTimeout(resolve, 15_000)),
+			])
+			await close()
+		} catch (err) {
+			console.error("[shutdown] error during graceful shutdown:", err)
+		} finally {
+			process.exit(0)
+		}
+	}
+	process.once("SIGTERM", () => void shutdown("SIGTERM"))
+	process.once("SIGINT", () => void shutdown("SIGINT"))
+
 	return { app, server: server as ServerType, close, db, auth, router }
 }
 

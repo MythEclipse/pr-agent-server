@@ -12,6 +12,7 @@
 import { betterAuth } from "better-auth"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
+import { eq } from "drizzle-orm"
 import * as authSchema from "../db/auth-schema.ts"
 import type { TDb } from "../db/client.ts"
 import { isEmailAllowed, NOT_ALLOWED_MESSAGE } from "./allowlist.ts"
@@ -72,6 +73,24 @@ export function buildAuth(opts: BuildAuthOptions) {
 							throw new APIError("FORBIDDEN", { message: NOT_ALLOWED_MESSAGE })
 						}
 						return { data: { ...user, role: "admin" } }
+					},
+				},
+			},
+			session: {
+				create: {
+					before: async (session) => {
+						const rows = await opts.db
+							.select({ email: authSchema.user.email })
+							.from(authSchema.user)
+							.where(eq(authSchema.user.id, session.userId))
+							.limit(1)
+						const email = rows[0]?.email
+						if (!email || !isEmailAllowed(email, allowlist)) {
+							console.warn(
+								`[auth] rejected session for ${email ?? session.userId}: not on AUTH_ALLOWED_EMAILS (${allowlist.length} entries)`,
+							)
+							throw new APIError("FORBIDDEN", { message: NOT_ALLOWED_MESSAGE })
+						}
 					},
 				},
 			},

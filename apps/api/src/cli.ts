@@ -87,7 +87,7 @@ async function main() {
 		)
 		console.log("\n--- MARKDOWN ---\n")
 		console.log(result.markdown)
-		recordAnalytics("describe", result)
+		await recordAnalytics("describe", result)
 		return
 	}
 
@@ -110,7 +110,7 @@ async function main() {
 		)
 		console.log("\n--- MARKDOWN ---\n")
 		console.log(result.markdown)
-		recordAnalytics("improve", result)
+		await recordAnalytics("improve", result)
 		return
 	}
 
@@ -134,7 +134,7 @@ async function main() {
 	)
 	console.log("\n--- MARKDOWN ---\n")
 	console.log(result.markdown)
-	recordAnalytics("review", result)
+	await recordAnalytics("review", result)
 }
 
 main().catch((e) => {

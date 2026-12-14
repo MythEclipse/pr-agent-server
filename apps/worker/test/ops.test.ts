@@ -1048,7 +1048,7 @@ describe("runSyncHooks > code scanning", () => {
 
 		const deletes = fake.calls.filter((c) => c.method === "DELETE")
 		expect(deletes.map((c) => c.path)).toContain(
-			"/repos/MythEclipse/secret-app/contents/" + CODEQL_PATH,
+			`/repos/MythEclipse/secret-app/contents/${CODEQL_PATH}`,
 		)
 	})
 

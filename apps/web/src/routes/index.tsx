@@ -10,15 +10,16 @@
 // page reads `?error=` to show it; this is the hop that was losing it.
 
 import { createFileRoute, redirect } from "@tanstack/react-router"
-import { authClient } from "#/libs/auth/client.ts"
+import { getCachedSession } from "#/router.tsx"
 
 export const Route = createFileRoute("/")({
 	validateSearch: (search: Record<string, unknown>): { error?: string } => ({
 		error: typeof search.error === "string" ? search.error : undefined,
 	}),
-	beforeLoad: async ({ search }: { search: { error?: string } }) => {
-		const session = await authClient.getSession()
-		if (session.data?.user) throw redirect({ to: "/reviews" })
+	beforeLoad: async ({ context, search }) => {
+		const session = await getCachedSession(context.queryClient)
+		const user = session.data?.user as { role?: string } | undefined
+		if (user && user.role === "admin") throw redirect({ to: "/reviews" })
 		throw redirect({
 			to: "/login",
 			// Only when present, so the URL stays clean on a normal visit.

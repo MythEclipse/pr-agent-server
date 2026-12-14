@@ -1,17 +1,28 @@
+import { useQueryClient } from "@tanstack/react-query"
+import { useState } from "react"
 import { Button } from "#/components/ui/button.tsx"
 import { authClient } from "#/libs/auth/client.ts"
 
 export function SignOutButton() {
+	const queryClient = useQueryClient()
+	const [pending, setPending] = useState(false)
 	return (
 		<Button
 			variant="outline"
 			size="sm"
+			disabled={pending}
 			onClick={async () => {
-				await authClient.signOut()
-				window.location.href = "/login"
+				setPending(true)
+				try {
+					await authClient.signOut()
+					queryClient.clear()
+					window.location.href = "/login"
+				} finally {
+					setPending(false)
+				}
 			}}
 		>
-			Sign out
+			{pending ? "Signing out…" : "Sign out"}
 		</Button>
 	)
 }

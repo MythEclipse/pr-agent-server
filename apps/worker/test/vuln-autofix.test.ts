@@ -217,6 +217,9 @@ describe("lockPackageCount", () => {
 			),
 		).toBe(2)
 		expect(lockPackageCount(workdirs("packages:\n  /a: {}\n  /b: {}\n"), "pnpm-lock.yaml")).toBe(2)
+		expect(
+			lockPackageCount(workdirs("packages:\n\n  a@1.0.0:\n  b@2.0.0:\n"), "pnpm-lock.yaml"),
+		).toBe(2)
 		expect(lockPackageCount(workdirs('[[package]]\nname = "a"\n'), "Cargo.lock")).toBe(1)
 		// A format it cannot count answers null, which DISABLES the destruction
 		// check rather than guessing — a wrong count would either block every

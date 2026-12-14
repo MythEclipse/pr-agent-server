@@ -79,6 +79,7 @@ export interface PollOpts {
 	 * can never resolve. See `commit-status.ts` for the measurement.
 	 */
 	pat?: string
+	startupGraceMs?: number
 }
 
 export interface PollResult {
@@ -110,7 +111,9 @@ export async function waitForCiSettled(
 	const interval = opts.intervalMs ?? CI_POLL_INTERVAL_MS
 	const timeout = opts.timeoutMs ?? CI_WAIT_TIMEOUT_MS
 	const now = opts.now ?? Date.now
-	const deadline = now() + timeout
+	const startedAt = now()
+	const deadline = startedAt + timeout
+	const startupGraceMs = opts.startupGraceMs ?? 0
 
 	let polls = 0
 	let last: CiResult = { ok: false, unknown: true, msg: "CI not read yet" }
@@ -120,11 +123,11 @@ export async function waitForCiSettled(
 			? await checkCiWithSuiteRequirement(api, token, repo, sha, opts.expectedChecks, opts.pat)
 			: await checkCiPassed(api, token, repo, sha, opts.pat)
 
-		// A red CI is final. So is green. Only "pending" (and a read we could not
-		// perform) is worth another look. The flag, not the message text: the
-		// message is prose and a reword would silently turn the wait into a
-		// single poll.
-		const pending = !last.ok && !last.unknown && last.pending === true
+		const awaitingRegistration =
+			last.unknown === true &&
+			last.msg.includes("No real CI ran") &&
+			now() - startedAt < startupGraceMs
+		const pending = (!last.ok && !last.unknown && last.pending === true) || awaitingRegistration
 		if (!pending) return { ci: last, polls, timedOut: false }
 		if (now() >= deadline) return { ci: last, polls, timedOut: true }
 

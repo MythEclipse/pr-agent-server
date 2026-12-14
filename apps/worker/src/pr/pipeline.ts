@@ -114,6 +114,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 		headRef: strOf(pr?.head?.ref),
 		baseRef: strOf(pr?.base?.ref),
 		author: strOf(pr?.user?.login),
+		isForkPr: Boolean(pr?.head?.repo?.full_name && pr.head.repo.full_name !== repo),
 		mergeable: typeof pr?.mergeable === "boolean" ? pr.mergeable : null,
 		createdAt: pr?.created_at,
 		fixState: deps.loadFixState(),
@@ -123,7 +124,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	}
 
 	deps.report.push(`\n${"─".repeat(40)}`)
-	deps.report.push(`🔀 ${repo} #${c.prNum} — ${c.title}`)
+	deps.report.push(`🔀 ${repo} #${c.prNum} — ${c.title.slice(0, 60)}`)
 	deps.report.push(`   👤 ${c.author} | branch: ${c.headRef} → ${c.baseRef}`)
 
 	if (pr?.merged || pr?.state !== "open") {
@@ -156,6 +157,14 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 	// guard exists for. Placed here rather than after `stepReview` because a
 	// triggered review would otherwise end the tick and defer the verdict.
 	if (await stepBumpGuard(deps, c)) return c.out
+
+	const earlySkipReason = getSkipReason(c.fixState, repo, c.prNum, c.headSha)
+	if (earlySkipReason) {
+		deps.report.push(`   ⏭️  Permanently skipped: ${earlySkipReason} (until head SHA changes)`)
+		await notifySkipOnce(deps, c, earlySkipReason)
+		c.out.skipped = true
+		return c.out
+	}
 
 	const dependabotStatus = await dependabotCiStatus(deps, c)
 	const existingReview =
@@ -331,8 +340,13 @@ export async function runTick(deps: WorkerDeps): Promise<string[]> {
 
 		const counts: PrCounts = { merged: 0, triggered: 0, fixed: 0, skipped: 0 }
 		for (const open of allPrs) {
-			const r = await processPr(tick, open)
-			for (const k of COUNTERS) if (r[k]) counts[k] += 1
+			try {
+				const r = await processPr(tick, open)
+				for (const k of COUNTERS) if (r[k]) counts[k] += 1
+			} catch (err) {
+				report.push(`   ⚠️  ${open.repo}#${open.pr?.number}: ${String(err)}`)
+				counts.skipped += 1
+			}
 		}
 
 		// Prune AFTER the PRs are processed, so this tick's own entries survive

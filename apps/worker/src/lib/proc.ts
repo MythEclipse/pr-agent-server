@@ -69,6 +69,7 @@ export function spawnSyncCompat(cmd: readonly string[], options: SpawnOptions = 
 		timeout: options.timeout,
 		env: options.env as NodeJS.ProcessEnv | undefined,
 		encoding: "utf8",
+		maxBuffer: 32 * 1024 * 1024,
 		stdio: ["ignore", "pipe", "pipe"],
 	})
 

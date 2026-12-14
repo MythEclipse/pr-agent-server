@@ -258,15 +258,14 @@ export const isTransientInfra = (s: string): boolean => {
 	if (isBudgetExhaustion(s)) return true
 
 	return (
-		// An HTTP status from the API. `40[0-9]` covers rate limits (429) and
-		// payment/quota refusals (402); `5xx` covers every upstream fault.
-		/\b(?:4\d\d|5\d\d)\b/.test(s) ||
+		// Transient HTTP statuses: 408 Request Timeout, 429 Too Many Requests, 5xx.
+		/\b(?:403|408|429|5\d\d)\b/.test(s) ||
 		// Quota / throttle / capacity wording, with or without a status.
-		/rate.?limit|too many requests|insufficient (?:credit|quota)|quota|overloaded|capacity|try again/i.test(
+		/rate.?limit|too many requests|insufficient (?:credit|quota)|quota|overloaded|capacity|try again|retryable/i.test(
 			s,
 		) ||
-		// Transport-level: the request never reached a server that could judge it.
-		/ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|fetch failed|network error|terminated/i.test(
+		// Python SDK / transport-level transient errors.
+		/APIConnectionError|APITimeoutError|ReadTimeout|ConnectTimeout|RemoteProtocolError|RateLimitError|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|fetch failed|network error|terminated/i.test(
 			s,
 		)
 	)
@@ -373,6 +372,8 @@ export type Ctx = {
 	headRef: string
 	baseRef: string
 	author: string
+	/** True when the PR's head branch lives on a fork repository. */
+	isForkPr?: boolean
 	/** Tri-state, because line 2066 tests `is False` and null means "computing". */
 	mergeable: boolean | null
 	createdAt: unknown
@@ -386,7 +387,8 @@ export type Ctx = {
 }
 
 export const titleOf = (pr: any): string =>
-	(typeof pr?.title === "string" ? pr.title : "untitled").slice(0, TITLE_CAP)
+	typeof pr?.title === "string" && pr.title.length > 0 ? pr.title : "untitled"
+export const displayTitle = (title: string): string => title.slice(0, TITLE_CAP)
 export const strOf = (v: unknown): string => (typeof v === "string" ? v : "")
 
 /** `time.ctime()` (1850) in the Python's LOCAL time — an operator reads this

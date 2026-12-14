@@ -99,7 +99,7 @@ export function generateMetrics(dir: string): string {
 	const modelFailures: Record<string, number> = {}
 	for (const rec of records) {
 		const extra = rec._extra ?? {}
-		const cmd = (extra.command as string) ?? "unknown"
+		const cmd = String(extra.command ?? "").trim() || "unknown"
 		commandCounts[cmd] = (commandCounts[cmd] ?? 0) + 1
 		const msg = rec.message ?? ""
 		if (
@@ -107,23 +107,24 @@ export function generateMetrics(dir: string): string {
 			(msg.toLowerCase().includes("error") && rec.level?.name === "WARNING")
 		) {
 			failed++
-			const model = (extra.model as string) ?? "unknown"
+			const model = String(extra.model ?? "").trim() || "unknown"
 			modelFailures[model] = (modelFailures[model] ?? 0) + 1
 		} else {
 			success++
 		}
 	}
+	const esc = (v: string) => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")
 	lines.push(`pr_agent_requests_total{status="success"} ${success}`)
 	lines.push(`pr_agent_requests_total{status="failed"} ${failed}`)
 	lines.push("# HELP pr_agent_requests_by_command PR-Agent events by command")
 	lines.push("# TYPE pr_agent_requests_by_command counter")
 	for (const [cmd, cnt] of Object.entries(commandCounts).sort()) {
-		lines.push(`pr_agent_requests_by_command{command="${cmd}"} ${cnt}`)
+		lines.push(`pr_agent_requests_by_command{command="${esc(cmd)}"} ${cnt}`)
 	}
 	lines.push("# HELP pr_agent_model_failures PR-Agent model failures by model")
 	lines.push("# TYPE pr_agent_model_failures counter")
 	for (const [model, cnt] of Object.entries(modelFailures).sort()) {
-		lines.push(`pr_agent_model_failures{model="${model}"} ${cnt}`)
+		lines.push(`pr_agent_model_failures{model="${esc(model)}"} ${cnt}`)
 	}
 	return `${lines.join("\n")}\n`
 }

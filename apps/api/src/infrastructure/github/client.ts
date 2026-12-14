@@ -36,7 +36,6 @@ export class AppAuthClient {
 	private appAuth: ReturnType<typeof createAppAuth>
 	private appClient: Octokit
 	private token: string | null = null
-	private expiresAt = 0
 
 	constructor(
 		private cfg: Config,
@@ -79,28 +78,30 @@ export class AppAuthClient {
 					return this.token
 				}),
 			}),
-			throttle: {
-				enabled: true,
-				onRateLimit: () => true,
-				onSecondaryRateLimit: () => true,
-			},
 			request: { timeout: 20_000 },
 		})
 	}
 
+	private tokens?: Map<string, { token: string; expiresAt: number }>
+
 	/** Cached installation token for `owner/repo`, refreshed 60s before expiry. */
 	async installationToken(owner: string, repo: string): Promise<string> {
-		if (this.token && Date.now() < this.expiresAt - REFRESH_MARGIN_MS) {
-			return this.token
+		this.tokens ??= new Map()
+		const key = `${owner}/${repo}`.toLowerCase()
+		const cached = this.tokens.get(key)
+		if (cached && Date.now() < cached.expiresAt - REFRESH_MARGIN_MS) {
+			this.token = cached.token
+			return cached.token
 		}
 		const installationId = await this.discoverInstallationId(owner, repo)
 		if (installationId === null) {
 			throw new Error(`No GitHub App installation for ${owner}/${repo}`)
 		}
 		const auth = await this.appAuth({ type: "installation", installationId })
+		const expiresAt = new Date(auth.expiresAt).getTime()
+		this.tokens.set(key, { token: auth.token, expiresAt })
 		this.token = auth.token
-		this.expiresAt = new Date(auth.expiresAt).getTime()
-		return this.token
+		return auth.token
 	}
 
 	/** Resolve the installation id: repo-scoped lookup, then list-and-filter. */
@@ -113,15 +114,22 @@ export class AppAuthClient {
 			return (data as { id: number }).id
 		} catch {
 			// fall back to listing app installations and filtering by repo
+			const target = `${owner}/${repo}`.toLowerCase()
 			const { data } = await this.appClient.request("GET /app/installations", { per_page: 100 })
 			for (const inst of data as { id: number }[]) {
 				try {
-					const resp = await this.appClient.request("GET /installation/repositories", {
+					const { token } = await this.appAuth({ type: "installation", installationId: inst.id })
+					const instClient = new Octokit({
+						baseUrl: this.cfg.github.baseUrl,
+						auth: token,
+						request: { timeout: 20_000 },
+					})
+					const resp = await instClient.request("GET /installation/repositories", {
 						per_page: 100,
 					})
 					const found = (
 						resp.data as unknown as { repositories: { full_name?: string }[] }
-					).repositories.some((r) => r.full_name === `${owner}/${repo}`)
+					).repositories.some((r) => r.full_name?.toLowerCase() === target)
 					if (found) return inst.id
 				} catch {
 					// skip

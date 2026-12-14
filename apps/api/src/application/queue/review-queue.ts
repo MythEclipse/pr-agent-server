@@ -36,6 +36,8 @@ export interface ReviewQueueOptions {
 	concurrency?: number
 	run: (job: ReviewJob) => Promise<void>
 	log?: (m: string) => void
+	/** Called synchronously before pumping a newly queued job. */
+	onQueued?: (job: ReviewJob) => void
 }
 
 const keyOf = (job: ReviewJob): string => `${job.owner}/${job.repo}#${job.pr}`
@@ -44,6 +46,7 @@ export class ReviewQueue {
 	private readonly concurrency: number
 	private readonly run: (job: ReviewJob) => Promise<void>
 	private readonly log: (m: string) => void
+	private readonly onQueued?: (job: ReviewJob) => void
 	/** Jobs waiting for a free slot, in arrival order. */
 	private readonly pending: ReviewJob[] = []
 	/** Keys of every job queued or running; an entry clears when the job settles. */
@@ -70,6 +73,7 @@ export class ReviewQueue {
 		this.concurrency = Math.max(1, Math.floor(opts.concurrency ?? 1))
 		this.run = opts.run
 		this.log = opts.log ?? ((m: string) => console.error(m))
+		this.onQueued = opts.onQueued
 	}
 
 	/**
@@ -94,6 +98,7 @@ export class ReviewQueue {
 		}
 		this.inFlight.add(key)
 		this.pending.push({ ...job })
+		this.onQueued?.(job)
 		this.pump()
 		return "queued"
 	}

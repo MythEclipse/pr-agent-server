@@ -6,8 +6,12 @@ import { getModelTokenLimit } from "../../infrastructure/config/legacy-config.ts
 import { countTokens } from "../core/token.ts"
 import { extendPatch } from "./extend.ts"
 import { isGeneratedOrInvalidFile } from "./filter.ts"
-import type { EditType, FilePatchInfo } from "./hunk.ts"
-import { decoupleAndConvertToHunksWithLinesNumbers, handlePatchDeletions } from "./hunk.ts"
+import {
+	decoupleAndConvertToHunksWithLinesNumbers,
+	EditType,
+	type FilePatchInfo,
+	handlePatchDeletions,
+} from "./hunk.ts"
 import { sortFilesByMainLanguages } from "./multi.ts"
 
 export interface PrDiffResult {
@@ -93,9 +97,10 @@ export function getPrDiff(
 			file.headFile,
 			cfg,
 		)
-		const tokens = countTokens(extended)
+		const convertedExtended = decoupleAndConvertToHunksWithLinesNumbers(extended, file)
+		const tokens = countTokens(convertedExtended)
 		totalTokens += tokens
-		patchesExtended.push(extended)
+		patchesExtended.push(convertedExtended)
 	}
 
 	const maxTokensModel = getModelTokenLimit(model, cfg)
@@ -138,32 +143,41 @@ export function getPrDiff(
 	const maxTokensForLists = maxTokensModel - cfg.outputBufferHardThreshold
 	let currToken = totalTokensNew
 	let finalDiff = patches.join("\n")
+	const includedFilenames = new Set(
+		patches.map((p) => {
+			const m = /^## File: '([^']+)'/m.exec(p)
+			return m ? m[1] : ""
+		}),
+	)
 	const addedList: string[] = []
 	const modifiedList: string[] = []
-	const deletedList: string[] = []
-	const deltaTokens = 10
-	if (maxTokensForLists - currToken > deltaTokens) {
-		// NOTE: patches may be empty if even a single file exceeds the budget.
-		// In that case the Python version also returns just the lists (empty diff
-		// body), which is the expected edge behavior. We keep that.
+	const deletedList: string[] = [...deletedFiles]
+	for (const f of sortedFiles) {
+		if (f.editType === EditType.DELETED) {
+			if (!deletedList.includes(f.filename)) deletedList.push(f.filename)
+			continue
+		}
+		if (includedFilenames.has(f.filename)) continue
+		if (f.editType === EditType.ADDED) addedList.push(f.filename)
+		else modifiedList.push(f.filename)
 	}
-	const addedStr = clipTokens(ADDED_FILES_ + addedList.join("\n"), maxTokensForLists - currToken)
+	const addedStr = addedList.length
+		? clipTokens(ADDED_FILES_ + addedList.join("\n"), maxTokensForLists - currToken)
+		: ""
 	if (addedStr) {
 		finalDiff += `\n\n${addedStr}`
 		currToken += countTokens(addedStr) + 2
 	}
-	const modifiedStr = clipTokens(
-		MORE_MODIFIED_FILES_ + modifiedList.join("\n"),
-		maxTokensForLists - currToken,
-	)
+	const modifiedStr = modifiedList.length
+		? clipTokens(MORE_MODIFIED_FILES_ + modifiedList.join("\n"), maxTokensForLists - currToken)
+		: ""
 	if (modifiedStr) {
 		finalDiff += `\n\n${modifiedStr}`
 		currToken += countTokens(modifiedStr) + 2
 	}
-	const deletedStr = clipTokens(
-		DELETED_FILES_ + deletedList.join("\n"),
-		maxTokensForLists - currToken,
-	)
+	const deletedStr = deletedList.length
+		? clipTokens(DELETED_FILES_ + deletedList.join("\n"), maxTokensForLists - currToken)
+		: ""
 	if (deletedStr) finalDiff += `\n\n${deletedStr}`
 
 	return { diff: finalDiff, remainingFiles }

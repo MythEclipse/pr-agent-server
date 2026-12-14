@@ -3,9 +3,9 @@
 // A feature as a single file (skill §3.1) — it is still small enough that
 // promoting it to a folder with _components/ would be churn.
 
-import { useSuspenseQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Badge, STATUS_LABEL, STATUS_TONE } from "#/components/ui/badge.tsx"
 import { Button } from "#/components/ui/button.tsx"
 import { Card, CardContent } from "#/components/ui/card.tsx"
@@ -14,9 +14,14 @@ import { formatWhen } from "#/libs/format-when.ts"
 import { orpc } from "#/libs/orpc/client.ts"
 import { reviewKeys } from "./-apis/review-keys.ts"
 
+const VALID_STATUSES = new Set(["success", "failed", "running", "queued"])
+
 export const Route = createFileRoute("/_authenticated/reviews/")({
 	validateSearch: (search: Record<string, unknown>): { status?: string } => ({
-		status: typeof search.status === "string" ? search.status : undefined,
+		status:
+			typeof search.status === "string" && VALID_STATUSES.has(search.status)
+				? search.status
+				: undefined,
 	}),
 	component: ReviewsPage,
 })
@@ -49,18 +54,26 @@ function ReviewsPage() {
 	const navigate = useNavigate()
 	const { status } = Route.useSearch()
 	const [repoFilter, setRepoFilter] = useState("")
+	const [debouncedRepo, setDebouncedRepo] = useState("")
 	const [page, setPage] = useState(0)
+
+	useEffect(() => {
+		const timer = setTimeout(() => {
+			setDebouncedRepo(repoFilter.trim())
+		}, 250)
+		return () => clearTimeout(timer)
+	}, [repoFilter])
 
 	const input = {
 		status: (status || undefined) as never,
-		repo: repoFilter || undefined,
+		repo: debouncedRepo || undefined,
 		limit: PAGE_SIZE,
 		offset: page * PAGE_SIZE,
 	}
 
 	// Per-status counts, from the same table the list reads, so the header and
 	// the rows cannot disagree.
-	const { data: counts } = useSuspenseQuery(
+	const { data: counts, refetch: refetchCounts } = useSuspenseQuery(
 		orpc.review.counts.queryOptions({
 			queryKey: reviewKeys.counts(),
 			refetchInterval: COUNTS_POLL_MS,
@@ -68,26 +81,28 @@ function ReviewsPage() {
 	)
 	const live = (counts?.queued ?? 0) + (counts?.running ?? 0)
 
-	const { data, isFetching, refetch } = useSuspenseQuery(
+	const { data, isFetching, refetch } = useQuery(
 		orpc.review.list.queryOptions({
 			input,
 			queryKey: reviewKeys.list(input),
+			placeholderData: keepPreviousData,
 			// Only while something is actually in flight: an idle history page
 			// must not poll a database every 4 seconds forever.
 			refetchInterval: live > 0 ? LIVE_POLL_MS : false,
 		}),
 	)
 
-	// A query refetch, NOT `window.location.reload()`. A full reload re-downloads
-	// the SPA, drops the repo filter the operator was mid-way through typing, resets
-	// the page back to 1 and loses scroll position — for a button whose whole job is
-	// "fetch the same view again".
 	const onRefresh = (): void => {
 		void refetch()
+		void refetchCounts()
 	}
 
 	const rows = data?.rows ?? []
 	const total = data?.total ?? 0
+	const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+	useEffect(() => {
+		if (page >= totalPages) setPage(totalPages - 1)
+	}, [page, totalPages])
 
 	return (
 		<div className="flex flex-col gap-4">
@@ -125,7 +140,7 @@ function ReviewsPage() {
 				{STATUSES.map((s) => (
 					<Button
 						key={STATUS_LABEL[s] ?? "All"}
-						variant={status === s ? "default" : "outline"}
+						variant={(status ?? "") === s ? "default" : "outline"}
 						size="sm"
 						onClick={() => {
 							void navigate({ to: "/reviews", search: s ? { status: s } : {} })

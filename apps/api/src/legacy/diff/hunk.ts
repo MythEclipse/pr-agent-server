@@ -105,9 +105,9 @@ export function decoupleAndConvertToHunksWithLinesNumbers(
 	let prevHeaderLine = ""
 	let headerLine = ""
 
-	function flushHunk(isLast = false) {
+	function flushHunk() {
 		if (match && (newContentLines.length || oldContentLines.length)) {
-			if (!isLast) out += `\n${prevHeaderLine}\n`
+			out += `\n${prevHeaderLine}\n`
 			const isPlus = newContentLines.some((l) => l.startsWith("+"))
 			const isMinus = oldContentLines.some((l) => l.startsWith("-"))
 			if (isPlus || isMinus) {
@@ -153,7 +153,7 @@ export function decoupleAndConvertToHunksWithLinesNumbers(
 			oldContentLines.push(line)
 		}
 	}
-	flushHunk(true)
+	flushHunk()
 
 	return out.trimEnd()
 }

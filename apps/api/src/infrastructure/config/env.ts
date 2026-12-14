@@ -16,8 +16,16 @@ const envSchema = z.object({
 
 	/** better-auth (P4). */
 	BETTER_AUTH_SECRET: z.string().min(16, "use `openssl rand -hex 32`"),
-	BETTER_AUTH_URL: z.string().url().default("http://localhost:4023"),
-	WEB_ORIGIN: z.string().url().default("http://localhost:5173"),
+	BETTER_AUTH_URL: z
+		.string()
+		.url()
+		.transform((u) => u.replace(/\/+$/, ""))
+		.default("http://localhost:4023"),
+	WEB_ORIGIN: z
+		.string()
+		.url()
+		.transform((u) => u.replace(/\/+$/, ""))
+		.default("http://localhost:5173"),
 
 	/**
 	 * Google OAuth. Both halves must be present or the provider is absent — a

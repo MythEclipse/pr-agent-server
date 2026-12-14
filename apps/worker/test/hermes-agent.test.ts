@@ -563,4 +563,27 @@ describe("the agent's instruction boundary", () => {
 		expect(HERMES_ROOT_CANDIDATES[0]).toBe("/opt/hermes/hermes-agent")
 		expect(HERMES_ROOT_CANDIDATES).toContain("/home/code/.hermes/hermes-agent")
 	})
+
+	test("does not leak GH_TOKEN or GITHUB_WEBHOOK_SECRET into child env", async () => {
+		const h = harness(OK_RESULT)
+		process.env.PR_AGENT_HERMES_API_KEY = "k"
+		process.env.GH_TOKEN = "ghp-secret"
+		process.env.GITHUB_WEBHOOK_SECRET = "wh-secret"
+		try {
+			const c = new AgentClient({
+				spawn: h.spawn,
+				root: h.root,
+				python: "python3",
+				driver: "/driver.py",
+				isRoot: () => false,
+			})
+			await c.post("p", { workdir: h.workdir, label: "pr_7" })
+			expect(h.calls[0].env.GH_TOKEN).toBeUndefined()
+			expect(h.calls[0].env.GITHUB_WEBHOOK_SECRET).toBeUndefined()
+		} finally {
+			delete process.env.PR_AGENT_HERMES_API_KEY
+			delete process.env.GH_TOKEN
+			delete process.env.GITHUB_WEBHOOK_SECRET
+		}
+	})
 })

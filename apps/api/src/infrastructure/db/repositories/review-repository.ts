@@ -1,7 +1,7 @@
 // Drizzle adapter for ReviewRepository. Returns plain domain shapes; no
 // Drizzle type escapes this file (skill §5).
 
-import { and, count, desc, eq, inArray, isNull, lt, type SQL, sql } from "drizzle-orm"
+import { and, count, desc, eq, ilike, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm"
 import type { PgDatabase } from "drizzle-orm/pg-core"
 import type { TReviewStatus } from "../../../domain/review/review.ts"
 import type {
@@ -85,12 +85,17 @@ export function createReviewRepository<TDb extends TAnyPgDatabase>(db: TDb): Rev
 			const updated = await db
 				.update(reviews)
 				.set({ status: "running", startedAt, updatedAt: new Date() })
-				.where(eq(reviews.id, id))
+				.where(and(eq(reviews.id, id), eq(reviews.status, "queued")))
 				.returning()
 			return updated[0] ?? null
 		},
 
-		async markInterrupted(before: Date, message: string): Promise<number> {
+		async markInterrupted(
+			before: Date,
+			message: string,
+			statuses: TReviewStatus[] = ["queued", "running"],
+		): Promise<number> {
+			if (statuses.length === 0) return 0
 			// Queued rows have no start time: use creation time for their cutoff.
 			// Restrict recovery to live statuses so older terminal records with a
 			// missing finish time retain their recorded outcome.
@@ -104,7 +109,7 @@ export function createReviewRepository<TDb extends TAnyPgDatabase>(db: TDb): Rev
 				})
 				.where(
 					and(
-						inArray(reviews.status, ["queued", "running"]),
+						inArray(reviews.status, statuses),
 						isNull(reviews.finishedAt),
 						lt(sql`coalesce(${reviews.startedAt}, ${reviews.createdAt})`, before),
 					),
@@ -134,7 +139,14 @@ export function createReviewRepository<TDb extends TAnyPgDatabase>(db: TDb): Rev
 		async listReviews(filter: ReviewFilter): Promise<TReviewPage> {
 			const clauses: SQL[] = []
 			if (filter.owner !== undefined) clauses.push(eq(reviews.owner, filter.owner))
-			if (filter.repo !== undefined) clauses.push(eq(reviews.repo, filter.repo))
+			if (filter.repo !== undefined) {
+				const escaped = filter.repo.replace(/[\\%_]/g, "\\$&")
+				const pattern = `%${escaped}%`
+				const cond = ilike(sql`${reviews.owner} || '/' || ${reviews.repo}`, pattern)
+				const repoOnly = ilike(reviews.repo, pattern)
+				const repoFilter = filter.repo.includes("/") ? cond : (or(repoOnly, cond) ?? cond)
+				clauses.push(repoFilter)
+			}
 			if (filter.pr !== undefined) clauses.push(eq(reviews.pr, filter.pr))
 			if (filter.status !== undefined) clauses.push(eq(reviews.status, filter.status as never))
 			if (filter.kind !== undefined) clauses.push(eq(reviews.kind, filter.kind as never))

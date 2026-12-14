@@ -207,10 +207,9 @@ export function isValueNo(value: string): boolean {
 		.replace(/^[>\s*+-]+/gm, " ")
 		.trim()
 		.toLowerCase()
-	// The verdict is the first WORD: `no`/`none`/`n/a`/`na`. Anything after it
-	// is prose the model added, and must not be able to flip the reading.
-	const first = /^([a-z/]+)\b/.exec(v)?.[1]
-	return first === "no" || first === "none" || first === "n/a" || first === "na"
+	return /^(?:no(?:\s+(?:security\s+concerns?|key\s+issues?|major\s+issues?|issues?|relevant\s+tests?)(?:\s+(?:identified|detected|found))?)?|none(?:\s+of\s+the\s+above)?|n\/a|na)[.\s!]*$/i.test(
+		v,
+	)
 }
 
 export function expandMinuteSuffix(s: string): string {
