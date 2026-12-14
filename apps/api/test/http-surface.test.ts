@@ -25,10 +25,13 @@ import { createReviewRepository } from "../src/infrastructure/db/repositories/re
 import { startLegacyRoutes } from "../src/presentation/http/legacy-routes.ts"
 import { serveSpa } from "../src/presentation/http/spa.ts"
 import { buildContext } from "../src/presentation/orpc/context.ts"
+import { publicProcedure } from "../src/presentation/orpc/middleware.ts"
 import { buildRouter } from "../src/presentation/routers/index.ts"
+import { createTestDb } from "./helpers/test-db.ts"
 
 let dist: string
 let app: Hono
+let closeDb: (() => Promise<void>) | undefined
 
 beforeEach(async () => {
 	dist = mkdtempSync(join(tmpdir(), "http-surface-"))
@@ -73,7 +76,7 @@ beforeEach(async () => {
 		if (result.matched) return result.response
 		return c.json({ error: "not found" }, 404)
 	})
-	void close()
+	closeDb = close
 
 	// /api/docs — spec endpoint; the docs page render is covered by wiring.test.ts.
 	const spec = await new OpenAPIGenerator().generate(router, {
@@ -107,7 +110,8 @@ beforeEach(async () => {
 	app.notFound((c) => c.json({ error: "not found" }, 404))
 })
 
-afterEach(() => {
+afterEach(async () => {
+	await closeDb?.()
 	rmSync(dist, { recursive: true, force: true })
 })
 
@@ -134,6 +138,48 @@ describe("http surface — installed Hono major", () => {
 		expect(res.status).toBe(404)
 		expect(res.headers.get("content-type")).toBe("application/json")
 		expect(await res.json()).toEqual({ error: "not found" })
+	})
+
+	// Regression: a route that actually queries through `reviews`/`queueStore`
+	// must reach a live connection while the request is handled. If the store
+	// is closed before requests run (the old `void close()` placement), the
+	// query fails against a destroyed pool instead.
+	test("a /rpc handler querying through the repositories reaches a live connection", async () => {
+		const store = await createTestDb()
+		const reviews = createReviewRepository(store.db)
+		const queueStore = createQueueRepository(store.db)
+
+		const probe = {
+			ping: publicProcedure.handler(async ({ context }) => {
+				const row = await context.reviews.getReview(1)
+				const stats = await context.queueStore.stats()
+				return { found: !!row, pending: stats.pending }
+			}),
+		}
+
+		const probeApp = new Hono()
+		probeApp.all("/rpc/*", async (c: Context): Promise<Response> => {
+			const context = await buildContext(c.req.raw.headers, {
+				useCases: {} as never,
+				reviews,
+				queueStore,
+				queueStats: async () => ({}) as never,
+				resolveSession: async () => null,
+			})
+			const url = new URL(c.req.url)
+			url.pathname = url.pathname.replace(/^\/rpc/, "") || "/"
+			const result = await new RPCHandler(probe).handle(new Request(url, c.req.raw), { context })
+			if (result.matched) return result.response
+			return c.json({ error: "not found" }, 404)
+		})
+
+		const res = await probeApp.request("/rpc/ping", { method: "POST" })
+		expect(res.status).toBe(200)
+		expect(await res.json()).toEqual({
+			json: { found: false, pending: 0 },
+		})
+
+		await store.close()
 	})
 
 	test("/api/docs/spec returns the generated spec", async () => {
