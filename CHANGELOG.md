@@ -1,3 +1,11 @@
+## [1.14.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.4...v1.14.5) (2026-12-14)
+
+
+### Bug Fixes
+
+* auto-fix code quality ([697f316](https://github.com/MythEclipse/pr-agent-server/commit/697f3169d45af51d10e4ee86acf611198512fb68))
+* auto-fix code quality ([582354e](https://github.com/MythEclipse/pr-agent-server/commit/582354ed5dd7bda122ae7ba37455925800cf3bcf))
+
 ## [1.14.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.3...v1.14.4) (2026-12-13)
 
 
