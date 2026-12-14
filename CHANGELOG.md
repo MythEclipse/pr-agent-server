@@ -1,3 +1,10 @@
+# [1.15.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.5...v1.15.0) (2026-12-14)
+
+
+### Features
+
+* enhance CI triage and hygiene operations ([52fb5e7](https://github.com/MythEclipse/pr-agent-server/commit/52fb5e75ecbc1ee7acbb32ffd17e0a778b99784b))
+
 ## [1.14.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.14.4...v1.14.5) (2026-12-14)
 
 
