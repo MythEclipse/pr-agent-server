@@ -4,6 +4,8 @@ GitHub App server for **automated PR review + auto-merge** using a custom LLM
 endpoint (9router/Omniroute). Runtime is **Node + TypeScript**, deployed as a
 single compiled binary.
 
+**Live:** <https://pr-agent.asepharyana.my.id>
+
 ## Architecture
 
 ```
@@ -273,14 +275,14 @@ This repo publishes 3 image(s):
 
 | Package           | Image                                           |
 | ----------------- | ----------------------------------------------- |
-| `pr-agent-api`    | `ghcr.io/asepharyana/pr-agent-api:<version>`    |
-| `pr-agent-worker` | `ghcr.io/asepharyana/pr-agent-worker:<version>` |
-| `pr-agent-web`    | `ghcr.io/asepharyana/pr-agent-web:<version>`    |
+| `pr-agent-api`    | `ghcr.io/mytheclipse/pr-agent-api:<version>`    |
+| `pr-agent-worker` | `ghcr.io/mytheclipse/pr-agent-worker:<version>` |
+| `pr-agent-web`    | `ghcr.io/mytheclipse/pr-agent-web:<version>`    |
 
 Pull one without touching the registry UI:
 
 ```bash
-docker pull ghcr.io/asepharyana/<service>:<version>
+docker pull ghcr.io/mytheclipse/<service>:<version>
 ```
 
 ### Adding or removing an image
