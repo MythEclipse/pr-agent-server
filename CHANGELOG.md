@@ -1,3 +1,10 @@
+# [1.16.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.15.3...v1.16.0) (2026-12-18)
+
+
+### Features
+
+* **rebase:** implement waiting period before escalating Dependabot rebase requests ([a47542e](https://github.com/MythEclipse/pr-agent-server/commit/a47542ed21ead5b880e4c9e00ad474e680ef7bd8))
+
 ## [1.15.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.15.2...v1.15.3) (2026-12-18)
 
 
