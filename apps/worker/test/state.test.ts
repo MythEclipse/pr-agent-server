@@ -17,6 +17,7 @@ import {
 	markSkip,
 	markSkipNotified,
 	prEntry,
+	rebaseRequestedAt,
 	rebaseStepAt,
 	wasSkipNotified,
 } from "../src/state.ts"
@@ -240,5 +241,15 @@ describe("fix state", () => {
 		markRebaseStep(s, "o/r", 1, "sha1", "rebase")
 		expect(getSkipReason(s, "o/r", 1, "sha1")).toBeUndefined()
 		expect(alreadyFixed(s, "o/r", 1, "sha1")).toBe(false)
+	})
+
+	test("rebaseRequestedAt tracks the timestamp per head and clears when omitted", () => {
+		const s: any = {}
+		expect(rebaseRequestedAt(s, "o/r", 1, "sha1")).toBeUndefined()
+		markRebaseStep(s, "o/r", 1, "sha1", "rebase", undefined, 1_700_000_000)
+		expect(rebaseRequestedAt(s, "o/r", 1, "sha1")).toBe(1_700_000_000)
+		expect(rebaseRequestedAt(s, "o/r", 1, "sha2")).toBeUndefined()
+		markRebaseStep(s, "o/r", 1, "sha1", "recreate")
+		expect(rebaseRequestedAt(s, "o/r", 1, "sha1")).toBeUndefined()
 	})
 })

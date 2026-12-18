@@ -27,6 +27,7 @@ import {
 	markFixed,
 	markRebaseStep,
 	markSkip,
+	rebaseRequestedAt,
 	rebaseStepAt,
 } from "../state.ts"
 import { checkPrStillValid, killOrphanedAgent, runAiFix } from "./autofix.ts"
@@ -57,6 +58,7 @@ import {
 	closeUnrebasableBump,
 	REBASE_COMMENTS,
 	REBASE_LADDER,
+	REBASE_WAIT_SECONDS,
 	type RebaseStep,
 	requestDependabotRebase,
 } from "./rebase.ts"
@@ -137,9 +139,40 @@ export async function resolveConflict(
 	// first live attempt got, in public on ML-Tapi#4, "Sorry, only users with push
 	// access can use that command." So the PAT is preferred, and a 2xx from the App
 	// is reported as a request that may not be obeyed rather than as success.
-	if (c.author === "dependabot[bot]") {
+	const fixEntry = c.fixState[c.repo]?.[String(c.prNum)]
+	const editedByAgent = fixEntry?.sha === c.headSha && Number(fixEntry?.fix_commits ?? 0) > 0
+	const conflictRuns = conflictRunCount(c.fixState, c.repo, c.prNum, c.headSha)
+	const budgetRuns = budgetRunCount(c.fixState, c.repo, c.prNum, c.headSha)
+
+	if (
+		c.author === "dependabot[bot]" &&
+		!(
+			editedByAgent &&
+			AI_FIX_ENABLED &&
+			!c.isForkPr &&
+			conflictRuns < CONFLICT_ATTEMPT_CEILING &&
+			budgetRuns < AI_FIX_BUDGET_CEILING
+		)
+	) {
 		const reached = rebaseStepAt(c.fixState, c.repo, c.prNum, c.headSha)
-		const nextIdx = reached ? REBASE_LADDER.indexOf(reached as RebaseStep) + 1 : 0
+		if (reached && reached !== "close") {
+			const requestedAt = rebaseRequestedAt(c.fixState, c.repo, c.prNum, c.headSha)
+			if (requestedAt !== undefined) {
+				const elapsed = deps.now() - requestedAt
+				if (elapsed >= 0 && elapsed < REBASE_WAIT_SECONDS) {
+					const minsLeft = Math.max(1, Math.ceil((REBASE_WAIT_SECONDS - elapsed) / 60))
+					deps.report.push(
+						`   ⏳ Waiting for Dependabot to finish \`${REBASE_COMMENTS[reached as RebaseStep]}\` (~${minsLeft}m before escalating)`,
+					)
+					return
+				}
+			}
+		}
+		const nextIdx = reached
+			? REBASE_LADDER.indexOf(reached as RebaseStep) + 1
+			: editedByAgent
+				? REBASE_LADDER.indexOf("recreate")
+				: 0
 		if (nextIdx >= REBASE_LADDER.length) {
 			deps.report.push("   ⏭️  Dependabot recovery exhausted at this commit — manual review needed")
 			return
@@ -172,7 +205,7 @@ export async function resolveConflict(
 			)
 			const { status } = await closeUnrebasableBump(rebaseDeps, deps.api, c.token, c.repo, c.prNum)
 			if (status >= 200 && status < 300) {
-				markRebaseStep(c.fixState, c.repo, c.prNum, c.headSha, step)
+				markRebaseStep(c.fixState, c.repo, c.prNum, c.headSha, step, undefined, deps.now())
 				persist(deps, c.fixState)
 				deps.report.push("   ✅ Closed — Dependabot will open a fresh bump from the current config")
 				return
@@ -195,7 +228,7 @@ export async function resolveConflict(
 			step,
 		)
 		if (status >= 200 && status < 300) {
-			markRebaseStep(c.fixState, c.repo, c.prNum, c.headSha, step)
+			markRebaseStep(c.fixState, c.repo, c.prNum, c.headSha, step, undefined, deps.now())
 			persist(deps, c.fixState)
 			deps.report.push(
 				via === "pat"
@@ -219,7 +252,6 @@ export async function resolveConflict(
 	// whether re-asking is new information. It is deliberately not `alreadyFixed`:
 	// that records the AI-FIX phase, and a clean-tree no-op there says nothing
 	// about whether the branch still conflicts. See the doc comment above.
-	const conflictRuns = conflictRunCount(c.fixState, c.repo, c.prNum, c.headSha)
 	if (conflictRuns >= CONFLICT_ATTEMPT_CEILING) {
 		// NOT a `skip_reason`. A pin is enforced "until head SHA changes", and the
 		// whole point of this arm is that a deterministic conflict may need a
@@ -237,7 +269,6 @@ export async function resolveConflict(
 			deps.report.push("   ⏭️  Fork PR — skipping agent conflict resolution")
 			return
 		}
-		const budgetRuns = budgetRunCount(c.fixState, c.repo, c.prNum, c.headSha)
 		if (budgetRuns >= AI_FIX_BUDGET_CEILING) {
 			deps.report.push(
 				`   ⏭️  Conflict repair budget spent ${budgetRuns}× at this SHA — needs a human`,

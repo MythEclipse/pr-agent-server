@@ -80,6 +80,15 @@ export type RebaseStep = "rebase" | "recreate" | "close"
 /** The rungs, in order. `rebase_requested_sha`'s step is the index into this. */
 export const REBASE_LADDER: readonly RebaseStep[] = ["rebase", "recreate", "close"]
 
+/**
+ * Minimum time (seconds) to wait after posting `@dependabot rebase` or
+ * `@dependabot recreate` before escalating to the next rung. Dependabot jobs
+ * run asynchronously and often take more than one 5-minute worker tick;
+ * closing prematurely causes Dependabot to suppress future notifications for
+ * that release.
+ */
+export const REBASE_WAIT_SECONDS = 15 * 60
+
 /** The comment body each rung posts. Dependabot's own documented commands. */
 export const REBASE_COMMENTS: Record<RebaseStep, string> = {
 	rebase: "@dependabot rebase",

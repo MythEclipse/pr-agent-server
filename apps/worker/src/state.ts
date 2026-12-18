@@ -129,6 +129,7 @@ export interface PrEntry {
 	 */
 	rebase_requested_sha?: string
 	rebase_step?: string
+	rebase_requested_at?: number
 	/**
 	 * Conflict-resolution runs at `conflict_sha` that ended WITHOUT pushing a
 	 * commit — i.e. runs that resolved nothing.
@@ -653,6 +654,22 @@ export function rebaseStepAt(
 	return entry.rebase_requested_sha === headSha ? entry.rebase_step : undefined
 }
 
+/**
+ * Unix epoch seconds when the current `rebase_step` was requested at `headSha`,
+ * or `undefined` if not recorded.
+ */
+export function rebaseRequestedAt(
+	state: FixState,
+	repo: string,
+	pr: number | string,
+	headSha: string,
+): number | undefined {
+	const entry = prEntry(state, repo, pr)
+	if (entry.rebase_requested_sha !== headSha) return undefined
+	const ts = entry.rebase_requested_at
+	return typeof ts === "number" && Number.isFinite(ts) ? ts : undefined
+}
+
 /** Record the rung the ladder reached at this head. */
 export function markRebaseStep(
 	state: FixState,
@@ -661,10 +678,16 @@ export function markRebaseStep(
 	headSha: string,
 	step: string,
 	file?: string,
+	nowSec?: number,
 ): PrEntry {
 	const entry = prEntry(state, repo, pr)
 	entry.rebase_requested_sha = headSha
 	entry.rebase_step = step
+	if (typeof nowSec === "number" && Number.isFinite(nowSec)) {
+		entry.rebase_requested_at = nowSec
+	} else {
+		delete entry.rebase_requested_at
+	}
 	if (file !== undefined) saveFixState(file, state)
 	return entry
 }

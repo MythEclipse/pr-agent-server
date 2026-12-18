@@ -1610,6 +1610,119 @@ describe("a conflicted Dependabot bump requests a rebase instead of the agent", 
 		expect(h.agentPosts).toHaveLength(1)
 		expect(h.lines).toContain("   🤖 Asking Hermes Agent to resolve merge conflicts…")
 	})
+
+	test("waits for REBASE_WAIT_SECONDS before escalating from recreate to close", async () => {
+		const pr = conflictedBump()
+		const t0 = 1_700_000_000
+		const h = harness({
+			prs: [pr],
+			comments: [NO_CODE_MARKER],
+			pullReply: dirtyReply(),
+			nowSec: t0 + 300, // 5 minutes after recreate — still inside 15m grace window
+			fixState: {
+				[REPO]: {
+					[String(PR_NUM)]: {
+						rebase_requested_sha: HEAD,
+						rebase_step: "recreate",
+						rebase_requested_at: t0,
+					},
+				},
+			},
+		})
+
+		await processPr(h.deps, { token: "install-token", repo: REPO, pr })
+
+		expect(closes(h.calls)).toHaveLength(0)
+		expect(commentsPosted(h.calls)).toHaveLength(0)
+		expect(
+			h.lines.some((l) => l.includes("Waiting for Dependabot to finish `@dependabot recreate`")),
+		).toBe(true)
+		expect(h.fixState[REPO][String(PR_NUM)].rebase_step).toBe("recreate")
+	})
+
+	test("escalates from recreate to close once REBASE_WAIT_SECONDS has elapsed", async () => {
+		const pr = conflictedBump()
+		const t0 = 1_700_000_000
+		const h = harness({
+			prs: [pr],
+			comments: [NO_CODE_MARKER],
+			pullReply: dirtyReply(),
+			nowSec: t0 + 15 * 60,
+			fixState: {
+				[REPO]: {
+					[String(PR_NUM)]: {
+						rebase_requested_sha: HEAD,
+						rebase_step: "recreate",
+						rebase_requested_at: t0,
+					},
+				},
+			},
+		})
+
+		await processPr(h.deps, { token: "install-token", repo: REPO, pr })
+
+		expect(closes(h.calls)).toHaveLength(1)
+		expect(h.fixState[REPO][String(PR_NUM)].rebase_step).toBe("close")
+	})
+
+	test("agent-edited dependabot PR routes to Hermes Agent instead of @dependabot rebase", async () => {
+		const pr = conflictedBump()
+		const h = harness({
+			prs: [pr],
+			comments: [reviewComment(SAFE_REVIEW)],
+			checkRuns: [
+				{
+					name: "verify",
+					status: "completed",
+					conclusion: "success",
+					app: { slug: "github-actions" },
+				},
+			],
+			pullReply: dirtyReply(),
+			fixState: {
+				[REPO]: {
+					[String(PR_NUM)]: { sha: HEAD, fix_commits: 1 },
+				},
+			},
+		})
+
+		await processPr(h.deps, { token: "install-token", repo: REPO, pr })
+
+		expect(commentsPosted(h.calls)).toHaveLength(0)
+		expect(closes(h.calls)).toHaveLength(0)
+		expect(h.agentPosts).toHaveLength(1)
+		expect(h.lines).toContain("   🤖 Asking Hermes Agent to resolve merge conflicts…")
+	})
+
+	test("agent-edited dependabot PR with exhausted conflict runs falls back to @dependabot recreate", async () => {
+		const pr = conflictedBump()
+		const h = harness({
+			prs: [pr],
+			comments: [reviewComment(SAFE_REVIEW)],
+			checkRuns: [
+				{
+					name: "verify",
+					status: "completed",
+					conclusion: "success",
+					app: { slug: "github-actions" },
+				},
+			],
+			pullReply: dirtyReply(),
+			fixState: {
+				[REPO]: {
+					[String(PR_NUM)]: { sha: HEAD, fix_commits: 1, conflict_sha: HEAD, conflict_runs: 2 },
+				},
+			},
+		})
+
+		await processPr(h.deps, { token: "install-token", repo: REPO, pr })
+
+		const posted = commentsPosted(h.calls)
+		expect(posted).toHaveLength(1)
+		expect(posted[0].json).toEqual({ body: "@dependabot recreate" })
+		expect(h.agentPosts).toHaveLength(0)
+		expect(h.fixState[REPO][String(PR_NUM)].rebase_step).toBe("recreate")
+	})
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
