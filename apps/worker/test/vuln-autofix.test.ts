@@ -1588,6 +1588,92 @@ describe("runVulnAutofix", () => {
 		expect(h.execCalls[2]).toEqual(["cargo", "update", "-p", "tokio-tungstenite"])
 	})
 
+	it("a parent move that is itself ambiguous is disambiguated per locked spec", async () => {
+		// Measured on GMW: the parent escalation `cargo update -p tokio-tungstenite`
+		// fails too, because Cargo.lock resolves 0.21.0 AND 0.29.0. The old
+		// escalation stopped at that ambiguity and reported it as the blocked
+		// reason without moving anything. Each locked spec named by cargo's own
+		// help block is retried; the "vulnerable still resolved" gate below then
+		// decides the verdict.
+		const plan: VulnFixPlan = {
+			repo: "o/r",
+			ecosystem: "rust",
+			manifestPath: "Cargo.lock",
+			directory: "/",
+			packageName: "rustls",
+			patchedVersion: "0.23.46",
+			severity: "high",
+			alertNumbers: [1],
+			ghsaIds: ["GHSA-aaaa-bbbb-cccc"],
+			transitive: true,
+			vulnerableRange: "<0.23.46",
+		}
+		const workdir = `/tmp/pr-queue-work/_vuln_o_r_${vulnBranchName(plan).replace("fix/vuln-", "")}`
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						"error: specification `rustls` is ambiguous\n" +
+						"help: re-run this command with one of the following specifications\n" +
+						"  rustls@0.22.4\n  rustls@0.23.49\n",
+				},
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						'error: failed to select a version for the requirement `rustls = "^0.22.0"`\n' +
+						"candidate versions found which didn't match: 0.23.46\n" +
+						"required by package `tokio-tungstenite v0.21.0`\n",
+				},
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						"error: specification `tokio-tungstenite` is ambiguous\n" +
+						"help: re-run this command with one of the following specifications\n" +
+						"  tokio-tungstenite@0.21.0\n  tokio-tungstenite@0.29.0\n",
+				},
+				{ code: 0, stdout: "", stderr: "" },
+				{ code: 0, stdout: "", stderr: "" },
+			],
+			diffSequence: [""],
+			// The parent moves succeed but the lock still carries 0.22.4 — the
+			// tokio-tungstenite 0.21 line cannot reach 0.23.x, so the honest
+			// verdict is blocked upstream, not an opened PR.
+			keepVulnerableLock: true,
+			files: {
+				[`${workdir}/Cargo.lock`]:
+					'[[package]]\nname = "rustls"\nversion = "0.22.4"\n\n[[package]]\nname = "rustls"\nversion = "0.23.49"\n',
+			},
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		expect(h.execCalls[2]).toEqual(["cargo", "update", "-p", "tokio-tungstenite"])
+		expect(h.execCalls[3]).toEqual(["cargo", "update", "-p", "tokio-tungstenite@0.21.0"])
+		expect(h.execCalls[4]).toEqual(["cargo", "update", "-p", "tokio-tungstenite@0.29.0"])
+		expect(summary.blockedUpstream).toBe(1)
+		expect(summary.failed).toBe(0)
+		expect(summary.opened).toBe(0)
+		expect(h.lines.join("\n")).not.toContain("ambiguous")
+	})
+
 	it("an ambiguous cargo lockfile whose copies are ALL already patched is alreadyPatched, not failed", async () => {
 		// Cargo names both copies in its help block, but neither is below the
 		// patch — the advisory is stale. The old flow fell through to

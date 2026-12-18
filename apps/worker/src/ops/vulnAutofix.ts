@@ -45,7 +45,7 @@
  */
 
 import { createHash } from "node:crypto"
-import type { GitRunner } from "../git.ts"
+import type { GitResult, GitRunner } from "../git.ts"
 import { pushRef } from "../git.ts"
 import {
 	clonePr,
@@ -917,6 +917,44 @@ export function cargoVulnerableSpec(
 }
 
 /**
+ * Move a cargo PARENT crate, disambiguating when the lockfile holds more than
+ * one copy of it.
+ *
+ * MEASURED on MythEclipse/GMW: the parent escalation for rustls is
+ * `cargo update -p tokio-tungstenite`, but Cargo.lock resolves both
+ * tokio-tungstenite@0.21.0 and tokio-tungstenite@0.29.0, so cargo refuses with
+ * "specification `tokio-tungstenite` is ambiguous" and moves NOTHING. The same
+ * happens for `cargo update -p rustls` (0.22.4 and 0.23.49 locked). The
+ * ambiguous form names the locked specs in its help block; retry each one so
+ * the escalation actually moves the parent, and let the caller's
+ * "vulnerable still resolved" gate decide whether the patch was reached —
+ * instead of reporting the ambiguity itself as the blocked reason.
+ */
+export function moveCargoParent(
+	exec: ProcRunner,
+	parent: string,
+	cwd: string,
+	timeoutSec: number,
+): GitResult {
+	const r = exec(["cargo", "update", "-p", parent], cwd, timeoutSec)
+	if (r.code !== 0 && CARGO_AMBIGUOUS.test(`${r.stderr}${r.stdout}`)) {
+		const specs = cargoSpecsIn(`${r.stderr}${r.stdout}`, parent)
+		if (specs.length > 0) {
+			let failed: GitResult | null = null
+			for (const spec of specs) {
+				const retry = exec(["cargo", "update", "-p", spec], cwd, timeoutSec)
+				if (retry.code !== 0) {
+					failed = retry
+					break
+				}
+			}
+			return failed ?? { code: 0, stdout: "", stderr: "" }
+		}
+	}
+	return r
+}
+
+/**
  * A short, stable discriminator for a plan's MANIFEST, or "" for the legacy case.
  *
  * THE UNIT OF WORK IS `(manifest, package)`, so the branch must identify the
@@ -1545,7 +1583,7 @@ async function applyPlan(
 		if (/failed to select a version for the requirement/.test(why) && file === "cargo.lock") {
 			const parent = /required by package `([A-Za-z0-9_.-]+) v/.exec(why)?.[1]
 			if (parent !== undefined && parent !== plan.packageName) {
-				updated = exec(["cargo", "update", "-p", parent], cwd, UPDATE_TIMEOUT_SEC)
+				updated = moveCargoParent(exec, parent, cwd, UPDATE_TIMEOUT_SEC)
 				if (updated.code !== 0) {
 					workdirs.remove(workdir)
 					const failWhy = reportable((updated.stderr || updated.stdout || "").trim())
@@ -1640,7 +1678,7 @@ async function applyPlan(
 						// and let the checks below decide whether the patch was
 						// reached. Reporting blockedUpstream straight away skipped the
 						// one deterministic command that can reach it.
-						updated = exec(["cargo", "update", "-p", parent], cwd, UPDATE_TIMEOUT_SEC)
+						updated = moveCargoParent(exec, parent, cwd, UPDATE_TIMEOUT_SEC)
 						if (updated.code !== 0) {
 							workdirs.remove(workdir)
 							const failWhy = reportable((updated.stderr || updated.stdout || "").trim())
