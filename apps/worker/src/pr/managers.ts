@@ -72,13 +72,15 @@ export type PackageManager = {
  *   go        `go mod tidy -diff`               `go mod tidy`
  *   composer  `composer validate`               `composer update --lock`
  *   bundler   `bundle install --frozen`         `bundle lock`
+ *   cargo     `cargo metadata --locked`         `cargo update -p <changed crate>`
  *
- * A TOOLCHAIN IS ONLY LISTED WHEN ITS RE-RESOLVE IS NARROW. `cargo` is absent
- * on purpose: the only way to make Cargo re-resolve is `cargo update`, which
- * moves every dependency in the graph — thousands of lines a reviewer never
- * asked for, on a PR that was supposed to change one version. A Cargo bump that
- * does not resolve is a real conflict and belongs to the agent, which can read
- * the error and edit the manifest.
+ * A TOOLCHAIN IS ONLY LISTED WHEN ITS RE-RESOLVE IS NARROW. `cargo` was
+ * absent on purpose while the only candidate was bare `cargo update`, which
+ * moves every dependency in the graph. It is now listed with a narrow
+ * re-resolve: `./relock` derives the crates whose requirement changed in the
+ * PR's Cargo.toml diff and runs `cargo update -p <name>` for each, so a Cargo
+ * bump that does not resolve deterministically falls through to the agent
+ * instead of rewriting the whole lockfile.
  *
  * YARN IS v1 AND v2+ AT ONCE. `--frozen-lockfile` is the v1 spelling and
  * `--immutable` is the Berry one; each major treats the other's flag as a
@@ -198,6 +200,23 @@ export const PACKAGE_MANAGERS: readonly PackageManager[] = [
 		commitMessage: "chore: sync Gemfile.lock after dependabot bump",
 		frozenTimeoutSec: 180,
 		syncTimeoutSec: 180,
+	},
+	{
+		id: "cargo",
+		label: "cargo",
+		lockfiles: ["Cargo.lock"],
+		// `cargo metadata --locked` fails exactly when Cargo.lock is stale
+		// against the manifests — the condition CI's `--locked` build hits —
+		// without compiling anything.
+		frozenInstall: ["cargo", "metadata", "--locked", "--format-version", "1"],
+		// NEVER run as-is: bare `cargo update` moves the whole graph. The cargo
+		// branch in ./relock derives the bumped crates from the PR's Cargo.toml
+		// diff and runs `cargo update -p <name>` for each.
+		syncInstall: ["cargo", "update"],
+		managed: ["Cargo.lock"],
+		commitMessage: "chore: sync Cargo.lock after dependabot bump",
+		frozenTimeoutSec: 300,
+		syncTimeoutSec: 300,
 	},
 ]
 

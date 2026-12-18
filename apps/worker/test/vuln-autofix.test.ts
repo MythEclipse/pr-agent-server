@@ -1535,6 +1535,117 @@ describe("runVulnAutofix", () => {
 		])
 	})
 
+	it("an ambiguous retry that names a PARENT is escalated with `cargo update -p <parent>`", async () => {
+		// The follow-on measured on GMW: `cargo update -p rustls@0.22.4
+		// --precise 0.23.46` is refused because `tokio-tungstenite 0.21` pins
+		// `rustls ^0.22`. The plain-name arm already escalated to moving the
+		// parent; the ambiguous arm used to stop at "blocked upstream" without
+		// trying it, so a parent that HAS a release allowing the patch was
+		// never moved and the fix was reported as impossible.
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						"error: specification `rustls` is ambiguous\n" +
+						"help: re-run this command with one of the following specifications\n" +
+						"  rustls@0.22.4\n  rustls@0.23.49\n",
+				},
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						'error: failed to select a version for the requirement `rustls = "^0.22.0"`\n' +
+						"candidate versions found which didn't match: 0.23.46\n" +
+						"required by package `tokio-tungstenite v0.21.0`\n",
+				},
+				// The parent move succeeds and reaches the patch.
+				{ code: 0, stdout: "", stderr: "" },
+			],
+			diff: " M Cargo.lock\n",
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		expect(summary.failed).toBe(0)
+		expect(summary.blockedUpstream).toBe(0)
+		expect(summary.opened).toBe(1)
+		expect(h.execCalls[2]).toEqual(["cargo", "update", "-p", "tokio-tungstenite"])
+	})
+
+	it("an ambiguous cargo lockfile whose copies are ALL already patched is alreadyPatched, not failed", async () => {
+		// Cargo names both copies in its help block, but neither is below the
+		// patch — the advisory is stale. The old flow fell through to
+		// `failed` because no vulnerable spec was found, so `--fix-vulns`
+		// exited 1 over an advisory that needed no work.
+		const plan: VulnFixPlan = {
+			repo: "o/r",
+			ecosystem: "rust",
+			manifestPath: "Cargo.lock",
+			directory: "/",
+			packageName: "rustls",
+			patchedVersion: "0.23.46",
+			severity: "high",
+			alertNumbers: [1],
+			ghsaIds: ["GHSA-aaaa-bbbb-cccc"],
+			transitive: true,
+			vulnerableRange: "<0.23.46",
+		}
+		const workdir = `/tmp/pr-queue-work/_vuln_o_r_${vulnBranchName(plan).replace("fix/vuln-", "")}`
+		const h = harness({
+			alerts: [
+				alert({
+					number: 1,
+					dependency: {
+						package: { ecosystem: "rust", name: "rustls" },
+						manifest_path: "Cargo.lock",
+					},
+					security_vulnerability: {
+						package: { ecosystem: "rust", name: "rustls" },
+						severity: "high",
+						vulnerable_version_range: "<0.23.46",
+						first_patched_version: { identifier: "0.23.46" },
+					},
+				}),
+			],
+			execResults: [
+				{
+					code: 101,
+					stdout: "",
+					stderr:
+						"error: specification `rustls` is ambiguous\n" +
+						"help: re-run this command with one of the following specifications\n" +
+						"  rustls@0.23.46\n  rustls@0.23.49\n",
+				},
+			],
+			files: {
+				[`${workdir}/Cargo.lock`]:
+					'[[package]]\nname = "rustls"\nversion = "0.23.46"\n\n[[package]]\nname = "rustls"\nversion = "0.23.49"\n',
+			},
+		})
+		const summary = await runVulnAutofix(h.deps, { token: "tok", repos: ["o/r"] })
+
+		expect(summary.alreadyPatched).toBe(1)
+		expect(summary.failed).toBe(0)
+		expect(summary.blockedUpstream).toBe(0)
+		expect(summary.opened).toBe(0)
+	})
+
 	it("a disambiguated cargo retry refused by a PARENT is blocked upstream, not failed", async () => {
 		// The follow-on measured on the same repo: retrying with the vulnerable
 		// line's spec is refused because `tokio-tungstenite 0.21` pins
@@ -1604,6 +1715,9 @@ describe("runVulnAutofix", () => {
 		expect(summary.manual).toBe(0)
 		expect(summary.opened).toBe(0)
 		expect(h.gitCalls.some((c) => c[0] === "push")).toBe(false)
+		// The parent escalation was ATTEMPTED — that is the change; the refusal
+		// of the parent move is what lands the plan in blockedUpstream.
+		expect(h.execCalls[2]).toEqual(["cargo", "update", "-p", "tokio-tungstenite"])
 		const out = h.lines.join("\n")
 		expect(out).toContain("blocked upstream")
 		expect(out).toContain("rustls@0.22.4")

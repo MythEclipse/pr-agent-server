@@ -131,6 +131,20 @@ export interface PrEntry {
 	rebase_step?: string
 	rebase_requested_at?: number
 	/**
+	 * Consecutive FAILED requests for one rung at one head, and which rung/head
+	 * they belong to.
+	 *
+	 * WHY. A non-2xx answer (a 403 from an App without push access, a deleted
+	 * dependabot.yml lane, a GitHub outage) left `rebase_step` untouched, so the
+	 * next tick re-asked the SAME rung and the ladder never advanced. A
+	 * deterministic refusal therefore looped forever with no end state. Counting
+	 * the failures lets the resolver treat a rung as spent after
+	 * `REBASE_MAX_FAILURES` tries and escalate, so the ladder always terminates.
+	 */
+	rebase_fail_sha?: string
+	rebase_fail_step?: string
+	rebase_fail_count?: number
+	/**
 	 * Conflict-resolution runs at `conflict_sha` that ended WITHOUT pushing a
 	 * commit — i.e. runs that resolved nothing.
 	 *
@@ -683,6 +697,10 @@ export function markRebaseStep(
 	const entry = prEntry(state, repo, pr)
 	entry.rebase_requested_sha = headSha
 	entry.rebase_step = step
+	// A rung that was reached ends the failure streak for the rung it replaced.
+	delete entry.rebase_fail_sha
+	delete entry.rebase_fail_step
+	delete entry.rebase_fail_count
 	if (typeof nowSec === "number" && Number.isFinite(nowSec)) {
 		entry.rebase_requested_at = nowSec
 	} else {
@@ -690,4 +708,28 @@ export function markRebaseStep(
 	}
 	if (file !== undefined) saveFixState(file, state)
 	return entry
+}
+
+/**
+ * Count one FAILED request for `step` at `headSha`, returning the streak.
+ *
+ * Keyed on (head, step) so a moved head or a new rung starts from zero — the
+ * same identity `rebaseStepAt` uses. `markRebaseStep` clears the streak when a
+ * rung is actually reached.
+ */
+export function bumpRebaseFailure(
+	state: FixState,
+	repo: string,
+	pr: number | string,
+	headSha: string,
+	step: string,
+): number {
+	const entry = prEntry(state, repo, pr)
+	if (entry.rebase_fail_sha !== headSha || entry.rebase_fail_step !== step) {
+		entry.rebase_fail_sha = headSha
+		entry.rebase_fail_step = step
+		entry.rebase_fail_count = 0
+	}
+	entry.rebase_fail_count = Number(entry.rebase_fail_count ?? 0) + 1
+	return entry.rebase_fail_count
 }

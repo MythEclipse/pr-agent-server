@@ -19,8 +19,15 @@
  * toolchains' asymmetries; every other row takes the stricter default.
  */
 
-import { tail } from "../git.ts"
-import { clonePr, head, type LockfixDeps, reportable, TMP_BASE } from "./lockfix.ts"
+import { type GitResult, type GitRunner, tail } from "../git.ts"
+import {
+	clonePr,
+	head,
+	type LockfixDeps,
+	type ProcRunner,
+	reportable,
+	TMP_BASE,
+} from "./lockfix.ts"
 import {
 	type PackageManager,
 	packageManagerById,
@@ -143,6 +150,118 @@ const workdirInfix = (pm: PackageManager): string => (pm.id === "uv" ? "lockfix"
 /** The merge-conflict summary, which does not name a toolchain. */
 const conflictSummary = (baseRef: string): string => `merge conflict with ${baseRef}`
 
+// ── Cargo: the narrow re-resolve ─────────────────────────────────────────────
+
+/** What a cargo repair moves: where cargo runs, which lockfile to stage, and
+ *  which crates changed in the PR's manifests. */
+export type CargoTarget = { cwd: string; lockPath: string; packages: string[] }
+
+/** Section names in Cargo.toml whose keys are dependency names. */
+const CARGO_DEP_SECTION =
+	/^(?:dependencies|dev-dependencies|build-dependencies|workspace\.dependencies|target\..+\.(?:dependencies|dev-dependencies|build-dependencies))$/
+
+/**
+ * The dependency names declared in a Cargo.toml.
+ *
+ * Reads only the dependency tables — a `name = "foo"` under `[package]` is the
+ * crate's own name, never a dependency, and bumping it would be wrong.
+ */
+export function cargoDependencyNames(toml: string): Set<string> {
+	const out = new Set<string>()
+	let section = ""
+	for (const raw of toml.split("\n")) {
+		const line = raw.replace(/#.*$/, "").trim()
+		const header = /^\[([^\]]+)\]$/.exec(line)
+		if (header?.[1] !== undefined) {
+			section = header[1].trim()
+			// `[dependencies.foo]` / `[workspace.dependencies.foo]` / `[target.*.dependencies.foo]`
+			const table =
+				/^(?:.+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$/.exec(
+					section,
+				)
+			if (table?.[1]) out.add(table[1])
+			continue
+		}
+		if (!CARGO_DEP_SECTION.test(section)) continue
+		const key = /^([A-Za-z0-9_-]+)\s*=/.exec(line)?.[1]
+		if (key) out.add(key)
+	}
+	return out
+}
+
+/** The `name@version` specs cargo prints when `-p <name>` is ambiguous. */
+function cargoAmbiguousSpecs(output: string, name: string): string[] {
+	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+	const re = new RegExp(`^\\s*${escaped}@(\\d[^\\s,;]*)\\s*$`, "gm")
+	const out: string[] = []
+	for (const m of output.matchAll(re)) {
+		const v = m[1]
+		if (v && !out.includes(`${name}@${v}`)) out.push(`${name}@${v}`)
+	}
+	return out
+}
+
+/**
+ * What the cargo repair should move, derived from the PR's own diff.
+ *
+ * `cargo update` without `-p` re-resolves the whole graph (the reason the row
+ * used to be left out). The narrow equivalent is `cargo update -p <name>` for
+ * each crate whose requirement line changed in a Cargo.toml on this branch —
+ * exactly the crate Dependabot bumped. Returns null when there is no
+ * Cargo.lock or no changed dependency, so the caller reports why instead of
+ * running a whole-graph update.
+ */
+export function cargoTarget(run: GitRunner, workdir: string, baseRef: string): CargoTarget | null {
+	const listed = run(
+		["ls-files", "--", "Cargo.lock", ":(glob)**/Cargo.lock"],
+		workdir,
+		DIFF_TIMEOUT_SEC,
+	)
+	const lockPath = changedPaths(listed.stdout).find((p) => pathBasename(p) === "Cargo.lock")
+	if (!lockPath) return null
+	const dir = lockPath.includes("/") ? lockPath.slice(0, lockPath.lastIndexOf("/")) : ""
+	const cwd = dir ? `${workdir}/${dir}` : workdir
+	const packages: string[] = []
+	const names = run(["diff", "--name-only", `origin/${baseRef}`], workdir, DIFF_TIMEOUT_SEC)
+	for (const manifest of changedPaths(names.stdout).filter(
+		(p) => pathBasename(p) === "Cargo.toml",
+	)) {
+		const shown = run(["show", `HEAD:${manifest}`], workdir, DIFF_TIMEOUT_SEC)
+		const declared = cargoDependencyNames(shown.stdout)
+		const diff = run(
+			["diff", "--unified=0", `origin/${baseRef}`, "--", manifest],
+			workdir,
+			DIFF_TIMEOUT_SEC,
+		)
+		for (const line of diff.stdout.split("\n")) {
+			if (!line.startsWith("+") || line.startsWith("+++")) continue
+			const key = /^\+\s*([A-Za-z0-9_-]+)\s*=/.exec(line)?.[1]
+			if (key && declared.has(key) && !packages.includes(key)) packages.push(key)
+		}
+	}
+	return packages.length > 0 ? { cwd, lockPath, packages } : null
+}
+
+/** Run the narrow cargo updates; returns an error detail or null on success. */
+function runCargoUpdate(exec: ProcRunner, target: CargoTarget, timeoutSec: number): string | null {
+	const failDetail = (r: GitResult): string =>
+		head(tail(reportable(r.stderr || r.stdout), STDERR_TAIL), DETAIL)
+	for (const name of target.packages) {
+		let r = exec(["cargo", "update", "-p", name], target.cwd, timeoutSec)
+		if (r.code !== 0 && /is ambiguous/i.test(`${r.stderr}${r.stdout}`)) {
+			const specs = cargoAmbiguousSpecs(`${r.stderr}${r.stdout}`, name)
+			if (specs.length === 0) return failDetail(r)
+			for (const spec of specs) {
+				const retry = exec(["cargo", "update", "-p", spec], target.cwd, timeoutSec)
+				if (retry.code !== 0) return failDetail(retry)
+			}
+			r = { code: 0, stdout: "", stderr: "" }
+		}
+		if (r.code !== 0) return failDetail(r)
+	}
+	return null
+}
+
 /**
  * Re-resolve `pm`'s lockfile on the PR branch and push it, or report why not.
  *
@@ -207,19 +326,38 @@ export async function fixLockfile(
 		return fail(conflictSummary(baseRef)) // Python 667, 753
 	}
 
+	// CARGO: NARROW BY CONSTRUCTION. Bare `cargo update` moves the whole graph,
+	// which is why this row used to be left out of the table. The narrow
+	// equivalent is `cargo update -p <name>` for each crate whose requirement
+	// changed in the PR's Cargo.toml diff — derived from the clone, never
+	// guessed — and it runs in the directory that holds Cargo.lock so nested
+	// workspace members work too. Computed before the probe because the probe
+	// must run in that same directory.
+	const cargo = pm.id === "cargo" ? cargoTarget(run, workdir, baseRef) : null
+	if (pm.id === "cargo" && cargo === null) {
+		return fail(
+			"cargo: no Cargo.lock or no changed dependency requirement in the PR's Cargo.toml — nothing narrow to update",
+		)
+	}
+
 	// The frozen install is the DIAGNOSIS where the shape asks for it: a pass means
 	// the lockfile was never the problem, so nothing is re-resolved or pushed.
 	if (shape.probeFirst) {
-		const frozen = exec(pm.frozenInstall.slice(), workdir, pm.frozenTimeoutSec)
+		const frozen = exec(pm.frozenInstall.slice(), cargo?.cwd ?? workdir, pm.frozenTimeoutSec)
 		if (frozen.code === 0) return fail(alreadyConsistent(pm)) // Python 759
 	}
 
-	const sync = exec(pm.syncInstall.slice(), workdir, pm.syncTimeoutSec)
-	if (sync.code !== 0) {
-		// Python 764-766: tail 300, THEN head 100 of that tail.
-		return fail(
-			`${syncFailedLabel(pm)}: ${head(tail(reportable(sync.stderr), STDERR_TAIL), DETAIL)}`,
-		)
+	if (cargo !== null) {
+		const detail = runCargoUpdate(exec, cargo, pm.syncTimeoutSec)
+		if (detail !== null) return fail(`cargo update failed: ${detail}`)
+	} else {
+		const sync = exec(pm.syncInstall.slice(), workdir, pm.syncTimeoutSec)
+		if (sync.code !== 0) {
+			// Python 764-766: tail 300, THEN head 100 of that tail.
+			return fail(
+				`${syncFailedLabel(pm)}: ${head(tail(reportable(sync.stderr), STDERR_TAIL), DETAIL)}`,
+			)
+		}
 	}
 
 	const diff = run(["diff", "--name-only"], workdir, DIFF_TIMEOUT_SEC)
@@ -234,7 +372,7 @@ export async function fixLockfile(
 		return fail(unexpectedFilesSummary(pm, changed))
 	}
 
-	run(stagedPaths(shape, pm), workdir, ADD_TIMEOUT_SEC) // Python 691 / 776
+	run(cargo !== null ? ["add", cargo.lockPath] : stagedPaths(shape, pm), workdir, ADD_TIMEOUT_SEC) // Python 691 / 776
 	const commit = run(["commit", "-m", pm.commitMessage], workdir, COMMIT_TIMEOUT_SEC)
 	// Python 781. The tolerance is real and asymmetric with the uv site: a
 	// concurrent push can leave the worktree clean between the diff and the

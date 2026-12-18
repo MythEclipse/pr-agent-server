@@ -24,10 +24,10 @@ import type { RepoOverrides, SyncState } from "../sync/config.ts"
 import type { PostDiscord } from "../sync/run.ts"
 import type { AgentPort, ProcessDeps, ReportPort } from "./autofix.ts"
 import type { RegistryFetch } from "./bump-guard.ts"
-import { checkCiWithSuiteRequirement } from "./ci.ts"
+import { type CiResult, checkCiPassed, checkCiWithSuiteRequirement } from "./ci.ts"
 import { EXPECTED_CI_CHECKS } from "./fix-loop.ts"
 import type { ProcRunner, Workdirs } from "./lockfix.ts"
-import type { FetchLike } from "./review.ts"
+import { type FetchLike, findReviewComment } from "./review.ts"
 import type { GhAppClient } from "./scan.ts"
 
 // ── Constants ───────────────────────────────────────────────────────────────
@@ -384,6 +384,22 @@ export type Ctx = {
 	 *  payload (2125, 2168), which is why it outlives the safety block. */
 	score: string | number
 	out: PrResult
+	/**
+	 * Per-PR memo of CI verdicts, keyed by head SHA and whether a pushed fix is
+	 * recorded. One tick used to read the same head's checks up to four times
+	 * (dependabot fast path, lockfile pre-fix, AI fix, safety gate), and each
+	 * read is a check-runs page walk plus a combined-status call. Optional so
+	 * every test double that builds a bare Ctx stays valid.
+	 */
+	ciCache?: Map<string, Promise<CiResult>>
+	/** Per-PR memo of the plain CI verdict (`checkCiPassed`, no suite rule), so
+	 *  the lockfile pre-fix and the AI-fix gate read it once. Kept separate from
+	 *  `ciCache` because `checkHeadCi` applies the pushed-fix suite requirement
+	 *  and the two verdicts are not interchangeable. */
+	ciPassedCache?: Map<string, Promise<CiResult>>
+	/** Per-PR memo of the review comment for a head, so the fast path and
+	 *  `stepReview` do not list every comment on the PR twice. */
+	reviewCache?: Map<string, Promise<string | null>>
 }
 
 export const titleOf = (pr: any): string =>
@@ -558,4 +574,61 @@ export function checkHeadCi(deps: WorkerDeps, c: Ctx) {
 		// reader of the combined status, not just the ones that looked convenient.
 		deps.fetchGhToken(),
 	)
+}
+
+/**
+ * The tick's CI verdict for this head, read at most once per (head, fix) pair.
+ *
+ * WHY. A single tick read the same head's CI up to four times: the Dependabot
+ * fast path, the trivial-PR lockfile pre-fix, the AI-fix gate, and the final
+ * safety gate each called GitHub independently. Every read is a paginated
+ * check-runs walk plus a combined-status call, and the answer cannot change
+ * inside a tick (the only step that could change it is a push, which moves the
+ * head SHA and therefore the key). Memoising the PROMISE — not just the result
+ * — also collapses concurrent reads onto one request.
+ */
+export function headCiCached(deps: WorkerDeps, c: Ctx): Promise<CiResult> {
+	const fix = c.fixState[c.repo]?.[String(c.prNum)]
+	const pushedFix = fix?.sha === c.headSha && Number(fix?.fix_commits ?? 0) > 0
+	const key = `${c.repo}#${c.prNum}@${c.headSha}:${pushedFix ? "fix" : "plain"}`
+	c.ciCache ??= new Map()
+	const hit = c.ciCache.get(key)
+	if (hit) return hit
+	const pending = checkHeadCi(deps, c)
+	c.ciCache.set(key, pending)
+	return pending
+}
+
+/**
+ * The plain CI verdict (`checkCiPassed`, no suite rule) for this head, read at
+ * most once per tick. The lockfile pre-fix and the AI-fix gate ask the same
+ * question about the same head; a push moves the head SHA, so a new head is a
+ * new key. Separate from `headCiCached` because the suite rule `checkHeadCi`
+ * applies to a pushed fix is a different verdict.
+ */
+export function ciPassedCached(deps: WorkerDeps, c: Ctx): Promise<CiResult> {
+	const key = `${c.repo}#${c.prNum}@${c.headSha}`
+	c.ciPassedCache ??= new Map()
+	const hit = c.ciPassedCache.get(key)
+	if (hit) return hit
+	const pending = checkCiPassed(deps.api, c.token, c.repo, c.headSha, deps.fetchGhToken())
+	c.ciPassedCache.set(key, pending)
+	return pending
+}
+
+/**
+ * The review comment for this head, listed at most once per tick.
+ *
+ * `findReviewComment` walks every page of issue comments; the Dependabot green
+ * fast path and `stepReview` both ask the same question about the same head.
+ * A push moves the head SHA, so a new head is a new key.
+ */
+export function reviewCommentCached(deps: WorkerDeps, c: Ctx): Promise<string | null> {
+	const key = `${c.repo}#${c.prNum}@${c.headSha}`
+	c.reviewCache ??= new Map()
+	const hit = c.reviewCache.get(key)
+	if (hit) return hit
+	const pending = findReviewComment(deps.api, c.token, c.repo, c.prNum, c.headSha)
+	c.reviewCache.set(key, pending)
+	return pending
 }

@@ -1600,29 +1600,57 @@ async function applyPlan(
 						`and the advisory does not say which line it is about, so none was bumped`,
 				}
 			}
+			if (spec === null) {
+				// NO VULNERABLE COPY NAMED BY CARGO. The help block is the only
+				// source of the specs, and it can list only copies at or above the
+				// patch (a stale advisory) or nothing at all. Read the lockfile:
+				// when it resolves nothing below the patch the advisory is already
+				// fixed, which is `alreadyPatched`, not a failed run.
+				const versions = lockedVersionsOf(
+					workdirs,
+					`${cwd}/${basename(plan.manifestPath)}`,
+					plan.packageName,
+				)
+				const vulnerable = (versions ?? []).filter(
+					(v) => compareVersions(v, plan.patchedVersion) < 0,
+				)
+				if (versions !== null && vulnerable.length === 0) {
+					workdirs.remove(workdir)
+					return {
+						ok: false,
+						alreadyPatched: true,
+						detail:
+							versions.length === 0
+								? `${basename(plan.manifestPath)} resolves no copy of ${plan.packageName} at all — the advisory is stale`
+								: `${basename(plan.manifestPath)} resolves only ${[...new Set(versions)].join(", ")}, all at or above ${plan.patchedVersion} — the advisory is stale`,
+					}
+				}
+			}
 			if (spec !== null) {
 				updated = exec(
 					["cargo", "update", "-p", spec, "--precise", plan.patchedVersion],
 					cwd,
 					UPDATE_TIMEOUT_SEC,
 				)
-				if (
-					updated.code !== 0 &&
-					/failed to select a version for the requirement/.test(
-						`${updated.stderr}${updated.stdout}`,
-					)
-				) {
-					const retryWhy = `${updated.stderr}${updated.stdout}`
+				const retryWhy = `${updated.stderr}${updated.stdout}`
+				if (updated.code !== 0 && /failed to select a version for the requirement/.test(retryWhy)) {
 					const parent = /required by package `([A-Za-z0-9_.-]+) v/.exec(retryWhy)?.[1]
 					if (parent !== undefined && parent !== plan.packageName) {
-						workdirs.remove(workdir)
-						const failWhy = reportable((updated.stderr || updated.stdout || "").trim())
-						return {
-							ok: false,
-							blockedUpstream: true,
-							detail:
-								`${basename(plan.manifestPath)} resolves ${spec} and ${parent} pins that line — ` +
-								`${plan.patchedVersion} is not reachable from this manifest yet: ${head(failWhy, 300)}`,
+						// Same escalation as the plain-name arm above: move the parent
+						// and let the checks below decide whether the patch was
+						// reached. Reporting blockedUpstream straight away skipped the
+						// one deterministic command that can reach it.
+						updated = exec(["cargo", "update", "-p", parent], cwd, UPDATE_TIMEOUT_SEC)
+						if (updated.code !== 0) {
+							workdirs.remove(workdir)
+							const failWhy = reportable((updated.stderr || updated.stdout || "").trim())
+							return {
+								ok: false,
+								blockedUpstream: true,
+								detail:
+									`${basename(plan.manifestPath)} resolves ${spec} and ${parent} pins that line — ` +
+									`moving ${parent} failed: ${head(failWhy, 300)}`,
+							}
 						}
 					}
 					// NO NAMED PARENT (or it named the package itself): a real

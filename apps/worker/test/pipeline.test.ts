@@ -1555,6 +1555,48 @@ describe("a conflicted Dependabot bump requests a rebase instead of the agent", 
 		expect(h.fixState[REPO][String(PR_NUM)].skip_reason).toBeUndefined()
 	})
 
+	// A DETERMINISTIC REFUSAL USED TO LOOP FOREVER. A 403 from an identity
+	// without push access, a deleted dependabot.yml lane or a permission error
+	// on the comments API answers the same way on every tick, and because a
+	// failed request never wrote `rebase_step`, the resolver re-asked the same
+	// rung indefinitely and the ladder could never advance. After
+	// REBASE_MAX_FAILURES tries the rung is spent: the resolver records it as
+	// reached (timestamp one wait in the past) and the next tick escalates.
+	test("a rung that keeps failing is spent after REBASE_MAX_FAILURES and the ladder escalates", async () => {
+		const pr = conflictedBump()
+		const h = harness({
+			prs: [pr],
+			comments: [NO_CODE_MARKER],
+			pullReply: dirtyReply(),
+			commentPost: { status: 403, data: { message: "Resource not accessible by integration" } },
+		})
+
+		await processPr(h.deps, { token: "install-token", repo: REPO, pr })
+		await processPr(h.deps, { token: "install-token", repo: REPO, pr })
+		await processPr(h.deps, { token: "install-token", repo: REPO, pr })
+
+		expect(h.lines).toContain(
+			"   ⏭️  Rebase request refused 3× at this SHA — escalating to recreate next tick",
+		)
+		const entry = h.fixState[REPO][String(PR_NUM)]
+		expect(entry.rebase_step).toBe("rebase")
+		// Recorded one full wait in the past, so the next tick escalates now.
+		expect(entry.rebase_requested_at).toBe(1_700_000_000 - 15 * 60)
+
+		// Next tick, same head: the ladder moves to recreate instead of asking
+		// for the rebase a fourth time.
+		const next = harness({
+			prs: [pr],
+			comments: [NO_CODE_MARKER],
+			pullReply: dirtyReply(),
+			fixState: h.fixState,
+		})
+		await processPr(next.deps, { token: "install-token", repo: REPO, pr })
+		const posted = commentsPosted(next.calls).map((c) => (c.json as { body?: string })?.body)
+		expect(posted).toContain("@dependabot recreate")
+		expect(posted).not.toContain("@dependabot rebase")
+	})
+
 	// ── THE ORDERING THAT MADE THE OLD PRs STUCK ─────────────────────────────
 	//
 	// The Dependabot-green fast path calls `stepMerge(deps, c, true)` — `already`
@@ -3400,4 +3442,22 @@ test("a green Dependabot head pushed by the agent still needs a fresh review", a
 	const out = await processPr(h.deps, { ...ctx, pr })
 	expect(out.triggered).toBe(true)
 	expect(merges(h.calls)).toBe(0)
+})
+
+describe("flow — a tick reads each head's CI verdict and comment list once", () => {
+	test("dependabot PR with no test CI: comments listed once, each CI verdict read once", async () => {
+		const pr = makePr(LOCKFILE_BUMP)
+		const h = harness({ checkRuns: [], comments: [reviewComment(SAFE_REVIEW)] })
+		await processPr(h.deps, { ...ctx, pr })
+		const checkRuns = h.calls.filter((c) => c.method === "GET" && /\/check-runs(\?|$)/.test(c.path))
+		const commentLists = h.calls.filter(
+			(c) => c.method === "GET" && /\/issues\/\d+\/comments(\?|$)/.test(c.path),
+		)
+		// One list: the green fast path and `stepReview` ask the same question
+		// about the same head, and the second read is now a memo hit.
+		expect(commentLists).toHaveLength(1)
+		// At most two reads: the head verdict (fast path + safety gate share
+		// one) and the plain verdict (AI-fix gate). Was up to four.
+		expect(checkRuns.length).toBeLessThanOrEqual(2)
+	})
 })

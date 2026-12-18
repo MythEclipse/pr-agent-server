@@ -30,6 +30,7 @@ import {
 	AI_FIX_ENABLED,
 	AI_FIX_RETRY_CEILING,
 	type Ctx,
+	ciPassedCached,
 	isBudgetExhaustion,
 	isInfra,
 	isTransientInfra,
@@ -38,6 +39,7 @@ import {
 	persist,
 	refetchHead,
 	reportSkipNotice,
+	reviewCommentCached,
 	stripInfra,
 	subDeps,
 	type WorkerDeps,
@@ -53,7 +55,7 @@ import {
 import { detectPackageManagers, fixLockfile, isTrivialPr } from "./lockfix.ts"
 import { mentionsLockfile, primaryLockfile } from "./managers.ts"
 import { closeToolchainPr, TOOLCHAIN_PINS, toolchainPinViolation } from "./pins.ts"
-import { findReviewComment, findTrivialNoReviewMarker, triggerReview } from "./review.ts"
+import { findTrivialNoReviewMarker, triggerReview } from "./review.ts"
 import { analyzeReviewSafety } from "./safety.ts"
 
 // ── STEP A0 — toolchain pin guard (1882-1899) ───────────────────────────────
@@ -99,7 +101,7 @@ export async function stepReview(
 	// and approve a diff nobody had looked at. `findReviewComment` refuses any
 	// review that does not name this head; the tick then re-triggers, which
 	// edits the persistent comment in place and stamps the marker.
-	const found = await findReviewComment(deps.api, c.token, c.repo, c.prNum, c.headSha)
+	const found = await reviewCommentCached(deps, c)
 	if (found) {
 		deps.report.push("   📝 Review found for the current commit")
 		return found
@@ -177,7 +179,7 @@ export async function stepLockPrefix(deps: WorkerDeps, c: Ctx): Promise<void> {
 		deps.report.push("   ⏭️  Fork PR — skipping lockfile repair")
 		return
 	}
-	const early = await checkCiPassed(deps.api, c.token, c.repo, c.headSha, deps.fetchGhToken())
+	const early = await ciPassedCached(deps, c)
 	// A RUNNING SUITE IS NOT A RED ONE. `ok: false` covers three different
 	// verdicts now (failed, pending, unreadable), and this arm's whole purpose is
 	// "CI is red, so pre-fix the lockfile and push". Pushing a lockfile commit
@@ -351,7 +353,7 @@ export async function stepAiFix(
 	// (GitHub 5xx, a rate limit, a runner still registering) and spending 30
 	// minutes of a paid model on a guess is worse than waiting one tick — the
 	// CI gate downstream refuses to merge on an unknown gate anyway.
-	const ciNow = await checkCiPassed(deps.api, c.token, c.repo, c.headSha, deps.fetchGhToken())
+	const ciNow = await ciPassedCached(deps, c)
 	const reviewBlocked = review.length > 0 && !analyzeReviewSafety(review).safe
 	if (ciNow.ok && !reviewBlocked) {
 		deps.report.push(`   ✅ CI passed (${ciNow.msg}) — no repair needed; checking merge readiness`)

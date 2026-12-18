@@ -89,6 +89,19 @@ export const REBASE_LADDER: readonly RebaseStep[] = ["rebase", "recreate", "clos
  */
 export const REBASE_WAIT_SECONDS = 15 * 60
 
+/**
+ * How many times ONE rung may fail with a non-2xx answer before the ladder
+ * treats it as spent and escalates.
+ *
+ * A refusal that repeats (403 from an identity without push access, a deleted
+ * dependabot.yml lane, a permissions error on the comments API) will never
+ * succeed on a later tick at the same head. Without a bound the resolver
+ * re-asked the same rung forever and the ladder could not terminate. Three
+ * tries rides out a transient 5xx and still ends the loop inside one head's
+ * lifetime.
+ */
+export const REBASE_MAX_FAILURES = 3
+
 /** The comment body each rung posts. Dependabot's own documented commands. */
 export const REBASE_COMMENTS: Record<RebaseStep, string> = {
 	rebase: "@dependabot rebase",

@@ -44,16 +44,16 @@ import type { ReportPort } from "./autofix.ts"
 import {
 	AI_FIX_ENABLED,
 	type Ctx,
-	checkHeadCi,
 	ctime,
+	headCiCached,
 	notifySkipOnce,
 	type PrResult,
+	reviewCommentCached,
 	strOf,
 	titleOf,
 	type WorkerDeps,
 } from "./context.ts"
 import { resolveConflict, stepMerge, stepSafetyAndCi } from "./gates.ts"
-import { findReviewComment } from "./review.ts"
 import { analyzeReviewSafety } from "./safety.ts"
 import { gatherOpenPrs, type OpenPr } from "./scan.ts"
 import { stepAiFix, stepBumpGuard, stepPinGuard, stepReview } from "./steps.ts"
@@ -81,7 +81,7 @@ type DependabotCiStatus = {
 async function dependabotCiStatus(deps: WorkerDeps, c: Ctx): Promise<DependabotCiStatus> {
 	if (c.author !== "dependabot[bot]") return { state: "not-dependabot" }
 
-	const ci = await checkHeadCi(deps, c)
+	const ci = await headCiCached(deps, c)
 	if (ci.ok) return { state: "green", message: ci.msg }
 	// A RUNNING suite is neither green nor red. Reporting it as red printed
 	// "🔧 Dependabot CI is red — offering Claude Code a fix" and cleared
@@ -168,9 +168,7 @@ export async function processPr(deps: WorkerDeps, open: OpenPr): Promise<PrResul
 
 	const dependabotStatus = await dependabotCiStatus(deps, c)
 	const existingReview =
-		dependabotStatus.state === "green"
-			? await findReviewComment(deps.api, c.token, c.repo, c.prNum, c.headSha)
-			: null
+		dependabotStatus.state === "green" ? await reviewCommentCached(deps, c) : null
 	if (
 		dependabotStatus.state === "green" &&
 		!dependabotStatus.message?.includes("No CI configured") &&

@@ -23,6 +23,7 @@ import {
 	bumpAttempt,
 	bumpBudgetRun,
 	bumpConflictRun,
+	bumpRebaseFailure,
 	conflictRunCount,
 	markFixed,
 	markRebaseStep,
@@ -38,7 +39,7 @@ import {
 	ageDays,
 	CONFLICT_ATTEMPT_CEILING,
 	type Ctx,
-	checkHeadCi,
+	headCiCached,
 	isBudgetExhaustion,
 	isInfra,
 	isTransientInfra,
@@ -58,6 +59,7 @@ import {
 	closeUnrebasableBump,
 	REBASE_COMMENTS,
 	REBASE_LADDER,
+	REBASE_MAX_FAILURES,
 	REBASE_WAIT_SECONDS,
 	type RebaseStep,
 	requestDependabotRebase,
@@ -211,7 +213,25 @@ export async function resolveConflict(
 				return
 			}
 			deps.report.push(`   ⚠️  Could not close the bump (HTTP ${status})`)
+			const failures = bumpRebaseFailure(c.fixState, c.repo, c.prNum, c.headSha, step)
 			await noteFailure(deps, c, `dependabot close failed (HTTP ${status})`)
+			if (failures >= REBASE_MAX_FAILURES) {
+				// SPENT RUNG. A refusal that repeats at the same head will not clear
+				// on the next tick, so mark the rung reached with a timestamp already
+				// past the wait: the next tick reports the ladder exhausted (manual
+				// review) instead of re-sending a request that keeps failing.
+				markRebaseStep(
+					c.fixState,
+					c.repo,
+					c.prNum,
+					c.headSha,
+					step,
+					undefined,
+					deps.now() - REBASE_WAIT_SECONDS,
+				)
+				persist(deps, c.fixState)
+				deps.report.push(`   ⏭️  Close refused ${failures}× at this SHA — manual review needed`)
+			}
 			return
 		}
 		deps.report.push(
@@ -243,7 +263,29 @@ export async function resolveConflict(
 		// the expensive path this branch exists to avoid, and a refusal here is
 		// reported so the operator can see the request never landed.
 		deps.report.push(`   ⚠️  Could not comment the rebase request (HTTP ${status})`)
+		const failures = bumpRebaseFailure(c.fixState, c.repo, c.prNum, c.headSha, step)
 		await noteFailure(deps, c, `dependabot rebase request failed (HTTP ${status})`)
+		if (failures >= REBASE_MAX_FAILURES) {
+			// SPENT RUNG. Same rule as the close arm: after this many refusals the
+			// ladder advances instead of re-asking a rung that keeps failing. The
+			// timestamp sits one full wait in the past so the next tick escalates
+			// immediately rather than announcing a wait on a request never sent.
+			markRebaseStep(
+				c.fixState,
+				c.repo,
+				c.prNum,
+				c.headSha,
+				step,
+				undefined,
+				deps.now() - REBASE_WAIT_SECONDS,
+			)
+			persist(deps, c.fixState)
+			deps.report.push(
+				step === "rebase"
+					? `   ⏭️  Rebase request refused ${failures}× at this SHA — escalating to recreate next tick`
+					: `   ⏭️  Recreate request refused ${failures}× at this SHA — escalating to close next tick`,
+			)
+		}
 		return
 	}
 
@@ -411,7 +453,7 @@ export async function stepSafetyAndCi(deps: WorkerDeps, c: Ctx, review: string):
 	deps.report.push(`   ✅ Review passed (score: ${safety.score}/10)`)
 	c.score = safety.score
 
-	const ci = await checkHeadCi(deps, c)
+	const ci = await headCiCached(deps, c)
 	deps.report.push(`   🧪 CI: ${ci.msg}`)
 	// An unreadable gate is not a green one, and it must stop BEFORE the stale
 	// branch below — otherwise "we do not know" gets answered with a close.

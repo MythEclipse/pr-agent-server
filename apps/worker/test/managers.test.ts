@@ -19,7 +19,7 @@ import {
 	packageManagerById,
 	pathIsLockfile,
 } from "../src/pr/managers.ts"
-import { fixLockfile } from "../src/pr/relock.ts"
+import { cargoDependencyNames, fixLockfile } from "../src/pr/relock.ts"
 import type { GhClient } from "../src/pr/scan.ts"
 
 const REPO = "owner/repo"
@@ -280,6 +280,15 @@ describe("fixLockfile drives each toolchain's own commands", () => {
 		])
 	})
 
+	test("cargo is a row now, with a narrow re-resolve rather than bare `cargo update`", () => {
+		const pm = manager("cargo")
+		expect(pm.lockfiles).toEqual(["Cargo.lock"])
+		expect(pm.frozenInstall.join(" ")).toBe("cargo metadata --locked --format-version 1")
+		// The table's syncInstall is never what cargo runs — relock derives
+		// `cargo update -p <changed crate>` from the PR's manifest diff.
+		expect(pm.syncInstall).toEqual(["cargo", "update"])
+	})
+
 	test("no token aborts before any command and still cleans the workdir", async () => {
 		const pm = manager("pnpm")
 		const h = deps({ token: "" })
@@ -290,5 +299,159 @@ describe("fixLockfile drives each toolchain's own commands", () => {
 		expect(h.git).toEqual([])
 		expect(h.proc).toEqual([])
 		expect(h.removed).toEqual([`${TMP_BASE}/owner_repo_pnpmfix_${PR}`])
+	})
+})
+
+describe("cargo — the narrow re-resolve", () => {
+	const MANIFEST = [
+		"[package]",
+		'name = "demo"',
+		'version = "0.1.0"',
+		"",
+		"[dependencies]",
+		'serde = "1.0.210"',
+		'tokio = { version = "1", features = ["full"] }',
+		"",
+		"[dev-dependencies]",
+		'pretty_assertions = "1"',
+		"",
+		"[target.'cfg(unix)'.dependencies]",
+		'nix = "0.29"',
+		"",
+		"[dependencies.clap]",
+		'version = "4"',
+	].join("\n")
+
+	test("cargoDependencyNames reads only dependency tables, never [package]", () => {
+		const names = cargoDependencyNames(MANIFEST)
+		expect(names.has("serde")).toBe(true)
+		expect(names.has("tokio")).toBe(true)
+		expect(names.has("pretty_assertions")).toBe(true)
+		expect(names.has("nix")).toBe(true)
+		expect(names.has("clap")).toBe(true)
+		// `name`/`version` under [package] are the crate itself, not deps.
+		expect(names.has("name")).toBe(false)
+		expect(names.has("version")).toBe(false)
+	})
+
+	test("runs `cargo update -p <changed crate>` in the lockfile's directory and stages that path", async () => {
+		const pm = manager("cargo")
+		let nameOnly = 0
+		const h = deps({
+			git: (args) => {
+				if (args[0] === "ls-files")
+					return { code: 0, stdout: "services/api/Cargo.lock\n", stderr: "" }
+				if (args[0] === "diff" && args[1] === "--name-only") {
+					nameOnly += 1
+					// First read: the PR's manifests. Second read (after the
+					// update): what the tool touched.
+					return {
+						code: 0,
+						stdout: nameOnly === 1 ? "services/api/Cargo.toml\n" : "services/api/Cargo.lock\n",
+						stderr: "",
+					}
+				}
+				if (args[0] === "show") return { code: 0, stdout: MANIFEST, stderr: "" }
+				if (args[0] === "diff" && args[1] === "--unified=0")
+					return {
+						code: 0,
+						stdout:
+							'@@ -5 +5 @@\n-serde = "1.0.200"\n+serde = "1.0.210"\n' +
+							'@@ -6 +6 @@\n-tokio = "1"\n+tokio = { version = "1", features = ["full"] }\n',
+						stderr: "",
+					}
+				return undefined
+			},
+			exec: (args) =>
+				args[0] === "cargo" && args[1] === "metadata"
+					? FAILED("error: the lock file needs to be updated but --locked was passed")
+					: undefined,
+		})
+
+		const r = await fixLockfile(h.d, pm, REPO, PR, HEAD_REF, BASE_REF)
+
+		expect(r).toEqual({ ok: true, summary: "Cargo.lock regenerated and pushed" })
+		const workdir = `${TMP_BASE}/owner_repo_cargofix_${PR}`
+		expect(h.proc.map((p) => p.args.join(" "))).toEqual([
+			"cargo metadata --locked --format-version 1",
+			"cargo update -p serde",
+			"cargo update -p tokio",
+		])
+		// Nested member: cargo runs where Cargo.lock lives, not the clone root.
+		expect(h.proc.every((p) => p.cwd === `${workdir}/services/api`)).toBe(true)
+		expect(joined(h.git)).toContain("add services/api/Cargo.lock")
+		expect(joined(h.git)).not.toContain("add Cargo.lock")
+		// Never bare `cargo update`: that is the whole-graph rewrite this row
+		// was excluded for.
+		expect(h.proc.some((p) => p.args.join(" ") === "cargo update")).toBe(false)
+	})
+
+	test("an ambiguous `-p name` is retried per spec cargo listed", async () => {
+		const pm = manager("cargo")
+		let nameOnly = 0
+		const h = deps({
+			git: (args) => {
+				if (args[0] === "ls-files") return { code: 0, stdout: "Cargo.lock\n", stderr: "" }
+				if (args[0] === "diff" && args[1] === "--name-only") {
+					nameOnly += 1
+					return { code: 0, stdout: nameOnly === 1 ? "Cargo.toml\n" : "Cargo.lock\n", stderr: "" }
+				}
+				if (args[0] === "show") return { code: 0, stdout: MANIFEST, stderr: "" }
+				if (args[0] === "diff" && args[1] === "--unified=0")
+					return {
+						code: 0,
+						stdout: '@@ -5 +5 @@\n-serde = "1.0.200"\n+serde = "1.0.210"\n',
+						stderr: "",
+					}
+				return undefined
+			},
+			exec: (args) => {
+				if (args[0] === "cargo" && args[1] === "metadata") return FAILED("stale lockfile")
+				if (args[0] === "cargo" && args[1] === "update" && args[2] === "-p" && args[3] === "serde")
+					return FAILED(
+						"error: There are multiple `serde` packages in your project, and the specification `serde` is ambiguous.\n" +
+							"Please re-run this command with one of the following specifications:\n" +
+							"  serde@1.0.100\n  serde@1.0.210\n",
+					)
+				return undefined
+			},
+		})
+
+		const r = await fixLockfile(h.d, pm, REPO, PR, HEAD_REF, BASE_REF)
+
+		expect(r.ok).toBe(true)
+		expect(h.proc.map((p) => p.args.join(" "))).toEqual([
+			"cargo metadata --locked --format-version 1",
+			"cargo update -p serde",
+			"cargo update -p serde@1.0.100",
+			"cargo update -p serde@1.0.210",
+		])
+	})
+
+	test("a PR that changed no dependency requirement is reported, not whole-graph updated", async () => {
+		const pm = manager("cargo")
+		const h = deps({
+			git: (args) => {
+				if (args[0] === "ls-files") return { code: 0, stdout: "Cargo.lock\n", stderr: "" }
+				if (args[0] === "diff" && args[1] === "--name-only")
+					return { code: 0, stdout: "Cargo.toml\n", stderr: "" }
+				if (args[0] === "show") return { code: 0, stdout: MANIFEST, stderr: "" }
+				if (args[0] === "diff" && args[1] === "--unified=0")
+					// Only the crate's own version moved; no dependency line.
+					return {
+						code: 0,
+						stdout: '@@ -3 +3 @@\n-version = "0.1.0"\n+version = "0.2.0"\n',
+						stderr: "",
+					}
+				return undefined
+			},
+		})
+
+		const r = await fixLockfile(h.d, pm, REPO, PR, HEAD_REF, BASE_REF)
+
+		expect(r.ok).toBe(false)
+		expect(r.summary).toContain("nothing narrow to update")
+		expect(h.proc).toEqual([])
+		expect(joined(h.git)).not.toContain("push")
 	})
 })
