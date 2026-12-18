@@ -103,19 +103,25 @@ const worse = (a: string, b: string): string =>
  * Compare two dotted versions well enough to pick the highest patch.
  *
  * Not a full semver implementation: it compares numeric segments, treats a
- * prerelease as LOWER than the release (`1.2.3-rc.1` < `1.2.3`), and falls back
- * to string order for anything it cannot parse. That is all "which of these
- * patched versions is newest" needs, and pulling a semver library in for it
- * would be a dependency for one comparison.
+ * prerelease as LOWER than the release (`1.2.3-rc.1` < `1.2.3`), and orders
+ * prerelease identifiers dot by dot — numerically when both sides are numeric,
+ * lexically otherwise — so `1.0.0-beta.2` ranks below `1.0.0-beta.11`. Plain
+ * string order inverts that pair ("beta.2" > "beta.11"), which made the gate
+ * miss a vulnerable prerelease copy. That is all "which of these patched
+ * versions is newest" needs, and pulling a semver library in for it would be a
+ * dependency for one comparison.
  */
 export function compareVersions(a: string, b: string): number {
-	const split = (v: string): { nums: number[]; pre: string } => {
+	const split = (v: string): { nums: number[]; pre: string[] } => {
 		const [core, ...rest] = v.replace(/^v/, "").split("-")
 		const nums = (core ?? "")
 			.split(".")
 			.map((p) => Number.parseInt(p, 10))
 			.map((n) => (Number.isFinite(n) ? n : 0))
-		return { nums, pre: rest.join("-") }
+		// No hyphen → no prerelease: `"".split(".")` is `[""]`, so an empty rest
+		// must become `[]`, otherwise a release looks like it has a prerelease.
+		const preRaw = rest.join("-")
+		return { nums, pre: preRaw === "" ? [] : preRaw.split(".") }
 	}
 	const A = split(a)
 	const B = split(b)
@@ -125,10 +131,39 @@ export function compareVersions(a: string, b: string): number {
 		const y = B.nums[i] ?? 0
 		if (x !== y) return x < y ? -1 : 1
 	}
-	if (A.pre === B.pre) return 0
-	if (!A.pre) return 1
-	if (!B.pre) return -1
-	return A.pre < B.pre ? -1 : 1
+	// No prerelease is higher than a release (`1.2.3` > `1.2.3-rc.1`).
+	const aEmpty = A.pre.length === 0
+	const bEmpty = B.pre.length === 0
+	if (aEmpty && bEmpty) return 0
+	if (aEmpty) return 1
+	if (bEmpty) return -1
+	return comparePre(A.pre, B.pre)
+}
+
+/**
+ * Semver precedence for prerelease identifiers, compared dot by dot: numeric
+ * identifiers compare numerically, alphanumeric ones lexically, and a numeric
+ * identifier is always lower than an alphanumeric one; fewer identifiers is
+ * lower when all preceding ones are equal (`alpha` < `alpha.1`).
+ */
+function comparePre(a: string[], b: string[]): number {
+	const len = Math.max(a.length, b.length)
+	for (let i = 0; i < len; i += 1) {
+		const x = a[i]
+		const y = b[i]
+		if (x === undefined) return -1
+		if (y === undefined) return 1
+		if (x === y) continue
+		const xn = Number.parseInt(x, 10)
+		const yn = Number.parseInt(y, 10)
+		const xNum = Number.isFinite(xn) && String(xn) === x
+		const yNum = Number.isFinite(yn) && String(yn) === y
+		if (xNum && yNum) return xn < yn ? -1 : 1
+		if (xNum) return -1
+		if (yNum) return 1
+		return x < y ? -1 : 1
+	}
+	return 0
 }
 
 /** Directory of a manifest path, in the form the update command needs. */

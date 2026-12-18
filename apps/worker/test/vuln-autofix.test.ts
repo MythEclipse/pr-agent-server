@@ -193,6 +193,25 @@ describe("planVulnFixes", () => {
 		expect(compareVersions("1.2.3-rc.1", "1.2.3")).toBe(-1)
 		expect(compareVersions("v2.0.0", "1.9.9")).toBe(1)
 	})
+
+	it("compareVersions orders prerelease identifiers numerically, not as strings", () => {
+		// String order inverts this pair ("beta.2" > "beta.11"); semver compares
+		// numeric identifiers numerically, so beta.2 is below beta.11. A wrong
+		// ordering here makes the gate miss a vulnerable prerelease copy.
+		expect(compareVersions("1.0.0-beta.2", "1.0.0-beta.11")).toBe(-1)
+		expect(compareVersions("1.0.0-beta.11", "1.0.0-beta.2")).toBe(1)
+		expect(compareVersions("1.0.0-beta.2", "1.0.0-beta.2")).toBe(0)
+		// Fewer prerelease identifiers ranks lower once the shared prefix is equal.
+		expect(compareVersions("1.0.0-alpha", "1.0.0-alpha.1")).toBe(-1)
+		expect(compareVersions("1.0.0-alpha.1", "1.0.0-alpha")).toBe(1)
+		// A numeric identifier is below an alphanumeric one.
+		expect(compareVersions("1.0.0-1", "1.0.0-alpha")).toBe(-1)
+		// Non-numeric identifiers still compare lexically.
+		expect(compareVersions("1.0.0-rc.1", "1.0.0-rc.2")).toBe(-1)
+		// A prerelease stays below the release it belongs to.
+		expect(compareVersions("1.0.0-beta.11", "1.0.0")).toBe(-1)
+		expect(compareVersions("1.0.0", "1.0.0-beta.11")).toBe(1)
+	})
 })
 
 describe("npmRange", () => {
