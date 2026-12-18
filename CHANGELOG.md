@@ -1,3 +1,10 @@
+## [1.15.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.15.2...v1.15.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **worker:** waive suite requirement when repo has no PR CI workflows ([a4b3b3d](https://github.com/MythEclipse/pr-agent-server/commit/a4b3b3d52fbf8a6a3d226fb1ec26c27540a96a7d))
+
 ## [1.15.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.15.1...v1.15.2) (2026-12-18)
 
 
