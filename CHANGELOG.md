@@ -1,3 +1,10 @@
+## [1.17.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.0...v1.17.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **worker:** fetch the base branch into a remote-tracking ref on shallow clones ([d7245e9](https://github.com/MythEclipse/pr-agent-server/commit/d7245e91dc7e68928a1180e6dbc7518cee9b8e2b))
+
 # [1.17.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.16.0...v1.17.0) (2026-12-18)
 
 
