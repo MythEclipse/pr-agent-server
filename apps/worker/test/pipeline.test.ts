@@ -227,6 +227,8 @@ type Options = {
 	dry?: boolean
 	/** Model a host with no owner PAT: `fetchGhToken()` answers `""`. */
 	noPat?: boolean
+	/** Optional `.github/workflows` directory listing for workflow-aware CI gate tests. */
+	workflowsDir?: Array<{ name: string; path?: string; type?: string }>
 }
 
 type Harness = {
@@ -303,6 +305,9 @@ function harness(opts: Options = {}): Harness {
 			if (/\/git\/trees\/.*recursive/.test(path)) {
 				const tree = (opts.tree ?? ["package.json", "bun.lock"]).map((p) => ({ path: p }))
 				return { status: 200, data: { tree } }
+			}
+			if (/\/contents\/\.github\/workflows(\?|$)/.test(path) && opts.workflowsDir) {
+				return { status: 200, data: opts.workflowsDir }
 			}
 			if (/\/pulls\/\d+\/merge$/.test(path)) return merge
 			if (/\/pulls\/\d+$/.test(path)) {
@@ -3107,6 +3112,29 @@ describe("post-fix review and CI gates", () => {
 			expect(h.lines.some((l) => l.includes("No real CI ran"))).toBe(true)
 		})
 	}
+
+	test("dependabot PR with recorded fix merges when repo only has dependabot-auto-merge.yml", async () => {
+		const h = harness({
+			comments: [reviewComment(SAFE_REVIEW, pushed)],
+			checkRunsReply: green("gitguardian"),
+			pullReply: { status: 200, data: { ...moved, state: "open", merged: false, mergeable: true } },
+			fixState: { [REPO]: { [String(PR_NUM)]: { sha: pushed, fix_commits: 1 } } },
+			workflowsDir: [
+				{
+					name: "dependabot-auto-merge.yml",
+					path: ".github/workflows/dependabot-auto-merge.yml",
+					type: "file",
+				},
+			],
+		})
+		const out = await processPr(h.deps, {
+			...ctx,
+			pr: { ...moved, user: { login: "dependabot[bot]" } },
+		})
+		expect(out.merged).toBe(true)
+		expect(approves(h.calls)).toBe(1)
+		expect(merges(h.calls)).toBe(1)
+	})
 })
 
 describe("merge gate revalidates the reviewed PR", () => {

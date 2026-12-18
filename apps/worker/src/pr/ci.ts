@@ -20,6 +20,7 @@
  */
 import { checkCommitStatus } from "./commit-status.ts"
 import type { GhClient } from "./scan.ts"
+import { hasConfiguredPrWorkflow } from "./workflows.ts"
 
 /** Python `STALE_CI_CLOSE_DAYS` (line 586) — used in the close comment. */
 export const STALE_CI_CLOSE_DAYS = 2
@@ -357,6 +358,14 @@ export async function checkCiWithSuiteRequirement(
 	// that no third-party app can substitute for. See the doc comment above for
 	// why this is the app and not a job name.
 	if (real.some((c) => c?.app?.slug === "github-actions")) return result
+
+	// If the repo has NO active, non-self GitHub Actions workflow that triggers
+	// on PR commits (e.g. only `dependabot-auto-merge.yml` or no `.github/workflows`
+	// at all), a `github-actions` CI run will never exist — do not deadlock on
+	// "likely a [skip ci] commit". Fail-closed: only `"no"` waives the requirement.
+	if ((await hasConfiguredPrWorkflow(api, token, repo, sha, pat, SELF_CHECK_NAMES)) === "no") {
+		return result
+	}
 
 	return {
 		ok: false,
