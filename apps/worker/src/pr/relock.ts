@@ -315,10 +315,18 @@ export async function fixLockfile(
 	// The uv site fetches `--depth 5` to match its shallow clone (line 659); the
 	// bun site fetched full history (747). Asking for a depth the clone does not
 	// have is what re-deepens a full clone, so the flag follows the clone depth.
+	// A clone that carries `--depth` is implicitly `--single-branch`, and its
+	// fetch refspec maps ONLY the PR branch: a plain `fetch origin <base>` lands
+	// in FETCH_HEAD and creates no `origin/<base>`, so the merge below dies with
+	// "origin/main - not something we can merge" on EVERY shallow flow (measured
+	// against real git with a `--branch X --depth 5` clone). Name the
+	// remote-tracking ref explicitly; on a full clone the same refspec is simply
+	// an update, so one form serves both.
+	const trackingRef = `${baseRef}:refs/remotes/origin/${baseRef}`
 	const fetchArgs =
 		shape.depth === null
-			? ["fetch", "origin", baseRef]
-			: ["fetch", "origin", baseRef, "--depth", String(shape.depth)]
+			? ["fetch", "origin", trackingRef]
+			: ["fetch", "origin", trackingRef, "--depth", String(shape.depth)]
 	run(fetchArgs, workdir, FETCH_TIMEOUT_SEC)
 	const merge = run(["merge", `origin/${baseRef}`, ...shape.mergeFlags], workdir, MERGE_TIMEOUT_SEC)
 	if (merge.code !== 0) {

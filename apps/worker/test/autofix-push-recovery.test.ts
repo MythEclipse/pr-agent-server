@@ -122,30 +122,6 @@ function realRunner(remote: string, root: string): { run: GitRunner; calls: stri
 				stdio: ["ignore", "pipe", "pipe"],
 			})
 
-			// A real `git clone --branch X --depth N` from GitHub leaves the other
-			// branches fetchable by name (the remote has a `+refs/heads/*` refspec).
-			// Cloning a LOCAL path applies `--single-branch`, so `fetch origin main`
-			// would create no `origin/main` and the diff would come back empty.
-			// Re-open the wildcard refspec AFTER the clone so the fixture's remote
-			// behaves like github.com's.
-			if (rewritten[0] === "clone") {
-				const target = rewritten.find((a) => a.startsWith(join(root, "wd")))
-				if (target && existsSync(target)) {
-					try {
-						execFileSync(
-							"git",
-							["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
-							{
-								cwd: target,
-								env: { ...process.env, ...GIT_ENV },
-							},
-						)
-					} catch {
-						/* cosmetic: the caller reports any real git failure */
-					}
-				}
-			}
-
 			return { code: 0, stdout, stderr: "" }
 		} catch (err) {
 			const e = err as { status?: number; stdout?: string; stderr?: string }

@@ -200,7 +200,7 @@ describe("fixBunLock", () => {
 				" --branch dependabot/npm/x",
 			"config user.name mytheclipsebotreview",
 			"config user.email bot@users.noreply.github.com",
-			"fetch origin main",
+			"fetch origin main:refs/remotes/origin/main",
 			"merge origin/main --no-edit --no-ff",
 			"bun install --frozen-lockfile",
 		])
@@ -414,7 +414,7 @@ describe("fixUvLock", () => {
 				" --branch dependabot/uv/x --depth 5",
 			"config user.name mytheclipsebotreview",
 			"config user.email bot@users.noreply.github.com",
-			"fetch origin main --depth 5",
+			"fetch origin main:refs/remotes/origin/main --depth 5",
 			"merge origin/main --no-edit",
 			"uv lock",
 			"diff --name-only",
@@ -738,7 +738,7 @@ const expectedPrompt = (title: string, baseRef: string, files: string[]) => {
 		"Your working directory is the git worktree for this PR branch.\n" +
 		"Your task:\n" +
 		"1. FIRST, try to merge the base branch to resolve any stale conflicts:\n" +
-		`     git fetch origin ${baseRef}\n` +
+		`     git fetch origin ${baseRef}:refs/remotes/origin/${baseRef}\n` +
 		`     git merge origin/${baseRef} --no-edit\n` +
 		"   If there are merge conflicts, resolve them intelligently\n" +
 		"2. Fix the evidenced CI failures and review findings with minimal changes:\n" +

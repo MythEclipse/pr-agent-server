@@ -276,7 +276,7 @@ export function buildAiFixPrompt(
 		"Your working directory is the git worktree for this PR branch.\n" +
 		"Your task:\n" +
 		"1. FIRST, try to merge the base branch to resolve any stale conflicts:\n" +
-		`     git fetch origin ${baseRef}\n` +
+		`     git fetch origin ${baseRef}:refs/remotes/origin/${baseRef}\n` +
 		`     git merge origin/${baseRef} --no-edit\n` +
 		"   If there are merge conflicts, resolve them intelligently\n" +
 		"2. Fix the evidenced CI failures and review findings with minimal changes:\n" +
@@ -403,7 +403,16 @@ export async function runAiFix(
 
 	// Python lines 851-854: the shallow clone lacks the base, so fetch it before
 	// diffing. The result is ignored in the Python and here.
-	run(["fetch", "origin", baseRef, "--depth", "10"], workdir, FETCH_TIMEOUT_SEC)
+	// The clone carries `--depth`, which implies `--single-branch`: its fetch
+	// refspec maps only the PR branch, so `fetch origin <base>` would land in
+	// FETCH_HEAD and leave `origin/<base>` nonexistent — the diff below would
+	// fail and every run would silently fall back to the 50-file API list.
+	// Fetch into the remote-tracking ref explicitly (measured against real git).
+	run(
+		["fetch", "origin", `${baseRef}:refs/remotes/origin/${baseRef}`, "--depth", "10"],
+		workdir,
+		FETCH_TIMEOUT_SEC,
+	)
 
 	// Python lines 857-861. `--diff-filter=ACMR` drops deletions: a deleted file
 	// has nothing to improve. The three dots are load-bearing — two dots would
