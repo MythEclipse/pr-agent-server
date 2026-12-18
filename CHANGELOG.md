@@ -1,3 +1,11 @@
+# [1.17.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.16.0...v1.17.0) (2026-12-18)
+
+
+### Features
+
+* **web:** redesign dashboard with live polling and safe markdown rendering ([1f0386d](https://github.com/MythEclipse/pr-agent-server/commit/1f0386dc4401b83a0731785bdcd552758ca9e637))
+* **worker:** cache CI reads, bound rebase retries, and support cargo repair ([607fa2d](https://github.com/MythEclipse/pr-agent-server/commit/607fa2dae1960d32ed50f565b1bb379a0c053a9e))
+
 # [1.16.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.15.3...v1.16.0) (2026-12-18)
 
 
