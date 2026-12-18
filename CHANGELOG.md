@@ -1,3 +1,10 @@
+## [1.17.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.1...v1.17.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **worker:** disambiguate the cargo parent move when the lock holds several copies ([22a548b](https://github.com/MythEclipse/pr-agent-server/commit/22a548b9e86da33978674e1a0bcbda32cfa49fe3))
+
 ## [1.17.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.0...v1.17.1) (2026-12-18)
 
 
