@@ -12,8 +12,10 @@
 //   2. REAP — delete workdirs this worker created and nobody is using any more.
 //      Only names this project owns (`_vuln_`, `pr-queue-`) and only directories
 //      older than the age floor, so an in-flight run cannot lose its tree.
-//   3. PRUNE CACHES — `pnpm store prune` (safe by design: it only drops packages
-//      no lockfile references) and cargo's registry cache.
+//   3. PRUNE CACHES — the toolchain caches the worker's own runs accumulate in
+//      its home: `uv cache clean`, `npm cache clean --force`, `pnpm store prune`.
+//      Only caches with a tool-owned prune path; installed toolchains
+//      (`~/.rustup`, `~/.cargo/bin`, `~/.local/bin`) are load-bearing and stay.
 //
 // If it is STILL above the hard limit after that, the caller refuses to start
 // rather than fill the last gigabytes: a skipped run is recoverable, a full disk
@@ -21,7 +23,8 @@
 
 import { spawnSync } from "node:child_process"
 import { readdirSync, rmSync, statfsSync, statSync } from "node:fs"
-import { dirname } from "node:path"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
 
 /** What the guard needs from the filesystem and the process runner. */
 export type DiskGuardDeps = {
@@ -74,6 +77,11 @@ export type DiskGuardOptions = {
 	 * applied to the WORST of the two.
 	 */
 	systemPath?: string
+	/**
+	 * The worker's own home, where its toolchain caches accumulate.
+	 * Defaults to the process HOME (the unit sets HOME=/var/lib/pr-agent-server).
+	 */
+	cacheHome?: string
 }
 
 export type DiskGuardResult = {
@@ -133,6 +141,36 @@ export function reapWorkdirs(
 }
 
 /**
+ * The commands that clear the worker's own regenerable toolchain caches.
+ *
+ * WHY HOME AND NOT JUST THE PNPM STORE. MEASURED 2026-12-19: the box sat at 95%
+ * and the guard refused every tick while the worker's own service home held
+ * 8.0G — 5.0G of it `~/.cache/uv` (torch + CUDA pulled by an AI-fix run on a
+ * Python PR) and 0.3G `~/.npm`. The guard reaped `/tmp/pr-queue-work`, which is
+ * a tmpfs here, and ran `pnpm store prune`, which freed nothing: the caches that
+ * actually fill `/` were invisible to it, so a refusal had no way back.
+ *
+ * ONLY CACHES WITH A TOOL-OWNED PRUNE PATH are listed. Installed toolchains
+ * (`~/.rustup`, `~/.cargo/bin`, `~/.local/bin`) are load-bearing — the agent
+ * needs them to run — and are never touched. `uv` lives in the service home's
+ * `.local/bin`, which is not on the unit's PATH, so it is addressed absolutely.
+ */
+export function cachePruneCommands(home: string, list: DiskGuardDeps["list"]): string[][] {
+	const names = (dir: string): string[] => list(dir).map((entry) => entry.name)
+	const commands: string[][] = [["pnpm", "store", "prune"]]
+	if (names(join(home, ".cache")).includes("uv")) {
+		const uv = names(join(home, ".local", "bin")).includes("uv")
+			? join(home, ".local", "bin", "uv")
+			: "uv"
+		commands.push([uv, "cache", "clean"])
+	}
+	if (names(join(home, ".npm")).includes("_cacache")) {
+		commands.push(["npm", "cache", "clean", "--force"])
+	}
+	return commands
+}
+
+/**
  * Run the guard. Returns what happened; the CALLER decides what a refusal means
  * for its own work (the fixer reports and exits 0, the tick exits non-zero so
  * systemd notices).
@@ -142,6 +180,7 @@ export function guardDisk(deps: DiskGuardDeps, opts: DiskGuardOptions): DiskGuar
 	const refuseAtPct = opts.refuseAtPct ?? 95
 	const maxAgeMs = opts.maxAgeMs ?? 6 * 60 * 60 * 1000
 	const ownedPrefixes = opts.ownedPrefixes ?? ["_vuln_", "pr-queue-"]
+	const cacheHome = opts.cacheHome ?? process.env.HOME ?? homedir()
 
 	const pct = (u: { freeBytes: number; totalBytes: number }): number =>
 		u.totalBytes === 0 ? 0 : Math.round(((u.totalBytes - u.freeBytes) / u.totalBytes) * 100)
@@ -168,15 +207,20 @@ export function guardDisk(deps: DiskGuardDeps, opts: DiskGuardOptions): DiskGuar
 		// Caches only once the cheap reaping has not been enough: pruning them
 		// costs a re-download on the next run, so it is the second resort.
 		//
-		// ONE COMMAND, and failures are REPORTED rather than dropped. The first
-		// version ran `cargo cache clean` too, which is not installed on this box —
-		// it exited 127 and vanished into the `if (code === 0)` branch, so the log
-		// claimed a cleanup that never happened. `cargo`'s registry is 36M here:
-		// not worth a destructive delete for a disk that is 89% full.
+		// ONE COMMAND PER CACHE, and failures are REPORTED rather than dropped.
+		// The first version ran `cargo cache clean` too, which is not installed
+		// on this box — it exited 127 and vanished into the `if (code === 0)`
+		// branch, so the log claimed a cleanup that never happened. `cargo`'s
+		// registry is 36M here: not worth a destructive delete for a disk that
+		// is 89% full.
 		if (opts.pruneCaches !== false && worstPct() >= reapAtPct) {
-			const argv = ["pnpm", "store", "prune"]
-			const res = deps.prune(argv)
-			pruned.push(res.code === 0 ? argv.join(" ") : `${argv.join(" ")} (exit ${res.code})`)
+			for (const argv of cachePruneCommands(cacheHome, deps.list)) {
+				const res = deps.prune(argv)
+				const label = argv.join(" ")
+				const entry = res.code === 0 ? label : `${label} (exit ${res.code})`
+				pruned.push(entry)
+				deps.log(`disk: pruned ${entry}`)
+			}
 		}
 
 		// AND SAY WHERE THE SPACE ACTUALLY IS. `du` on `/` is a few seconds, which is

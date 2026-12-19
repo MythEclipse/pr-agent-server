@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { beforeEach, describe, expect, it } from "vitest"
 import { looksFlaky, runIdFromDetailsUrl, runTriage } from "../src/ops/ciTriage.ts"
 import {
+	cachePruneCommands,
 	formatBytes,
 	guardDisk,
 	nodeDiskDeps,
@@ -114,6 +115,94 @@ describe("diskGuard", () => {
 		expect(res.pruned).toEqual(["pnpm store prune"])
 		// 96% is above the hard limit, so the caller is told to stop.
 		expect(res.refuse).toBe(true)
+	})
+
+	// MEASURED IN PRODUCTION, 2026-12-19: the box sat at 95% and the guard
+	// refused every tick, while the worker's own service home held 8.0G — 5.0G
+	// `~/.cache/uv` (torch + CUDA from an AI-fix run on a Python PR) and 0.3G
+	// `~/.npm`. Reaping `/tmp/pr-queue-work` (a tmpfs here) and `pnpm store
+	// prune` freed nothing, so the refusal had no way back.
+	it("clears the worker's own toolchain caches, not just the pnpm store", () => {
+		const home = "/var/lib/pr-agent-server"
+		const removed: string[] = []
+		const pruned: string[][] = []
+		const log: string[] = []
+		const listing: Record<string, { name: string; mtimeMs: number }[]> = {
+			"/tmp/pr-queue-work": [],
+			[`${home}/.cache`]: [{ name: "uv", mtimeMs: 0 }],
+			[`${home}/.local/bin`]: [{ name: "uv", mtimeMs: 0 }],
+			[`${home}/.npm`]: [{ name: "_cacache", mtimeMs: 0 }],
+		}
+		let reads = 0
+		const res = guardDisk(
+			{
+				usage: () => {
+					reads += 1
+					const pct = reads <= 2 ? 95 : 90
+					return { freeBytes: (100 - pct) * GB, totalBytes: 100 * GB }
+				},
+				list: (path) => (listing[path] ?? []).map((e) => ({ ...e, isDirectory: true })),
+				remove: (p: string) => removed.push(p),
+				prune: (argv: string[]) => {
+					pruned.push(argv)
+					return { code: 0 }
+				},
+				now: () => 0,
+				log: (line) => log.push(line),
+			},
+			{ base: "/tmp/pr-queue-work", cacheHome: home, refuseAtPct: 95 },
+		)
+		expect(pruned).toEqual([
+			["pnpm", "store", "prune"],
+			[`${home}/.local/bin/uv`, "cache", "clean"],
+			["npm", "cache", "clean", "--force"],
+		])
+		expect(res.pruned).toEqual([
+			"pnpm store prune",
+			`${home}/.local/bin/uv cache clean`,
+			"npm cache clean --force",
+		])
+		expect(log).toContain(`disk: pruned ${home}/.local/bin/uv cache clean`)
+		// Freed 5% → below the hard limit, so the tick is allowed to run again.
+		expect(res.refuse).toBe(false)
+	})
+
+	it("names only cache paths as prune targets — installed toolchains stay", () => {
+		const home = "/var/lib/pr-agent-server"
+		const listing: Record<string, { name: string; mtimeMs: number }[]> = {
+			// Installed toolchains exist in the service home, and must not produce
+			// any command: the agent needs them to run.
+			[`${home}/.rustup`]: [{ name: "toolchains", mtimeMs: 0 }],
+			[`${home}/.cargo`]: [{ name: "bin", mtimeMs: 0 }],
+			[`${home}/.local/bin`]: [{ name: "uv", mtimeMs: 0 }],
+			[`${home}/.cache`]: [],
+			[`${home}/.npm`]: [{ name: "_logs", mtimeMs: 0 }],
+		}
+		const list = (path: string) => (listing[path] ?? []).map((e) => ({ ...e, isDirectory: true }))
+		expect(cachePruneCommands(home, list)).toEqual([["pnpm", "store", "prune"]])
+	})
+
+	it("resolves uv inside the service home against the real filesystem", () => {
+		const home = mkdtempSync(join(tmpdir(), "diskguard-home-"))
+		try {
+			mkdirSync(join(home, ".cache", "uv"), { recursive: true })
+			mkdirSync(join(home, ".local", "bin"), { recursive: true })
+			writeFileSync(join(home, ".local", "bin", "uv"), "#!/bin/sh\n")
+			mkdirSync(join(home, ".npm", "_cacache"), { recursive: true })
+			// The unit's PATH does not include the service home's `.local/bin`, so
+			// a bare `uv` would exit 127 on the box this guard exists for.
+			const deps = nodeDiskDeps(
+				() => ({ code: 0 }),
+				() => {},
+			)
+			expect(cachePruneCommands(home, deps.list)).toEqual([
+				["pnpm", "store", "prune"],
+				[join(home, ".local", "bin", "uv"), "cache", "clean"],
+				["npm", "cache", "clean", "--force"],
+			])
+		} finally {
+			rmSync(home, { recursive: true, force: true })
+		}
 	})
 
 	it("names the biggest directories instead of guessing at caches", () => {
