@@ -1,3 +1,10 @@
+## [1.17.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.2...v1.17.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **disk:** reclaim the worker's own toolchain caches before refusing ([0d9d869](https://github.com/MythEclipse/pr-agent-server/commit/0d9d86924cebcfcc73de8941da8398106db4e18a))
+
 ## [1.17.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.1...v1.17.2) (2026-12-18)
 
 
