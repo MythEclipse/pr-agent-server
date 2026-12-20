@@ -1,3 +1,10 @@
+## [1.18.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.4...v1.18.5) (2026-12-20)
+
+
+### Bug Fixes
+
+* **auth:** serve Google callback on the legacy /api/auth/callback path ([#50](https://github.com/MythEclipse/pr-agent-server/issues/50)) ([693815f](https://github.com/MythEclipse/pr-agent-server/commit/693815f455c66d09e19eb370e32f6542ec8caff7))
+
 ## [1.18.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.3...v1.18.4) (2026-12-20)
 
 
