@@ -51,3 +51,25 @@ fn signs_github_app_jwt_with_pkcs8_pem() {
 fn rejects_garbage_key() {
     assert!(rsa_key_pair_from_pem("[REDACTED PRIVATE KEY]").is_err());
 }
+
+#[test]
+fn no_committed_private_key_fixtures() {
+    // Regression guard for the leaked GitHub App private keys that used to live
+    // under tests/fixtures/*.pem: throwaway keys are generated at test time
+    // (see pem_pair above), no real secret may be committed to the repo.
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
+    let fixtures = std::path::Path::new(&manifest_dir).join("tests/fixtures");
+    let mut committed_pems: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&fixtures) {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|ext| ext.to_str()) == Some("pem") {
+                committed_pems.push(entry.path());
+            }
+        }
+    }
+    assert!(
+        committed_pems.is_empty(),
+        "refusing to run with committed PEM private key fixtures (secret leak): {:?}",
+        committed_pems
+    );
+}
