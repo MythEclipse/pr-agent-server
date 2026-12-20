@@ -28,4 +28,4 @@ COPY resources/views ./resources/views
 ENV PORT=4023
 EXPOSE 4023
 ENTRYPOINT ["./pr-agent-server"]
-CMD ["serve"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "4023"]

@@ -80,7 +80,7 @@ NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=read-only
 ReadWritePaths=/var/lib/pr-agent-server /opt/pr-agent-server
-ExecStart=/usr/local/bin/bws-exec pr-agent env PORT=4023 /opt/pr-agent-server/pr-agent-server serve
+ExecStart=/usr/local/bin/bws-exec pr-agent env PORT=4023 /opt/pr-agent-server/pr-agent-server serve --host 127.0.0.1 --port 4023
 Restart=on-failure
 RestartSec=5
 
