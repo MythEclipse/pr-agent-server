@@ -1,3 +1,10 @@
+## [1.18.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.2...v1.18.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **deploy:** bind the server explicitly to 127.0.0.1:4023 ([#48](https://github.com/MythEclipse/pr-agent-server/issues/48)) ([b3858e2](https://github.com/MythEclipse/pr-agent-server/commit/b3858e2c56646a6f2246311899287073c23e8afd))
+
 ## [1.18.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.1...v1.18.2) (2026-12-20)
 
 ## [1.18.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.0...v1.18.1) (2026-12-20)
