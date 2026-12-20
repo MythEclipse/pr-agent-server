@@ -16,6 +16,7 @@ use crate::worker::deps::WorkerDeps;
 use crate::worker::github::{GitHubApi, RequestOpts};
 
 /// `GhClient` plus the token minting `gather_open_prs` needs.
+#[allow(async_fn_in_trait)]
 pub trait GhClient {
     async fn request(&self, method: &str, path: &str, opts: RequestOpts) -> crate::worker::github::GhResult;
     async fn installation_token(&self, install_id: i64) -> String;
@@ -75,6 +76,7 @@ async fn list_installation_repos(api: &GitHubApi, token: &str) -> Vec<Value> {
         if batch.is_empty() {
             break;
         }
+        let batch_len = batch.len();
         out.extend(batch);
         let total = data.get("total_count").and_then(|v| v.as_i64()).unwrap_or(0);
         if total > 0 {
@@ -84,7 +86,7 @@ async fn list_installation_repos(api: &GitHubApi, token: &str) -> Vec<Value> {
         } else {
             let should_break = match &res.link {
                 Some(link) => !link.contains("rel=\"next\""),
-                None => (batch.len() as u32) < PER_PAGE,
+                None => (batch_len as u32) < PER_PAGE,
             };
             if should_break {
                 break;
@@ -101,9 +103,7 @@ async fn list_open_prs(api: &GitHubApi, token: &str, full_name: &str) -> Vec<Val
         let res = api
             .request(
                 "GET",
-                &format!(
-                    "/repos/{full_name}/pulls?state=open&per_page={PER_PAGE}&page={page}&sort=updated"
-                ),
+                &format!("/repos/{full_name}/pulls?state=open&per_page={PER_PAGE}&page={page}&sort=updated"),
                 RequestOpts {
                     token: Some(token.to_string()),
                     json: None,
@@ -178,9 +178,7 @@ pub async fn gather_open_prs(deps: &WorkerDeps) -> Vec<OpenPr> {
     let mut results: Vec<OpenPr> = Vec::new();
     let installs = list_installations(&deps.api).await;
     for inst in installs {
-        let id = inst
-            .as_object()
-            .and_then(|o| o.get("id").and_then(|v| v.as_i64()));
+        let id = inst.as_object().and_then(|o| o.get("id").and_then(|v| v.as_i64()));
         let Some(id) = id else {
             continue;
         };

@@ -2789,6 +2789,7 @@ dependencies = [
  "hex",
  "hmac",
  "laravel-rust",
+ "libc",
  "mimalloc",
  "minijinja",
  "percent-encoding",

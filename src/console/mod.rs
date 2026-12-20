@@ -1,6 +1,7 @@
 mod admin;
 mod cli;
 mod inspire;
+mod worker;
 
 use laravel::schedule::{self, Schedule};
 

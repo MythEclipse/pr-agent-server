@@ -77,6 +77,7 @@ pub fn configure() -> ApplicationBuilder {
         .with_middleware(|middleware, _| {
             middleware
                 .trust_proxies(["127.0.0.1", "::1"])
+                .trust_hosts(trusted_hosts())
                 .web(|web| {
                     web.append(inertia::middleware(HandleInertiaRequests));
                 });
@@ -275,4 +276,22 @@ async fn record_failure_analytics(dir: &str, job: &crate::models::ReviewQueueJob
     extra.insert("model".to_string(), serde_json::json!(""));
     extra.insert("error".to_string(), serde_json::json!(error));
     analytics::append_analytics_event(dir, &format!("Failed to generate {error}"), &extra).await;
+}
+
+/// Hosts the production server answers for. `TrustHosts` rejects every other
+/// Host header with 400, so the public domain and the loopback health check
+/// must both be listed; `PR_AGENT_TRUSTED_HOSTS` (comma separated) extends it.
+fn trusted_hosts() -> Vec<String> {
+    let mut hosts: Vec<String> = vec![
+        "pr-agent.asepharyana.my.id".to_string(),
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "[::1]".to_string(),
+    ];
+    if let Ok(extra) = std::env::var("PR_AGENT_TRUSTED_HOSTS") {
+        for host in extra.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+            hosts.push(host.to_string());
+        }
+    }
+    hosts
 }

@@ -6,7 +6,7 @@
 //! of `GitHubApi::request`.
 
 use crate::worker::github::{GitHubApi, RequestOpts};
-use crate::worker::sync::merge::{encode_uri_component, sha8, SYNC_PR_PREFIX};
+use crate::worker::sync::merge::SYNC_PR_PREFIX;
 use crate::worker::sync::types::{ForkRepo, UpstreamInfo, UpstreamStatusOpts};
 use serde_json::Value;
 
@@ -94,10 +94,7 @@ pub async fn list_fork_repos(api: &GitHubApi) -> Vec<ForkRepo> {
             if meta_result.status != 200 || parent_full.is_empty() {
                 continue;
             }
-            let default_branch = meta
-                .get("default_branch")
-                .and_then(|v| v.as_str())
-                .unwrap_or("main");
+            let default_branch = meta.get("default_branch").and_then(|v| v.as_str()).unwrap_or("main");
             out.push(ForkRepo {
                 token: token.clone(),
                 fork: full.to_string(),
@@ -112,16 +109,8 @@ pub async fn list_fork_repos(api: &GitHubApi) -> Vec<ForkRepo> {
 /// `int(data.get("ahead_by", 0))` — non-finite/absent becomes 0.
 fn to_int(value: Option<&Value>) -> i64 {
     match value {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|f| f.trunc() as i64)
-            .unwrap_or(0),
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)).unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok().map(|f| f.trunc() as i64).unwrap_or(0),
         Some(Value::Bool(b)) => {
             if *b {
                 1
@@ -162,7 +151,7 @@ pub async fn upstream_status(
     // The PAT retry: on a non-200, retry once with the owner PAT.
     if result.status != 200 {
         if let Some(fetch_gh_token) = &opts.fetch_gh_token {
-            let pat = fetch_gh_token();
+            let pat = (fetch_gh_token)();
             if !pat.is_empty() {
                 result = api
                     .request(
@@ -218,12 +207,7 @@ pub async fn upstream_status(
 
 /// `_sync_open_pr(...)` — number of an already-open upstream-sync PR targeting
 /// `base_branch`, else 0. Throws (Err) on a non-200 or pagination runaway.
-pub async fn sync_open_pr(
-    api: &GitHubApi,
-    token: &str,
-    fork: &str,
-    base_branch: &str,
-) -> Result<u32, String> {
+pub async fn sync_open_pr(api: &GitHubApi, token: &str, fork: &str, base_branch: &str) -> Result<u32, String> {
     for page in 1..=100 {
         let result = api
             .request(
@@ -247,7 +231,7 @@ pub async fn sync_open_pr(
                 return Err(format!(
                     "Cannot confirm existing sync PRs for {fork} (HTTP {})",
                     result.status
-                ))
+                ));
             }
         };
         for pr in prs {
@@ -268,7 +252,7 @@ pub async fn sync_open_pr(
                 }
             }
         }
-        let link_has_next = result
+        let _link_has_next = result
             .link
             .as_deref()
             .map(|l| l.contains("rel=\"next\""))

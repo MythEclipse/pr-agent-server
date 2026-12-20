@@ -1,3 +1,42 @@
+## [1.18.7](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.6...v1.18.7) (2026-12-20)
+
+## [1.18.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.5...v1.18.6) (2026-12-20)
+
+
+### Bug Fixes
+
+* **github:** accept PKCS[#1](https://github.com/MythEclipse/pr-agent-server/issues/1) GitHub App private keys ([#51](https://github.com/MythEclipse/pr-agent-server/issues/51)) ([2d9ba33](https://github.com/MythEclipse/pr-agent-server/commit/2d9ba3324b1f37fa819b4379da6b629c6b2801fd))
+
+## [1.18.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.4...v1.18.5) (2026-12-20)
+
+
+### Bug Fixes
+
+* **auth:** serve Google callback on the legacy /api/auth/callback path ([#50](https://github.com/MythEclipse/pr-agent-server/issues/50)) ([693815f](https://github.com/MythEclipse/pr-agent-server/commit/693815f455c66d09e19eb370e32f6542ec8caff7))
+
+## [1.18.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.3...v1.18.4) (2026-12-20)
+
+
+### Bug Fixes
+
+* **server:** trust the production domain and loopback hosts ([#49](https://github.com/MythEclipse/pr-agent-server/issues/49)) ([29f79eb](https://github.com/MythEclipse/pr-agent-server/commit/29f79eb7d1baf34067733f243107fce3a488cdb7))
+
+## [1.18.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.2...v1.18.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **deploy:** bind the server explicitly to 127.0.0.1:4023 ([#48](https://github.com/MythEclipse/pr-agent-server/issues/48)) ([b3858e2](https://github.com/MythEclipse/pr-agent-server/commit/b3858e2c56646a6f2246311899287073c23e8afd))
+
+## [1.18.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.1...v1.18.2) (2026-12-20)
+
+## [1.18.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.0...v1.18.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* integrate worker pr/ops/sync clusters, worker CLI and compile cleanly ([#46](https://github.com/MythEclipse/pr-agent-server/issues/46)) ([ba56a42](https://github.com/MythEclipse/pr-agent-server/commit/ba56a4226df2abee975bc5c685cedaafa4be5fee))
+
 # [1.18.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.4...v1.18.0) (2026-12-20)
 
 

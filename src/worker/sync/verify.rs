@@ -4,14 +4,14 @@ use crate::worker::deps::WorkerDeps;
 use crate::worker::git::GitRunner;
 use crate::worker::github::RequestOpts;
 use crate::worker::state::SyncState;
-use crate::worker::sync::config::{num, pending_verify, sync_config, sync_entry};
-use crate::worker::sync::merge::{
-    encode_uri_component, head, sha8, sync_revert_merge, REVERT_COLOR,
-};
 use crate::worker::sync::config::RepoOverrides;
+use crate::worker::sync::config::{pending_verify, sync_config, sync_entry};
+use crate::worker::sync::merge::{encode_uri_component, sha8, sync_revert_merge};
 use crate::worker::sync::types::RevertArgs;
 use serde_json::Value;
 use std::collections::HashMap;
+
+const REVERT_COLOR: u32 = 0xe74c3c;
 
 /// `failed[:3]` — a cap on a report, not a filter.
 const NAME_CAP: usize = 3;
@@ -23,12 +23,7 @@ pub struct CheckRuns {
     pub complete: bool,
 }
 
-pub async fn list_check_runs(
-    api: &crate::worker::github::GitHubApi,
-    token: &str,
-    fork: &str,
-    sha: &str,
-) -> CheckRuns {
+pub async fn list_check_runs(api: &crate::worker::github::GitHubApi, token: &str, fork: &str, sha: &str) -> CheckRuns {
     let result = api
         .request(
             "GET",
@@ -63,17 +58,18 @@ pub async fn verify_pending_syncs(
     dry: bool,
 ) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
+    let deps_for_run = deps.clone();
     let run_closure =
-        |args: &[String], cwd: Option<&str>, timeout: Option<u64>| deps.run(args, cwd, timeout);
-    let git_runner: &dyn GitRunner = &run_closure;
+        move |args: &[String], cwd: Option<&str>, timeout: Option<u64>| deps_for_run.run(args, cwd, timeout);
+    let git_runner: &GitRunner = &run_closure;
     let workdirs = deps.workdirs();
 
     let forks: Vec<String> = state.keys().cloned().collect();
     for fork in forks {
         let pending = {
-            let e = state.get(fork).and_then(|v| v.as_object());
+            let e = state.get(&fork).and_then(|v| v.as_object());
             match e {
-                Some(o) => pending_verify(o).cloned(),
+                Some(o) => pending_verify(o),
                 None => None,
             }
         };
@@ -124,7 +120,7 @@ pub async fn verify_pending_syncs(
             .api
             .request(
                 "GET",
-                &format!("/repos/{fork}/commits/{}", fork, encode_uri_component(branch)),
+                &format!("/repos/{fork}/commits/{}", encode_uri_component(branch)),
                 RequestOpts {
                     token: Some(token.clone()),
                     ..Default::default()
@@ -159,7 +155,7 @@ pub async fn verify_pending_syncs(
             continue;
         }
 
-        let checks = list_check_runs(&deps.api, &token, fork, &pending.sha).await;
+        let checks = list_check_runs(&deps.api, &token, &fork, &pending.sha).await;
         if checks.status != 200 || !checks.complete {
             lines.push(format!(
                 "   ⏳ {fork}: could not read the complete CI list; CI monitoring continues"
@@ -186,13 +182,9 @@ pub async fn verify_pending_syncs(
             let names: Vec<String> = failed
                 .iter()
                 .take(NAME_CAP)
-                .map(|c| {
-                    c.get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("?")
-                        .to_string()
-                })
+                .map(|c| c.get("name").and_then(|v| v.as_str()).unwrap_or("?").to_string())
                 .collect();
+            let token_for_revert = deps.fetch_gh_token();
             let reverted = sync_revert_merge(
                 git_runner,
                 &workdirs,
@@ -203,7 +195,7 @@ pub async fn verify_pending_syncs(
                     pre_merge_sha: pending.pre_merge_sha.clone(),
                     expected_head_sha: pending.sha.clone(),
                     reason: format!("CI failed: {}", names.join(", ")),
-                    fetch_gh_token: Some(Box::new(|| deps.fetch_gh_token())),
+                    fetch_gh_token: Some(std::sync::Arc::new(move || token_for_revert.clone())),
                 },
             );
             if !reverted.ok {
