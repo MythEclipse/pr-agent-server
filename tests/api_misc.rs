@@ -201,6 +201,51 @@ async fn docs_spec_lists_the_http_surface(app: Application) {
 }
 
 #[laravel::test]
+async fn legacy_root_alias_accepts_signed_webhook(app: Application) {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+    let body = json!({
+        "pull_request": {
+            "number": 9,
+            "state": "open",
+            "draft": false,
+            "url": "https://api.github.com/repos/acme/widgets/pulls/9"
+        }
+    })
+    .to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").unwrap();
+    mac.update(body.as_bytes());
+    let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    let response = app
+        .post("/")
+        .header("x-github-event", "pull_request")
+        .header("x-hub-signature-256", sig)
+        .body(body)
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json(), json!({ "ok": true, "triggered": true }));
+}
+
+#[laravel::test]
+async fn analytics_returns_json_summary_for_admin_session(app: Application) -> laravel::Result<()> {
+    use laravel::model::create;
+    let admin = create!(app::models::User {
+        name: "Admin",
+        email: "admin@example.com",
+        password: "password",
+        role: "admin",
+    })
+    .await?;
+    let response = app.get("/api/analytics").acting_as(&admin).await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json();
+    assert!(body.get("total_events").is_some());
+    assert!(body.get("failure_count").is_some());
+    assert!(body.get("recent").is_some());
+    Ok(())
+}
+
+#[laravel::test]
 async fn health_reports_the_real_configured_model(app: Application) {
     let response = app.get("/health").await;
     assert_eq!(response.status(), 200);

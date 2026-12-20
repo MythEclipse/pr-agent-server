@@ -264,6 +264,23 @@ impl PrAgentConfig {
         }
     }
 
+    /// Boot-time guard: name every admin whose address is not on the
+    /// allowlist. Such an account can still complete sign-in, but the
+    /// per-request allowlist check then answers 401 and the dashboard renders
+    /// empty — the exact production lockout this warning exists to surface.
+    pub fn admin_lockout_warnings(&self, admin_emails: &[String]) -> Vec<String> {
+        admin_emails
+            .iter()
+            .filter(|email| !self.is_email_allowed(email))
+            .map(|email| {
+                format!(
+                    "admin account {} is not on AUTH_ALLOWED_EMAILS; sign-in succeeds but every request will answer 401. Add the address to AUTH_ALLOWED_EMAILS.",
+                    email.trim()
+                )
+            })
+            .collect()
+    }
+
     pub fn is_email_allowed(&self, email: &str) -> bool {
         let target = email.trim().to_lowercase();
         self.allowed_emails.iter().any(|allowed| allowed == &target)

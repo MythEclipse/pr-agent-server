@@ -163,3 +163,31 @@ async fn google_sign_in_denied_returns_to_login(app: Application) -> laravel::Re
     assert!(User::all().await?.is_empty());
     Ok(())
 }
+
+#[test]
+fn admin_lockout_warnings_name_each_excluded_admin() {
+    let cfg = cfg_with_allowlist("owner@example.com");
+    assert!(cfg.admin_lockout_warnings(&["owner@example.com".into()]).is_empty());
+    let warnings = cfg.admin_lockout_warnings(&["owner@example.com".into()]);
+    assert!(warnings.is_empty());
+
+    let cfg = cfg_with_allowlist("someone-else@example.com");
+    let warnings = cfg.admin_lockout_warnings(&["owner@example.com".into()]);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("owner@example.com"));
+    assert!(warnings[0].contains("401"));
+
+    let cfg = cfg_with_allowlist("kept@example.com");
+    let warnings = cfg.admin_lockout_warnings(&["kept@example.com".into(), "dropped@example.com".into()]);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("dropped@example.com"));
+    assert!(!warnings.join(" ").contains("kept@example.com"));
+
+    assert!(cfg.admin_lockout_warnings(&[]).is_empty());
+
+    let cfg = cfg_with_allowlist(" owner@example.COM ");
+    assert!(cfg.admin_lockout_warnings(&["Owner@Example.com".into()]).is_empty());
+
+    let empty = cfg_with_allowlist("");
+    assert_eq!(empty.admin_lockout_warnings(&["owner@example.com".into()]).len(), 1);
+}

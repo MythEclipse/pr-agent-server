@@ -1,0 +1,329 @@
+use app::config::PrAgentConfig;
+use app::review::diff::{
+    EditType, FilePatchInfo, decouple_and_convert_to_hunks_with_lines_numbers, extend_patch, generate_full_patch,
+    omit_deletion_hunks, parse_hunk_header,
+};
+use app::review::markdown::{convert_to_markdown_v2, is_value_no};
+use app::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE};
+use app::review::template::render_template;
+use app::review::token::count_tokens;
+use app::review::tools::review::large_pr_notice;
+use app::review::yaml::load_yaml;
+use laravel::config::Env;
+use serde_json::{Value, json};
+
+#[test]
+fn parse_hunk_header_parses_sections_and_single_line_hunks() {
+    let h = parse_hunk_header("@@ -12,4 +13,6 @@ def foo()").unwrap();
+    assert_eq!(h.start1, 12);
+    assert_eq!(h.size1, 4);
+    assert_eq!(h.start2, 13);
+    assert_eq!(h.size2, 6);
+    assert_eq!(h.section_header, "def foo()");
+    let h = parse_hunk_header("@@ -1 +1 @@").unwrap();
+    assert_eq!(h.start1, 1);
+    assert_eq!(h.size1, 1);
+    assert_eq!(h.start2, 1);
+    assert_eq!(h.size2, 1);
+    assert_eq!(h.section_header, "");
+}
+
+#[test]
+fn omit_deletion_hunks_drops_delete_only_hunks() {
+    let patch = [
+        "@@ -1,3 +1,3 @@",
+        " line1",
+        "-old",
+        "+new",
+        " line3",
+        "@@ -5,3 +5,1 @@",
+        "-a",
+        "-b",
+        "+c",
+        "@@ -10,2 +10,2 @@",
+        "-gone1",
+        "-gone2",
+    ]
+    .join("\n");
+    let out = omit_deletion_hunks(&patch);
+    assert!(out.contains("-old"));
+    assert!(out.contains("+new"));
+    assert!(out.contains("+c"));
+    assert!(!out.contains("-gone1"));
+}
+
+#[test]
+fn extend_patch_adds_context_lines_with_line_numbers() {
+    let original = ["a", "b", "c", "d", "e", "f"].join("\n");
+    let patch = "@@ -2,1 +2,1 @@\n b\n-c\n+d\n";
+    let cfg = PrAgentConfig::load(&Env::default());
+    let extended = extend_patch(patch, &original, 1, 1, "test.ts", "", &cfg);
+    assert!(extended.contains("@@ -1,3 +1,3 @@"));
+    assert!(extended.contains(" a"));
+    assert!(extended.contains(" c"));
+}
+
+#[test]
+fn decouple_convert_renders_numbered_hunks_and_deleted_marker() {
+    let patch = "@@ -1,3 +1,3 @@\n line1\n-old\n+new\n line3\n";
+    let file = FilePatchInfo {
+        filename: "src/x.py".into(),
+        base_file: "line1\nold\nline3\n".into(),
+        head_file: "line1\nnew\nline3\n".into(),
+        patch: patch.into(),
+        edit_type: EditType::Modified,
+        num_plus_lines: 1,
+        num_minus_lines: 1,
+    };
+    let out = decouple_and_convert_to_hunks_with_lines_numbers(patch, Some(&file));
+    assert!(out.contains("## File: 'src/x.py'"));
+    assert!(out.contains("__new hunk__"));
+    assert!(out.contains("__old hunk__"));
+    assert!(out.contains("1  line1"));
+    assert!(out.contains("2 +new"));
+    assert!(out.contains("-old"));
+
+    let gone = FilePatchInfo {
+        filename: "gone.py".into(),
+        base_file: "x".into(),
+        head_file: "".into(),
+        patch: "".into(),
+        edit_type: EditType::Deleted,
+        num_plus_lines: 0,
+        num_minus_lines: 1,
+    };
+    let out = decouple_and_convert_to_hunks_with_lines_numbers("", Some(&gone));
+    assert!(out.contains("was deleted"));
+}
+
+#[test]
+fn generate_full_patch_respects_token_budget() {
+    let mut cfg = PrAgentConfig::load(&Env::default());
+    cfg.max_model_tokens = 200;
+    cfg.custom_model_max_tokens = 200;
+    cfg.output_buffer_soft_threshold = 0;
+    cfg.output_buffer_hard_threshold = 0;
+    let file_dict = vec![
+        ("a.py".to_string(), "aaa".to_string(), 10, EditType::Modified),
+        ("b.py".to_string(), "bbb".to_string(), 10, EditType::Modified),
+    ];
+    let res = generate_full_patch(&file_dict, 100, 5, &cfg, true);
+    assert_eq!(res.patches.len(), 2);
+    assert!(res.remaining_files.is_empty());
+    let res2 = generate_full_patch(&file_dict, 11, 10, &cfg, true);
+    assert_eq!(res2.patches.len(), 1);
+    assert_eq!(res2.remaining_files.len(), 1);
+}
+
+#[test]
+fn load_yaml_parses_clean_review() {
+    let text = "review:\n  score: 89\n  relevant_tests: |\n    No\n  key_issues_to_review:\n    - relevant_file: src/x.py\n      issue_header: Possible Bug\n      issue_content: something\n      start_line: 12\n      end_line: 14\n";
+    let data = load_yaml(&text, &["review:", "relevant_tests:"], "review", "security_concerns").unwrap();
+    let review = &data["review"];
+    assert_eq!(review["score"], 89);
+    assert_eq!(review["key_issues_to_review"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn load_yaml_recovers_from_fenced_yaml() {
+    let text = "Here is the review:\n```yaml\nreview:\n  score: 42\n```\n";
+    let data = load_yaml(&text, &[], "review", "security_concerns").unwrap();
+    assert!(data.get("review").is_some());
+}
+
+#[test]
+fn load_yaml_recovers_from_fence_followed_by_prose() {
+    let text = "```yaml\nreview:\n  estimated_effort_to_review_[1-5]: 1\n  security_concerns: |\n    No\n```\n\n**Review summary:**\n\nThis is a Dependabot patch-level dependency bump.\nNothing to flag.";
+    let data = load_yaml(&text, &[], "review", "security_concerns").unwrap();
+    let review = &data["review"];
+    assert_eq!(review["estimated_effort_to_review_[1-5]"], 1);
+    assert_eq!(review["security_concerns"].as_str().unwrap().trim(), "No");
+    let md = convert_to_markdown_v2(&data, true, true);
+    assert!(!md.contains("Review summary"));
+}
+
+#[test]
+fn load_yaml_recovers_under_indented_block_scalar() {
+    let text = [
+        "```yaml",
+        "review:",
+        "  ticket_compliance_check:",
+        "    - ticket_url: |",
+        " dependabot/npm_and_yarn/vite-8.3.4",
+        "      ticket_requirements: |",
+        "        - Bump the vite dev dependency.",
+        "  estimated_effort_to_review_[1-5]: 1",
+        "  key_issues_to_review:",
+        "    - relevant_file: |",
+        "        package.json",
+        "      issue_header: |",
+        "        Major Version Bump",
+        "      start_line: 1",
+        "      end_line: 1",
+        "  security_concerns: |",
+        "    No",
+        "```",
+    ]
+    .join("\n");
+    let data = load_yaml(&text, &[], "review", "security_concerns").unwrap();
+    let review = &data["review"];
+    assert_eq!(review["security_concerns"].as_str().unwrap().trim(), "No");
+    let issues = review["key_issues_to_review"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    let compliance = review["ticket_compliance_check"].as_array().unwrap();
+    assert_eq!(
+        compliance[0]["ticket_url"].as_str().unwrap().trim(),
+        "dependabot/npm_and_yarn/vite-8.3.4"
+    );
+    assert!(
+        compliance[0]["ticket_requirements"]
+            .to_string()
+            .contains("Bump the vite dev dependency")
+    );
+}
+
+#[test]
+fn load_yaml_splits_collapsed_list_items() {
+    let text = [
+        "```yaml",
+        "review:",
+        "  ticket_compliance_check: []",
+        "  estimated_effort_to_review_[1-5]: |",
+        "    2",
+        "",
+        "  key_issues_to_review:",
+        "    - relevant_file: |",
+        "        package.json",
+        "      issue_header: |",
+        "        Major version bump",
+        "      start_line: 1",
+        "      end_line: 1    - relevant_file: |",
+        "        package.json",
+        "      issue_header: |",
+        "        Lockfile not updated",
+        "      start_line: 1",
+        "      end_line: 1",
+        "",
+        "  security_concerns: |",
+        "    No",
+        "```",
+    ]
+    .join("\n");
+    let data = load_yaml(&text, &[], "review", "security_concerns").unwrap();
+    let review = &data["review"];
+    assert_eq!(review["key_issues_to_review"].as_array().unwrap().len(), 2);
+    assert_eq!(review["security_concerns"].as_str().unwrap().trim(), "No");
+}
+
+#[test]
+fn count_tokens_with_o200k() {
+    let n = count_tokens("Hello world");
+    assert!(n > 0);
+    assert!(n < 10);
+}
+
+#[test]
+fn convert_to_markdown_v2_renders_sections() {
+    let md = convert_to_markdown_v2(
+        &json!({
+            "review": {
+                "estimated_effort_to_review": "3",
+                "relevant_tests": "No",
+                "security_concerns": "No",
+                "key_issues_to_review": [],
+                "score": 89
+            }
+        }),
+        true,
+        true,
+    );
+    assert!(md.contains("## PR Reviewer Guide 🔍"));
+    assert!(md.contains("🔵"));
+    assert!(md.contains("No relevant tests"));
+    assert!(md.contains("Score"));
+}
+
+#[test]
+fn render_template_strict_undefined_and_review_prompts() {
+    let rendered = render_template(
+        "{% if require_score %}s={{score}}{% endif %}",
+        &json!({ "require_score": true, "score": 89 }),
+    )
+    .unwrap();
+    assert_eq!(rendered, "s=89");
+    assert!(render_template("{{missing}}", &json!({})).is_err());
+
+    let vars: Value = json!({
+        "title": "feat: x",
+        "branch": "main",
+        "description": "desc",
+        "language": "TypeScript",
+        "diff": "diff",
+        "num_pr_files": 2,
+        "num_max_findings": 3,
+        "require_score": true,
+        "require_tests": true,
+        "require_estimate_effort_to_review": true,
+        "require_security_review": true,
+        "require_estimate_contribution_time_cost": false,
+        "require_can_be_split_review": false,
+        "require_todo_scan": false,
+        "question_str": "",
+        "answer_str": "",
+        "extra_instructions": "",
+        "skills_context": "",
+        "repo_context": "",
+        "commit_messages_str": "1. fix",
+        "custom_labels": "",
+        "enable_custom_labels": false,
+        "is_ai_metadata": false,
+        "related_tickets": [],
+        "duplicate_prompt_examples": false,
+        "date": "2026-09-21"
+    });
+    let sys = render_template(REVIEW_SYSTEM_TEMPLATE, &vars).unwrap();
+    assert!(sys.contains("You are PR-Reviewer"));
+    assert!(sys.contains("key_issues_to_review"));
+    let mut user_vars = vars.clone();
+    user_vars["diff"] = json!("the diff");
+    let user = render_template(REVIEW_USER_TEMPLATE, &user_vars).unwrap();
+    assert!(user.contains("Title: feat: x"));
+    assert!(user.contains("the diff"));
+}
+
+#[test]
+fn model_token_limit_uses_real_window() {
+    let mut cfg = PrAgentConfig::load(&Env::default());
+    cfg.max_model_tokens = 0;
+    cfg.custom_model_max_tokens = 0;
+    assert_eq!(cfg.model_token_limit("claude-opus-5"), 1_000_000);
+    assert_eq!(cfg.model_token_limit("claude-sonnet-5"), 1_000_000);
+    assert_eq!(cfg.model_token_limit("claude-haiku-4-5-20251001"), 200_000);
+    cfg.max_model_tokens = 50_000;
+    assert_eq!(cfg.model_token_limit("claude-opus-5"), 50_000);
+}
+
+#[test]
+fn partial_review_disclosure_names_and_caps_files() {
+    let notice = large_pr_notice(&["src/big.ts".into(), "src/other.ts".into()]);
+    assert!(notice.contains("2 file(s) were not analysed"));
+    assert!(notice.contains("src/big.ts"));
+    assert!(notice.contains("src/other.ts"));
+    assert!(notice.to_lowercase().contains("never seen by the model"));
+
+    let many: Vec<String> = (0..35).map(|i| format!("src/file{i}.ts")).collect();
+    let notice = large_pr_notice(&many);
+    assert!(notice.contains("35 file(s) were not analysed"));
+    assert!(notice.contains("src/file19.ts"));
+    assert!(!notice.contains("src/file20.ts"));
+    assert!(notice.contains("and 15 more"));
+
+    assert!(large_pr_notice(&[]).contains("0 file(s)"));
+}
+
+#[test]
+fn is_value_no_rejects_real_findings_starting_with_no() {
+    assert!(is_value_no("No"));
+    assert!(is_value_no("No security concerns identified"));
+    assert!(!is_value_no("No, missing auth check on /admin"));
+}
