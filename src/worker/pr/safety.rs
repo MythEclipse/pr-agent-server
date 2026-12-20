@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: ported pr_agent code / test fixtures use untyped JSON
-/**
+/*
  * PR-Agent review safety analysis — port of `scripts/pr-queue-worker.py`
  * lines 352-391 (`analyze_review_safety`).
  *

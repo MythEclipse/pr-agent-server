@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: ported pr_agent code; GitHub payloads are untyped JSON
-/**
+/*
  * CI gate + stale-CI close — port of `scripts/pr-queue-worker.py` lines
  * 395-406 (`check_ci_passed`) and 564-580 (`close_stale_ci_pr`), plus the
  * `STALE_CI_CLOSE_DAYS` constant from line 586.
@@ -11,7 +11,7 @@
  * them silently changes behaviour, so they are transcribed byte for byte.
  */
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::worker::github::{GitHubApi, RequestOpts};
 use crate::worker::pr::commit_status::check_commit_status;
@@ -19,7 +19,7 @@ use crate::worker::pr::workflows::has_configured_pr_workflow;
 
 pub const STALE_CI_CLOSE_DAYS: u64 = 2;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CiResult {
     pub ok: bool,
     pub msg: String,
@@ -63,12 +63,7 @@ const PASSED_CONCLUSIONS: &[&str] = &["success", "neutral", "skipped"];
 const CHECK_PAGE_SIZE: u32 = 100;
 const MAX_CHECK_PAGES: u32 = 10;
 
-pub async fn list_check_runs(
-    api: &GitHubApi,
-    token: &str,
-    repo: &str,
-    sha: &str,
-) -> (u16, Vec<Value>, bool) {
+pub async fn list_check_runs(api: &GitHubApi, token: &str, repo: &str, sha: &str) -> (u16, Vec<Value>, bool) {
     let mut runs: Vec<Value> = Vec::new();
     let mut status: u16 = 200;
     let mut last_total: Option<i64> = None;
@@ -76,9 +71,7 @@ pub async fn list_check_runs(
         let res = api
             .request(
                 "GET",
-                &format!(
-                    "/repos/{repo}/commits/{sha}/check-runs?per_page={CHECK_PAGE_SIZE}&page={page}"
-                ),
+                &format!("/repos/{repo}/commits/{sha}/check-runs?per_page={CHECK_PAGE_SIZE}&page={page}"),
                 RequestOpts {
                     token: Some(token.to_string()),
                     json: None,
@@ -88,48 +81,36 @@ pub async fn list_check_runs(
             .await;
         status = res.status;
         if status != 200 {
-            return (status, runs, false);
+            return (status, runs.clone(), false);
         }
         let Some(body) = res.data.as_object() else {
-            return (status, runs, false);
+            return (status, runs.clone(), false);
         };
         let Some(page_runs) = body.get("check_runs").and_then(|v| v.as_array()) else {
-            return (status, runs, false);
+            return (status, runs.clone(), false);
         };
         runs.extend(page_runs.iter().cloned());
         let total = body.get("total_count").and_then(|v| v.as_i64());
         if let Some(total) = total {
             if (runs.len() as i64) >= total {
-                return (status, runs, true);
+                return (status, runs.clone(), true);
             }
         }
         if page_runs.is_empty() {
-            return (
-                status,
-                runs,
-                total.map_or(true, |t| (runs.len() as i64) >= t),
-            );
+            let seen = runs.len() as i64;
+            return (status, runs, total.map_or(true, |t| seen >= t));
         }
         if total.is_none() && (page_runs.len() as u32) < CHECK_PAGE_SIZE {
-            return (status, runs, true);
+            return (status, runs.clone(), true);
         }
         last_total = total;
     }
     let total = last_total;
-    (
-        status,
-        runs,
-        total.map_or(false, |t| (runs.len() as i64) >= t),
-    )
+    let seen = runs.len() as i64;
+    (status, runs, total.map_or(false, |t| seen >= t))
 }
 
-pub async fn check_ci_passed(
-    api: &GitHubApi,
-    token: &str,
-    repo: &str,
-    sha: &str,
-    pat: &str,
-) -> CiResult {
+pub async fn check_ci_passed(api: &GitHubApi, token: &str, repo: &str, sha: &str, pat: &str) -> CiResult {
     let (status, all, complete) = list_check_runs(api, token, repo, sha).await;
     let checks: Vec<Value> = all.iter().filter(|c| !is_self_check(c)).cloned().collect();
     if all.is_empty() && status != 200 {
@@ -137,14 +118,13 @@ pub async fn check_ci_passed(
             ok: false,
             unknown: true,
             msg: format!("⚠️ CI status unavailable (HTTP {status})"),
+            ..Default::default()
         };
     }
     let failed: Vec<Value> = checks
         .iter()
         .filter(|c| {
-            c.as_object()
-                .and_then(|o| o.get("status").and_then(|v| v.as_str()))
-                == Some("completed")
+            c.as_object().and_then(|o| o.get("status").and_then(|v| v.as_str())) == Some("completed")
                 && !PASSED_CONCLUSIONS.contains(
                     &c.as_object()
                         .and_then(|o| o.get("conclusion").and_then(|v| v.as_str()))
@@ -157,15 +137,12 @@ pub async fn check_ci_passed(
         return CiResult {
             ok: false,
             msg: format!("CI FAILED: {}", join_names(&failed)),
+            ..Default::default()
         };
     }
     let pending: Vec<Value> = checks
         .iter()
-        .filter(|c| {
-            c.as_object()
-                .and_then(|o| o.get("status").and_then(|v| v.as_str()))
-                != Some("completed")
-        })
+        .filter(|c| c.as_object().and_then(|o| o.get("status").and_then(|v| v.as_str())) != Some("completed"))
         .cloned()
         .collect();
     if !pending.is_empty() {
@@ -173,6 +150,7 @@ pub async fn check_ci_passed(
             ok: false,
             pending: true,
             msg: format!("CI pending: {}", join_names(&pending)),
+            ..Default::default()
         };
     }
     if !complete {
@@ -183,6 +161,7 @@ pub async fn check_ci_passed(
                 "⚠️ CI partially read ({} checks seen) — not merging on an incomplete list",
                 checks.len()
             ),
+            ..Default::default()
         };
     }
     let legacy = check_commit_status(api, token, repo, sha, pat).await;
@@ -226,25 +205,33 @@ pub async fn check_ci_with_suite_requirement(
             ok: false,
             unknown: true,
             msg: "⚠️ Could not confirm a real CI run on this head (check list incomplete) — not merging".to_string(),
+            ..Default::default()
         };
     }
     let real: Vec<Value> = runs.iter().filter(|c| !is_self_check(c)).cloned().collect();
     let names: std::collections::HashSet<String> = real
         .iter()
-        .filter_map(|c| c.as_object().and_then(|o| o.get("name").and_then(|v| v.as_str())).map(str::to_string))
+        .filter_map(|c| {
+            c.as_object()
+                .and_then(|o| o.get("name").and_then(|v| v.as_str()))
+                .map(str::to_string)
+        })
         .collect();
     if expected_checks.iter().any(|name| names.contains(name)) {
         return result;
     }
-    if real.iter().any(|c| {
-        c.as_object()
-            .and_then(|o| o.get("app").and_then(|v| v.as_str()))
-            == Some("github-actions")
-    }) {
+    if real
+        .iter()
+        .any(|c| c.as_object().and_then(|o| o.get("app").and_then(|v| v.as_str())) == Some("github-actions"))
+    {
         return result;
     }
     let names_vec: Vec<String> = names.into_iter().collect();
-    let joined = if names_vec.is_empty() { "nothing" } else { names_vec.join(", ") };
+    let joined = if names_vec.is_empty() {
+        "nothing".to_string()
+    } else {
+        names_vec.join(", ")
+    };
     let has_wf = has_configured_pr_workflow(api, token, repo, sha, pat, SELF_CHECK_NAMES).await;
     if has_wf == "no" {
         return result;
@@ -253,6 +240,7 @@ pub async fn check_ci_with_suite_requirement(
         ok: false,
         unknown: true,
         msg: format!("⚠️ No real CI ran on this head (only: {joined}) — likely a [skip ci] commit"),
+        ..Default::default()
     }
 }
 

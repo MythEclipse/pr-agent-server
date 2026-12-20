@@ -42,6 +42,36 @@ serde_yaml = "0.9"
 minijinja = { version = "2", features = ["loader"] }
 tiktoken-rs = "0.12"
 futures = "0.3"
+libc = "0.2"
+
+[lints.clippy]
+# Style-only lints: the worker port keeps the reference implementation's
+# control flow and literal report strings, so these pedantic suggestions are
+# not worth the churn. Correctness lints stay on (and CI runs -D warnings).
+collapsible_if = "allow"
+collapsible_match = "allow"
+drop_non_drop = "allow"
+empty_line_after_doc_comments = "allow"
+manual_contains = "allow"
+manual_pattern_char_comparison = "allow"
+manual_range_contains = "allow"
+needless_borrow = "allow"
+needless_lifetimes = "allow"
+needless_return = "allow"
+redundant_closure = "allow"
+redundant_closure_call = "allow"
+regex_creation_in_loops = "allow"
+too_many_arguments = "allow"
+trim_split_whitespace = "allow"
+type_complexity = "allow"
+unnecessary_map_or = "allow"
+unnecessary_sort_by = "allow"
+unnecessary_to_owned = "allow"
+unnecessary_unwrap = "allow"
+useless_borrows_in_formatting = "allow"
+useless_conversion = "allow"
+useless_format = "allow"
+useless_vec = "allow"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

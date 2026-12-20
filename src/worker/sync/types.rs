@@ -1,7 +1,7 @@
-/// The sync flow's type surface: what a sync can report, what it needs, and the
-/// injection points that keep every external effect out of module scope.
-///
-/// Port of `legacy/worker/src/sync/types.ts` (moved from run.ts).
+//! The sync flow's type surface: what a sync can report, what it needs, and the
+//! injection points that keep every external effect out of module scope.
+//!
+//! Port of `legacy/worker/src/sync/types.ts` (moved from run.ts).
 
 use crate::worker::state::SyncState;
 
@@ -97,10 +97,10 @@ pub struct ForkRepo {
 pub type UpstreamInfo = (i64, i64, String);
 
 /// What `upstream_status` needs beyond the request itself.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct UpstreamStatusOpts {
     /// `_fetch_gh_token()` — `None` means no PAT is available.
-    pub fetch_gh_token: Option<Box<dyn Fn() -> String + Send + Sync>>,
+    pub fetch_gh_token: Option<std::sync::Arc<dyn Fn() -> String + Send + Sync>>,
 }
 
 /// `openSyncPr`'s injected extras, so the timestamp and the PAT are testable.
@@ -111,7 +111,7 @@ pub struct OpenPrOpts {
 }
 
 /// Python `_sync_revert_merge`'s arguments.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RevertArgs {
     /// The installation token, used for the clone and as the push fallback.
     pub app_token: String,
@@ -124,7 +124,7 @@ pub struct RevertArgs {
     /// Reported in the success detail; never used to decide anything.
     pub reason: String,
     /// `_fetch_gh_token()` — the PAT the push tries first.
-    pub fetch_gh_token: Option<Box<dyn Fn() -> String + Send + Sync>>,
+    pub fetch_gh_token: Option<std::sync::Arc<dyn Fn() -> String + Send + Sync>>,
 }
 
 /// The per-fork entry, typed. `SyncState` entries are `Map<String, Value>`.

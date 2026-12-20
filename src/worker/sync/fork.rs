@@ -2,17 +2,16 @@
 //! Port of `legacy/worker/src/sync/fork.ts` (`syncForkRepo`, moved from run.ts).
 
 use crate::worker::deps::WorkerDeps;
-use crate::worker::git::{self, GitRunner, push_ref, redact_credentials};
+use crate::worker::git::{GitRunner, push_ref, redact_credentials};
 use crate::worker::github::RequestOpts;
 use crate::worker::state::SyncState;
-use crate::worker::sync::config::{skip_note, sync_entry};
-use crate::worker::sync::merge::{
-    credential_url, head, set_sync_identity, sha8, sync_fetch_url, sync_unmerged_files, SYNC_TMP_BASE,
-};
+use crate::worker::sync::config::sync_entry;
+use crate::worker::sync::merge::{SYNC_TMP_BASE, head, set_sync_identity, sha8, sync_fetch_url, sync_unmerged_files};
 use crate::worker::sync::openpr::open_sync_pr;
-use crate::worker::sync::resolve::{resolve_merge, ResolveCtx, ResolveOutcome};
-use crate::worker::sync::types::{OpenPrOpts, SyncRequest, SyncResult, SyncStatus};
-use serde_json::{json, Value};
+use crate::worker::sync::resolve::resolve_merge;
+use crate::worker::sync::resolve::skip_note;
+use crate::worker::sync::types::{OpenPrOpts, ResolveCtx, ResolveOutcome, SyncRequest, SyncResult, SyncStatus};
+use serde_json::{Value, json};
 
 const CLONE_TIMEOUT_SEC: u64 = 300;
 const REV_PARSE_TIMEOUT_SEC: u64 = 30;
@@ -54,21 +53,16 @@ pub async fn sync_fork_repo(
     cfg: &crate::worker::sync::config::SyncConfig,
     dry: bool,
 ) -> SyncResult {
+    let deps_for_run = deps.clone();
     let run_closure =
-        |args: &[String], cwd: Option<&str>, timeout: Option<u64>| deps.run(args, cwd, timeout);
-    let git_runner: &dyn GitRunner = &run_closure;
+        move |args: &[String], cwd: Option<&str>, timeout: Option<u64>| deps_for_run.run(args, cwd, timeout);
+    let git_runner: &GitRunner = &run_closure;
     let workdirs = deps.workdirs();
     let workdir = format!("{}/{}", SYNC_TMP_BASE, req.fork.replace('/', "_"));
     let _guard = WorkdirGuard {
         workdirs: workdirs.clone(),
         workdir: workdir.clone(),
         dry,
-    };
-
-    let persist = || {
-        if !dry {
-            deps.save_sync_state(state);
-        }
     };
 
     if workdirs.exists(&workdir) {
@@ -79,7 +73,7 @@ pub async fn sync_fork_repo(
     let clone = deps.run(
         &vec![
             "clone".to_string(),
-            credential_url(&req.token, &req.fork),
+            crate::worker::git::credential_url(&req.token, &req.fork),
             workdir.clone(),
             "--branch".to_string(),
             req.local_branch.clone(),
@@ -92,7 +86,9 @@ pub async fn sync_fork_repo(
             let e = sync_entry(state, &req.fork);
             e.insert("last_sync_ts".to_string(), Value::from(deps.now_secs()));
         }
-        persist();
+        if !dry {
+            deps.save_sync_state(state);
+        }
         return (
             SyncStatus::Error,
             format!("clone failed: {}", cred_detail(&clone.stderr, CLONE_DETAIL)),
@@ -126,7 +122,9 @@ pub async fn sync_fork_repo(
             let e = sync_entry(state, &req.fork);
             e.insert("last_sync_ts".to_string(), Value::from(deps.now_secs()));
         }
-        persist();
+        if !dry {
+            deps.save_sync_state(state);
+        }
         return (
             SyncStatus::Error,
             format!("upstream fetch failed: {}", cred_detail(&fetch.stderr, CLONE_DETAIL)),
@@ -134,11 +132,7 @@ pub async fn sync_fork_repo(
     }
 
     let merge = deps.run(
-        &vec![
-            "merge".to_string(),
-            upstream_ref.clone(),
-            "--no-edit".to_string(),
-        ],
+        &vec!["merge".to_string(), upstream_ref.clone(), "--no-edit".to_string()],
         Some(&workdir),
         Some(MERGE_TIMEOUT_SEC),
     );
@@ -148,7 +142,9 @@ pub async fn sync_fork_repo(
             let e = sync_entry(state, &req.fork);
             e.insert("last_sync_ts".to_string(), Value::from(deps.now_secs()));
         }
-        persist();
+        if !dry {
+            deps.save_sync_state(state);
+        }
         let combined = format!("{}{}", merge.stderr, merge.stdout);
         return (
             SyncStatus::Error,
@@ -196,12 +192,7 @@ pub async fn sync_fork_repo(
                 dry,
                 &format!(
                     "unmerged paths remain: {}",
-                    still_unmerged
-                        .iter()
-                        .take(5)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    still_unmerged.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
                 ),
             ),
         );
@@ -342,7 +333,9 @@ pub async fn sync_fork_repo(
             let e = sync_entry(state, &req.fork);
             e.insert("last_sync_ts".to_string(), Value::from(deps.now_secs()));
         }
-        persist();
+        if !dry {
+            deps.save_sync_state(state);
+        }
         return (
             SyncStatus::PushFailed,
             format!(
@@ -356,12 +349,12 @@ pub async fn sync_fork_repo(
         let e = sync_entry(state, &req.fork);
         e.insert("last_sync_ts".to_string(), Value::from(deps.now_secs()));
         e.insert("last_attempt_sha".to_string(), Value::from(req.upstream_sha.clone()));
-        e.insert("skip_reason".to_string(), Value::from(head(&pushed.detail, PUSH_DETAIL)));
+        e.insert(
+            "skip_reason".to_string(),
+            Value::from(head(&pushed.detail, PUSH_DETAIL)),
+        );
         e.insert("notified".to_string(), Value::from(false));
     }
     deps.save_sync_state(state);
-    (
-        SyncStatus::PushFailed,
-        head(&pushed.detail, PUSH_REPORT),
-    )
+    (SyncStatus::PushFailed, head(&pushed.detail, PUSH_REPORT))
 }
