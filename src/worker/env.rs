@@ -27,11 +27,7 @@ pub fn bootstrap_env() {
     let prefix = EXTRA_BIN_DIRS.join(":");
     let current = std::env::var("PATH").unwrap_or_default();
     if !current.starts_with(&prefix) {
-        let next = if current.is_empty() {
-            prefix
-        } else {
-            format!("{prefix}:{current}")
-        };
+        let next = format!("{prefix}:{current}");
         // Safe at startup: bootstrap_env runs before any worker threads exist.
         unsafe { std::env::set_var("PATH", next) };
     }
