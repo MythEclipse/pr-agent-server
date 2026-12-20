@@ -1,3 +1,10 @@
+## [1.18.9](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.8...v1.18.9) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worker:** read check-run app.slug so GitHub Actions checks satisfy CI gate ([#54](https://github.com/MythEclipse/pr-agent-server/issues/54)) ([3a0f36f](https://github.com/MythEclipse/pr-agent-server/commit/3a0f36f73e34a834779a667d2860ad6d3e3505ac))
+
 ## [1.18.8](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.7...v1.18.8) (2026-12-20)
 
 ## [1.18.7](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.6...v1.18.7) (2026-12-20)
