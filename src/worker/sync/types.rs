@@ -2,7 +2,6 @@
 /// injection points that keep every external effect out of module scope.
 ///
 /// Port of `legacy/worker/src/sync/types.ts` (moved from run.ts).
-
 use crate::worker::state::SyncState;
 
 /// Python's `return "synced", ""` pairs. Every value is a REPORTED outcome —
@@ -97,7 +96,6 @@ pub struct ForkRepo {
 pub type UpstreamInfo = (i64, i64, String);
 
 /// What `upstream_status` needs beyond the request itself.
-#[derive(Debug, Clone)]
 pub struct UpstreamStatusOpts {
     /// `_fetch_gh_token()` — `None` means no PAT is available.
     pub fetch_gh_token: Option<Box<dyn Fn() -> String + Send + Sync>>,
@@ -111,7 +109,6 @@ pub struct OpenPrOpts {
 }
 
 /// Python `_sync_revert_merge`'s arguments.
-#[derive(Debug, Clone)]
 pub struct RevertArgs {
     /// The installation token, used for the clone and as the push fallback.
     pub app_token: String,

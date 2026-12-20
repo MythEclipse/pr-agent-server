@@ -67,12 +67,7 @@ pub fn conflict_prompt(
 }
 
 /// `_quality_prompt(fork, parent, upstream_branch, files)`.
-pub fn quality_prompt(
-    fork: &str,
-    parent: &str,
-    upstream_branch: &str,
-    files: &[String],
-) -> String {
+pub fn quality_prompt(fork: &str, parent: &str, upstream_branch: &str, files: &[String]) -> String {
     let mut file_list = files
         .iter()
         .take(QUALITY_PROMPT_CAP)

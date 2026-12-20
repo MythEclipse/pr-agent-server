@@ -4,7 +4,7 @@
 use crate::worker::deps::WorkerDeps;
 use crate::worker::github::RequestOpts;
 use crate::worker::state::SyncState;
-use crate::worker::sync::config::{num, pending_verify, sync_config, RepoOverrides, sync_entry};
+use crate::worker::sync::config::{RepoOverrides, num, pending_verify, sync_config, sync_entry};
 use crate::worker::sync::merge::sha8;
 use crate::worker::sync::repos::{sync_open_pr, upstream_status};
 use crate::worker::sync::types::{ForkRepo, SyncRequest, SyncStatus};
@@ -40,7 +40,7 @@ pub async fn sweep_forks(
     ordered: &[ForkRepo],
     state: &mut SyncState,
     lines: &mut Vec<String>,
-    opts: SweepOptions,
+    opts: SweepOptions<'_>,
 ) -> Result<i64, String> {
     let mut budget = opts.budget;
     for frepo in ordered {
@@ -92,11 +92,7 @@ pub async fn sweep_forks(
             .get("default_branch")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        let local_branch = cfg
-            .branches
-            .as_ref()
-            .and_then(|b| b.local.as_deref())
-            .unwrap_or(branch);
+        let local_branch = cfg.branches.as_ref().and_then(|b| b.local.as_deref()).unwrap_or(branch);
         let upstream_branch = cfg
             .branches
             .as_ref()
@@ -104,7 +100,8 @@ pub async fn sweep_forks(
             .or(default_branch_from_parent.as_deref())
             .unwrap_or(local_branch);
 
-        let fetch_gh_token = || deps.fetch_gh_token();
+        let deps_for_token = deps.clone();
+        let fetch_gh_token = move || deps_for_token.fetch_gh_token();
         let info = upstream_status(
             &deps.api,
             token,
@@ -112,24 +109,20 @@ pub async fn sweep_forks(
             parent,
             local_branch,
             upstream_branch,
-            crate::worker::sync::repos::UpstreamStatusOpts {
+            crate::worker::sync::types::UpstreamStatusOpts {
                 fetch_gh_token: Some(Box::new(fetch_gh_token)),
             },
         )
         .await;
         let Some((merge_count, divergence, upstream_sha)) = info else {
-            lines.push(format!(
-                "🔁 {fork}: could not compare with upstream; will retry"
-            ));
+            lines.push(format!("🔁 {fork}: could not compare with upstream; will retry"));
             continue;
         };
 
         let (skip_reason, last_attempt_sha, last_sync_ts) = {
             let e = sync_entry(state, fork);
             (
-                e.get("skip_reason")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
+                e.get("skip_reason").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 e.get("last_attempt_sha")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
@@ -161,9 +154,7 @@ pub async fn sweep_forks(
         // (4) an upstream-sync PR is already open for this branch.
         let open_pr = sync_open_pr(&deps.api, token, fork, local_branch).await?;
         if open_pr != 0 {
-            lines.push(format!(
-                "🔁 {fork}: upstream-sync PR #{open_pr} already open — waiting"
-            ));
+            lines.push(format!("🔁 {fork}: upstream-sync PR #{open_pr} already open — waiting"));
             continue;
         }
 
@@ -215,7 +206,7 @@ pub async fn report_outcome(
     state: &mut SyncState,
     res: SyncStatus,
     detail: &str,
-    ctx: OutcomeCtx,
+    ctx: OutcomeCtx<'_>,
 ) {
     let OutcomeCtx {
         fork,

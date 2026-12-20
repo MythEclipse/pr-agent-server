@@ -18,13 +18,13 @@ pub mod verify;
 pub use config::skip_repo_overrides;
 pub use fork::sync_fork_repo;
 pub use merge::{
-    head, resolving_line, salvage_line, set_sync_identity, sha8, sync_fetch_url,
-    sync_unmerged_files, SYNC_PR_PREFIX, SYNC_TMP_BASE,
+    SALVAGE_LINE, SYNC_PR_PREFIX, SYNC_TMP_BASE, head, resolving_line, set_sync_identity, sha8, sync_fetch_url,
+    sync_unmerged_files,
 };
 pub use openpr::open_sync_pr;
 pub use prompts::{conflict_prompt, quality_prompt};
 pub use repos::{list_fork_repos, sync_open_pr, upstream_status};
 pub use resolve::resolve_merge;
-pub use run::{run_upstream_sync, UpstreamSyncOptions};
+pub use run::{UpstreamSyncOptions, run_upstream_sync};
 pub use sweep::{report_outcome, sweep_forks};
 pub use verify::{list_check_runs, verify_pending_syncs};

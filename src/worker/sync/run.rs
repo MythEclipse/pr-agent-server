@@ -6,13 +6,9 @@
 
 use crate::worker::deps::WorkerDeps;
 use crate::worker::state::SyncState;
-use crate::worker::sync::config::{
-    num, skip_repo_overrides, sync_config, upstream_sync_enabled,
-};
-use crate::worker::sync::fork::sync_fork_repo;
-use crate::worker::sync::openpr::open_sync_pr;
+use crate::worker::sync::config::{num, sync_config, upstream_sync_enabled};
 use crate::worker::sync::repos::list_fork_repos;
-use crate::worker::sync::sweep::{sweep_forks, SweepOptions};
+use crate::worker::sync::sweep::{SweepOptions, sweep_forks};
 use crate::worker::sync::types::ForkRepo;
 use crate::worker::sync::verify::verify_pending_syncs;
 use serde_json::Map;
@@ -44,11 +40,7 @@ pub async fn run_upstream_sync(deps: &WorkerDeps, opts: UpstreamSyncOptions) -> 
     }
 
     let repo_overrides = skip_repo_overrides();
-    let mut state: SyncState = if dry {
-        Map::new()
-    } else {
-        deps.load_sync_state()
-    };
+    let mut state: SyncState = if dry { Map::new() } else { deps.load_sync_state() };
 
     let forks = list_fork_repos(&deps.api).await;
     let forks: Vec<ForkRepo> = match &only {
@@ -56,17 +48,13 @@ pub async fn run_upstream_sync(deps: &WorkerDeps, opts: UpstreamSyncOptions) -> 
         None => forks,
     };
 
-    let mut token_by_repo: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
+    let mut token_by_repo: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for frepo in &forks {
         token_by_repo.insert(frepo.fork.clone(), frepo.token.clone());
     }
 
     // Verification first (Python line 1742).
-    lines.extend(
-        verify_pending_syncs(deps, enabled, &repo_overrides, &mut state, &token_by_repo, dry)
-            .await,
-    );
+    lines.extend(verify_pending_syncs(deps, enabled, &repo_overrides, &mut state, &token_by_repo, dry).await);
 
     let now = deps.now_secs();
     // Stale-sort first so the per-tick budget rotates fairly across forks.

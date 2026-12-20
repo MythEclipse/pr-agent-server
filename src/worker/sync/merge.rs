@@ -1,9 +1,8 @@
 //! Merge mechanics for the upstream sync — port of `legacy/worker/src/sync/merge.ts`.
 
 use crate::worker::deps::Workdirs;
-use crate::worker::git::{self, GitRunner, push_ref, redact_credentials};
+use crate::worker::git::{GitRunner, push_ref, redact_credentials};
 use crate::worker::sync::types::{MergeOutcome, RevertArgs, RevertOutcome};
-use serde_json::Value;
 
 /// `SYNC_PR_PREFIX` (Python line 987).
 pub const SYNC_PR_PREFIX: &str = "upstream-sync-";
@@ -44,18 +43,9 @@ pub(crate) fn encode_uri_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b'!'
-            | b'*'
-            | b'\''
-            | b'('
-            | b')' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'*' | b'\'' | b'(' | b')' => {
+                out.push(b as char)
+            }
             _ => {
                 out.push('%');
                 out.push_str(&format!("{:02X}", b));
@@ -74,9 +64,9 @@ fn lines(stdout: &str) -> Vec<String> {
 }
 
 /// `_sync_unmerged_files(workdir)` — the paths git still considers unmerged.
-pub fn sync_unmerged_files(run: &dyn GitRunner, workdir: &str) -> Vec<String> {
+pub fn sync_unmerged_files(run: &GitRunner, workdir: &str) -> Vec<String> {
     let r = run(
-        &vec![
+        &[
             "diff".to_string(),
             "--name-only".to_string(),
             "--diff-filter=U".to_string(),
@@ -89,9 +79,9 @@ pub fn sync_unmerged_files(run: &dyn GitRunner, workdir: &str) -> Vec<String> {
 
 /// `_sync_has_conflict_markers(workdir)` — tracked files that still contain
 /// conflict markers. The three-way branch on the exit code is load-bearing.
-pub fn sync_has_conflict_markers(run: &dyn GitRunner, workdir: &str) -> Vec<String> {
+pub fn sync_has_conflict_markers(run: &GitRunner, workdir: &str) -> Vec<String> {
     let r = run(
-        &vec![
+        &[
             "grep".to_string(),
             "-l".to_string(),
             "-E".to_string(),
@@ -108,7 +98,7 @@ pub fn sync_has_conflict_markers(run: &dyn GitRunner, workdir: &str) -> Vec<Stri
 
 /// `_sync_finish_merge(workdir)` — complete an in-progress merge once every
 /// conflict is resolved.
-pub fn sync_finish_merge(run: &dyn GitRunner, workdir: &str) -> MergeOutcome {
+pub fn sync_finish_merge(run: &GitRunner, workdir: &str) -> MergeOutcome {
     let unmerged = sync_unmerged_files(run, workdir);
     if !unmerged.is_empty() {
         return MergeOutcome {
@@ -116,12 +106,7 @@ pub fn sync_finish_merge(run: &dyn GitRunner, workdir: &str) -> MergeOutcome {
             detail: format!(
                 "{} file(s) still unmerged: {}",
                 unmerged.len(),
-                unmerged
-                    .iter()
-                    .take(FILE_CAP)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                unmerged.iter().take(FILE_CAP).cloned().collect::<Vec<_>>().join(", ")
             ),
         };
     }
@@ -131,22 +116,17 @@ pub fn sync_finish_merge(run: &dyn GitRunner, workdir: &str) -> MergeOutcome {
             ok: false,
             detail: format!(
                 "conflict markers left in: {}",
-                marked
-                    .iter()
-                    .take(FILE_CAP)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                marked.iter().take(FILE_CAP).cloned().collect::<Vec<_>>().join(", ")
             ),
         };
     }
     run(
-        &vec!["add".to_string(), "-A".to_string()],
+        &["add".to_string(), "-A".to_string()],
         Some(workdir),
         Some(FINISH_ADD_TIMEOUT_SEC),
     );
     let r = run(
-        &vec!["commit".to_string(), "--no-edit".to_string()],
+        &["commit".to_string(), "--no-edit".to_string()],
         Some(workdir),
         Some(FINISH_COMMIT_TIMEOUT_SEC),
     );
@@ -173,9 +153,9 @@ pub fn sync_finish_merge(run: &dyn GitRunner, workdir: &str) -> MergeOutcome {
 
 /// `_sync_commit_if_dirty(workdir, message)` — commit pending edits from a
 /// quality pass. Returns true if a commit was created.
-pub fn sync_commit_if_dirty(run: &dyn GitRunner, workdir: &str, message: &str) -> bool {
+pub fn sync_commit_if_dirty(run: &GitRunner, workdir: &str, message: &str) -> bool {
     let st = run(
-        &vec!["status".to_string(), "--porcelain".to_string()],
+        &["status".to_string(), "--porcelain".to_string()],
         Some(workdir),
         Some(DIRTY_STATUS_TIMEOUT_SEC),
     );
@@ -183,16 +163,12 @@ pub fn sync_commit_if_dirty(run: &dyn GitRunner, workdir: &str, message: &str) -
         return false;
     }
     run(
-        &vec!["add".to_string(), "-A".to_string()],
+        &["add".to_string(), "-A".to_string()],
         Some(workdir),
         Some(DIRTY_ADD_TIMEOUT_SEC),
     );
     run(
-        &vec![
-            "commit".to_string(),
-            "--message".to_string(),
-            message.to_string(),
-        ],
+        &["commit".to_string(), "--message".to_string(), message.to_string()],
         Some(workdir),
         Some(DIRTY_COMMIT_TIMEOUT_SEC),
     );
@@ -216,11 +192,7 @@ pub fn sync_fetch_url(parent: &str, pat: &str) -> String {
 
 /// `_sync_revert_merge(...)` — force the fork branch back to the pre-merge
 /// commit. SHA-guarded by the caller.
-pub fn sync_revert_merge(
-    run: &dyn GitRunner,
-    workdirs: &Workdirs,
-    args: RevertArgs,
-) -> RevertOutcome {
+pub fn sync_revert_merge(run: &GitRunner, workdirs: &Workdirs, args: RevertArgs) -> RevertOutcome {
     if args.expected_head_sha.is_empty() || args.pre_merge_sha.is_empty() {
         return RevertOutcome {
             ok: false,
@@ -255,7 +227,7 @@ pub fn sync_revert_merge(
         credential_url(&args.app_token, fork)
     };
     let r = run(
-        &vec![
+        &[
             "clone".to_string(),
             clone_url,
             dir.clone(),
@@ -275,7 +247,7 @@ pub fn sync_revert_merge(
         };
     }
     let have = run(
-        &vec![
+        &[
             "cat-file".to_string(),
             "-e".to_string(),
             format!("{}{{commit}}", args.pre_merge_sha),
@@ -286,10 +258,7 @@ pub fn sync_revert_merge(
     if have.code != 0 {
         return RevertOutcome {
             ok: false,
-            detail: format!(
-                "pre-merge commit {} not found in clone",
-                sha8(&args.pre_merge_sha)
-            ),
+            detail: format!("pre-merge commit {} not found in clone", sha8(&args.pre_merge_sha)),
         };
     }
     let pat = args.fetch_gh_token.as_ref().map(|f| f()).unwrap_or_default();
@@ -323,10 +292,10 @@ pub fn sync_revert_merge(
 
 /// `setSyncIdentity(run, workdir)` — bot identity for a sync workdir (30s
 /// budget, not `set_bot_identity`'s 10s).
-pub fn set_sync_identity(run: &dyn GitRunner, workdir: &str) {
+pub fn set_sync_identity(run: &GitRunner, workdir: &str) {
     let budget = 30;
     run(
-        &vec![
+        &[
             "config".to_string(),
             "user.name".to_string(),
             "mytheclipsebotreview".to_string(),
@@ -335,7 +304,7 @@ pub fn set_sync_identity(run: &dyn GitRunner, workdir: &str) {
         Some(budget),
     );
     run(
-        &vec![
+        &[
             "config".to_string(),
             "user.email".to_string(),
             "bot@users.noreply.github.com".to_string(),

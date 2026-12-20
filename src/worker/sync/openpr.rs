@@ -2,9 +2,9 @@
 //! open a PR against the base branch.
 //! Port of `legacy/worker/src/sync/openpr.ts`.
 
-use crate::worker::git::{self, GitRunner, push_ref};
+use crate::worker::git::{GitRunner, push_ref};
 use crate::worker::github::{GitHubApi, RequestOpts};
-use crate::worker::sync::merge::{head, sha8, SYNC_PR_PREFIX};
+use crate::worker::sync::merge::{SYNC_PR_PREFIX, sha8};
 use crate::worker::sync::types::OpenPrOpts;
 use serde_json::json;
 
@@ -22,8 +22,9 @@ fn sync_branch_stamp(epoch_sec: f64) -> String {
 }
 
 /// `open_sync_pr(...)` — returns the PR number, or 0 on failure.
+#[allow(clippy::too_many_arguments)]
 pub async fn open_sync_pr(
-    run: &dyn GitRunner,
+    run: &GitRunner,
     api: &GitHubApi,
     token: &str,
     workdir: &str,
@@ -39,11 +40,7 @@ pub async fn open_sync_pr(
 ) -> u32 {
     let sync_branch = format!("{}{}", SYNC_PR_PREFIX, sync_branch_stamp(opts.now));
     let checkout = run(
-        &vec![
-            "checkout".to_string(),
-            "-b".to_string(),
-            sync_branch.clone(),
-        ],
+        &["checkout".to_string(), "-b".to_string(), sync_branch.clone()],
         Some(workdir),
         Some(CHECKOUT_TIMEOUT_SEC),
     );

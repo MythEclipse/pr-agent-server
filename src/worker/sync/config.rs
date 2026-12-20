@@ -83,7 +83,7 @@ pub struct PendingVerify {
 
 /// Python `_sync_entry(state, repo_full)` (line 1026) — `setdefault`, so the
 /// entry is CREATED if absent.
-pub fn sync_entry(state: &mut SyncState, repo: &str) -> &mut Map<String, Value> {
+pub fn sync_entry<'a>(state: &'a mut SyncState, repo: &'a str) -> &'a mut Map<String, Value> {
     state
         .entry(repo.to_string())
         .or_insert_with(|| Value::Object(Map::new()))
@@ -166,7 +166,9 @@ pub fn sync_config(repo: &str, overrides: &RepoOverrides, enabled: bool) -> Sync
 ///
 /// Read at call time from the real environment, never at module scope.
 pub fn upstream_sync_enabled() -> bool {
-    std::env::var("PR_AGENT_UPSTREAM_SYNC").map(|v| v != "0").unwrap_or(true)
+    std::env::var("PR_AGENT_UPSTREAM_SYNC")
+        .map(|v| v != "0")
+        .unwrap_or(true)
 }
 
 /// Resolves per-repo overrides from `PR_AGENT_SYNC_SKIP_REPOS`.

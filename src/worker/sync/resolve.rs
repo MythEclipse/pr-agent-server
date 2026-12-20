@@ -2,13 +2,13 @@
 //! Port of `legacy/worker/src/sync/resolve.ts` (moved from run.ts).
 
 use crate::worker::deps::WorkerDeps;
-use crate::worker::git::{self, GitRunner, redact_credentials as reportable};
+use crate::worker::git::{GitRunner, redact_credentials as reportable};
 use crate::worker::state::SyncState;
 use crate::worker::sync::config::sync_entry;
 use crate::worker::sync::merge::{
-    conflict_prompt, quality_line, quality_prompt, resolving_line, salvage_line, sync_commit_if_dirty,
-    sync_finish_merge, head, SALVAGE_LINE,
+    SALVAGE_LINE, head, quality_line, resolving_line, sync_commit_if_dirty, sync_finish_merge,
 };
+use crate::worker::sync::prompts::{conflict_prompt, quality_prompt};
 use crate::worker::sync::types::{ResolveCtx, ResolveOutcome};
 use serde_json::Value;
 
@@ -20,7 +20,7 @@ const SALVAGE_SNIPPET: usize = 80;
 
 /// `skipNote` — record a skip and return its note. Mutates the entry and saves
 /// state once (unless dry).
-fn skip_note(
+pub(crate) fn skip_note(
     deps: &WorkerDeps,
     state: &mut SyncState,
     fork: &str,
@@ -45,6 +45,7 @@ fn skip_note(
 
 /// `resolveMerge(...)` — the agent-driven conflict pass plus the optional
 /// quality pass on a clean merge.
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_merge(
     deps: &WorkerDeps,
     state: &mut SyncState,
@@ -52,7 +53,7 @@ pub async fn resolve_merge(
     upstream_sha: &str,
     cfg: &crate::worker::sync::config::SyncConfig,
     dry: bool,
-    run: &dyn GitRunner,
+    run: &GitRunner,
     workdir: &str,
     conflicted: &[String],
     ctx: &ResolveCtx,
@@ -62,19 +63,14 @@ pub async fn resolve_merge(
     let resolution = if !conflicted.is_empty() {
         if !cfg.resolve_conflicts {
             run(
-                &vec!["merge".to_string(), "--abort".to_string()],
+                &["merge".to_string(), "--abort".to_string()],
                 Some(workdir),
                 Some(ABORT_TIMEOUT_SEC),
             );
             let note = format!(
                 "{} conflicting file(s) and conflict resolution is disabled: {}",
                 conflicted.len(),
-                conflicted
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                conflicted.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
             );
             return ResolveOutcome::ConflictFailed {
                 detail: skip_note(deps, state, fork, deps.now_secs(), upstream_sha, dry, &note),
@@ -103,11 +99,11 @@ pub async fn resolve_merge(
                 format!(
                     "Hermes resolved {} conflict(s); agent call ended early ({}) — merge salvaged",
                     conflicted.len(),
-                    head(reportable(&agent_run.snippet), SALVAGE_SNIPPET),
+                    head(&reportable(&agent_run.snippet), SALVAGE_SNIPPET),
                 )
             } else {
                 run(
-                    &vec!["merge".to_string(), "--abort".to_string()],
+                    &["merge".to_string(), "--abort".to_string()],
                     Some(workdir),
                     Some(ABORT_TIMEOUT_SEC),
                 );
@@ -121,7 +117,7 @@ pub async fn resolve_merge(
                         dry,
                         &format!(
                             "conflict resolution failed — {}",
-                            head(reportable(&agent_run.snippet), SNIPPET)
+                            head(&reportable(&agent_run.snippet), SNIPPET)
                         ),
                     ),
                 };
@@ -130,7 +126,7 @@ pub async fn resolve_merge(
             let done = sync_finish_merge(run, workdir);
             if !done.ok {
                 run(
-                    &vec!["merge".to_string(), "--abort".to_string()],
+                    &["merge".to_string(), "--abort".to_string()],
                     Some(workdir),
                     Some(ABORT_TIMEOUT_SEC),
                 );
@@ -152,7 +148,7 @@ pub async fn resolve_merge(
         let mut resolution = "clean merge".to_string();
         if cfg.ai_fix_after_merge {
             let diff = run(
-                &vec![
+                &[
                     "diff".to_string(),
                     "--name-only".to_string(),
                     format!("{}..HEAD", ctx.pre_merge_sha),
@@ -171,20 +167,14 @@ pub async fn resolve_merge(
                 let quality = agent
                     .run_sync(
                         workdir,
-                        &quality_prompt(
-                            &ctx.fork,
-                            &ctx.parent,
-                            &ctx.upstream_branch,
-                            &merged_files,
-                        ),
+                        &quality_prompt(&ctx.fork, &ctx.parent, &ctx.upstream_branch, &merged_files),
                         "hermes_sync_quality",
                         fork,
                         dry,
                     )
                     .await;
                 if quality.ok {
-                    let committed =
-                        sync_commit_if_dirty(run, workdir, "fix: auto-fix code quality [skip ci]");
+                    let committed = sync_commit_if_dirty(run, workdir, "fix: auto-fix code quality [skip ci]");
                     resolution.push_str(if committed {
                         " + Hermes quality pass committed"
                     } else {
@@ -193,7 +183,7 @@ pub async fn resolve_merge(
                 } else {
                     resolution.push_str(&format!(
                         " (quality pass skipped: {})",
-                        head(reportable(&quality.snippet), SHORT_SNIPPET)
+                        head(&reportable(&quality.snippet), SHORT_SNIPPET)
                     ));
                 }
             }
