@@ -14,7 +14,10 @@ interface Props {
 
 function BackLink() {
     return (
-        <Link href="/reviews" className="inline-flex items-center gap-1.5 text-sm text-slate-500 transition-colors hover:text-slate-900">
+        <Link
+            href="/reviews"
+            className="inline-flex items-center gap-1.5 text-sm text-slate-500 transition-colors hover:text-slate-900"
+        >
             <span aria-hidden="true">←</span> Review history
         </Link>
     );
@@ -40,7 +43,12 @@ function ScoreChip({ score }: { score: number | string | null | undefined }) {
             ? 'bg-amber-50 text-amber-800 ring-amber-200'
             : 'bg-red-50 text-red-700 ring-red-200';
     return (
-        <span className={cn('inline-flex rounded-md px-2 py-0.5 text-sm font-semibold tabular-nums ring-1 ring-inset', tone)}>
+        <span
+            className={cn(
+                'inline-flex rounded-md px-2 py-0.5 text-sm font-semibold tabular-nums ring-1 ring-inset',
+                tone,
+            )}
+        >
             {score ?? '—'}
         </span>
     );
@@ -73,10 +81,14 @@ export default function ReviewsShow({ review: row }: Props) {
                                         {KIND_LABEL[row.kind] ?? row.kind}
                                     </span>
                                 </div>
-                                <p className="mt-1 text-sm text-slate-500">Reviewed {formatWhen(row.started_at ?? row.created_at)}</p>
+                                <p className="mt-1 text-sm text-slate-500">
+                                    Reviewed {formatWhen(row.started_at ?? row.created_at)}
+                                </p>
                             </div>
                             <div className="flex items-center gap-2">
-                                <Badge tone={STATUS_TONE[row.status] ?? 'neutral'}>{STATUS_LABEL[row.status] ?? row.status}</Badge>
+                                <Badge tone={STATUS_TONE[row.status] ?? 'neutral'}>
+                                    {STATUS_LABEL[row.status] ?? row.status}
+                                </Badge>
                                 <a
                                     href={prUrl}
                                     target="_blank"
@@ -95,7 +107,9 @@ export default function ReviewsShow({ review: row }: Props) {
                                 <CardTitle className="text-red-700">Review failed</CardTitle>
                             </CardHeader>
                             <CardContent>
-                                <pre className="overflow-x-auto text-sm whitespace-pre-wrap text-red-700">{row.error}</pre>
+                                <pre className="overflow-x-auto text-sm whitespace-pre-wrap text-red-700">
+                                    {row.error}
+                                </pre>
                             </CardContent>
                         </Card>
                     ) : null}
@@ -116,7 +130,9 @@ export default function ReviewsShow({ review: row }: Props) {
                                     <Markdown source={row.markdown} />
                                 ) : (
                                     <div className="flex flex-col items-center gap-2 py-10 text-center">
-                                        {live ? <span className="size-5 animate-spin rounded-full border-2 border-slate-200 border-t-slate-600" /> : null}
+                                        {live ? (
+                                            <span className="size-5 animate-spin rounded-full border-2 border-slate-200 border-t-slate-600" />
+                                        ) : null}
                                         <p className="text-sm text-slate-500">
                                             {row.status === 'queued'
                                                 ? 'Queued for review. Results will appear here when the review finishes.'
@@ -142,7 +158,9 @@ export default function ReviewsShow({ review: row }: Props) {
                                         <MetaRow label="Model">
                                             <span className="block break-words">{row.model ?? '—'}</span>
                                             {row.served_model && row.served_model !== row.model ? (
-                                                <span className="mt-0.5 block text-xs text-amber-600">served {row.served_model}</span>
+                                                <span className="mt-0.5 block text-xs text-amber-600">
+                                                    served {row.served_model}
+                                                </span>
                                             ) : null}
                                         </MetaRow>
                                         <MetaRow label="Duration">
@@ -153,7 +171,9 @@ export default function ReviewsShow({ review: row }: Props) {
                                         <MetaRow label="Started">{formatWhen(row.started_at)}</MetaRow>
                                         <MetaRow label="Finished">{formatWhen(row.finished_at)}</MetaRow>
                                         <MetaRow label="Commit">
-                                            <span className="font-mono text-xs">{row.head_sha?.slice(0, 12) ?? '—'}</span>
+                                            <span className="font-mono text-xs">
+                                                {row.head_sha?.slice(0, 12) ?? '—'}
+                                            </span>
                                         </MetaRow>
                                         <MetaRow label="GitHub comment">
                                             <span className="font-mono text-xs">{row.github_comment_id ?? '—'}</span>

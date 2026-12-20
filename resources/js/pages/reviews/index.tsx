@@ -220,13 +220,32 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
                     </header>
 
                     <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                        <StatCard label="Total reviews" value={totalAll} hint="Tracked history, all statuses" accent="slate" />
-                        <StatCard label="Completed" value={counts?.success ?? 0} hint="Finished without error" accent="emerald" />
-                        <StatCard label="Failed" value={counts?.failed ?? 0} hint="Errored during review" accent="red" />
+                        <StatCard
+                            label="Total reviews"
+                            value={totalAll}
+                            hint="Tracked history, all statuses"
+                            accent="slate"
+                        />
+                        <StatCard
+                            label="Completed"
+                            value={counts?.success ?? 0}
+                            hint="Finished without error"
+                            accent="emerald"
+                        />
+                        <StatCard
+                            label="Failed"
+                            value={counts?.failed ?? 0}
+                            hint="Errored during review"
+                            accent="red"
+                        />
                         <StatCard
                             label="In queue"
                             value={live}
-                            hint={queue ? `${queue.pending} pending · ${queue.running} running on the worker` : 'Waiting or running now'}
+                            hint={
+                                queue
+                                    ? `${queue.pending} pending · ${queue.running} running on the worker`
+                                    : 'Waiting or running now'
+                            }
                             accent="sky"
                         />
                     </section>
@@ -265,7 +284,9 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
                                                 <span
                                                     className={cn(
                                                         'rounded px-1.5 text-xs tabular-nums',
-                                                        active ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-500',
+                                                        active
+                                                            ? 'bg-white/15 text-white'
+                                                            : 'bg-slate-100 text-slate-500',
                                                     )}
                                                 >
                                                     {count}
@@ -300,13 +321,17 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
                                             </tr>
                                         ) : (
                                             rows.map((row) => (
-                                                <tr key={row.id} className="group border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
+                                                <tr
+                                                    key={row.id}
+                                                    className="group border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
+                                                >
                                                     <td className="px-5 py-3">
                                                         <Link
                                                             href={`/reviews/${row.id}`}
                                                             className="font-medium text-slate-900 hover:text-sky-700 hover:underline"
                                                         >
-                                                            {row.owner}/{row.repo} <span className="text-slate-400">#{row.pr}</span>
+                                                            {row.owner}/{row.repo}{' '}
+                                                            <span className="text-slate-400">#{row.pr}</span>
                                                         </Link>
                                                         <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">
                                                             {KIND_LABEL[row.kind] ?? row.kind}
@@ -336,7 +361,9 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
                                                         ) : null}
                                                     </td>
                                                     <td className="px-5 py-3 text-slate-600 tabular-nums">
-                                                        {formatDuration(elapsedSeconds(row.started_at, row.finished_at))}
+                                                        {formatDuration(
+                                                            elapsedSeconds(row.started_at, row.finished_at),
+                                                        )}
                                                     </td>
                                                     <td className="px-5 py-3 whitespace-nowrap text-slate-600">
                                                         {formatWhen(row.created_at)}
@@ -364,10 +391,15 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
                                     </div>
                                 ) : (
                                     rows.map((row) => (
-                                        <Link key={row.id} href={`/reviews/${row.id}`} className="flex flex-col gap-2 p-4 hover:bg-slate-50">
+                                        <Link
+                                            key={row.id}
+                                            href={`/reviews/${row.id}`}
+                                            className="flex flex-col gap-2 p-4 hover:bg-slate-50"
+                                        >
                                             <div className="flex items-start justify-between gap-3">
                                                 <span className="font-medium text-slate-900">
-                                                    {row.owner}/{row.repo} <span className="text-slate-400">#{row.pr}</span>
+                                                    {row.owner}/{row.repo}{' '}
+                                                    <span className="text-slate-400">#{row.pr}</span>
                                                 </span>
                                                 <Badge tone={STATUS_TONE[row.status] ?? 'neutral'}>
                                                     {STATUS_LABEL[row.status] ?? row.status}

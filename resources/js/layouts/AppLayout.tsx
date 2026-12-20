@@ -59,7 +59,9 @@ export default function AppLayout({ children, active = 'reviews' }: { children: 
                 </Link>
 
                 <nav className="flex-1 space-y-1 px-3 py-2">
-                    <p className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">Workspace</p>
+                    <p className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                        Workspace
+                    </p>
                     <Link href="/reviews" className={navClass}>
                         <ReviewsIcon />
                         Reviews
@@ -72,7 +74,9 @@ export default function AppLayout({ children, active = 'reviews' }: { children: 
                             {identity.slice(0, 1).toUpperCase()}
                         </span>
                         <span className="min-w-0">
-                            <span className="block truncate text-xs font-medium text-slate-700">{user?.name ?? 'Operator'}</span>
+                            <span className="block truncate text-xs font-medium text-slate-700">
+                                {user?.name ?? 'Operator'}
+                            </span>
                             <span className="block truncate text-xs text-slate-400">{identity}</span>
                         </span>
                     </div>

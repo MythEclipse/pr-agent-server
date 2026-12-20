@@ -6,331 +6,331 @@ name: CI
 # production is byte-for-byte what the tests ran against.
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      deploy:
-        description: "Ship this commit to production after the gates pass"
-        type: boolean
-        default: false
+    pull_request:
+    push:
+        branches: [main]
+    workflow_dispatch:
+        inputs:
+            deploy:
+                description: 'Ship this commit to production after the gates pass'
+                type: boolean
+                default: false
 
 # NO WORKFLOW-LEVEL CONCURRENCY: a second push must never cancel a deploy
 # mid-SSH. Each job carries its own concurrency below.
 
 jobs:
-  verify:
-    # The job NAME is load-bearing beyond this file: the worker's CI gate accepts
-    # a check named `verify` for this repo, and the check-run name comes from
-    # this key. Renaming it would make that accepted name stop matching.
-    name: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    concurrency:
-      group: ci-verify-${{ github.ref }}
-      cancel-in-progress: true
-    services:
-      postgres:
-        image: postgres:16-alpine
+    verify:
+        # The job NAME is load-bearing beyond this file: the worker's CI gate accepts
+        # a check named `verify` for this repo, and the check-run name comes from
+        # this key. Renaming it would make that accepted name stop matching.
+        name: verify
+        runs-on: ubuntu-latest
+        timeout-minutes: 40
+        concurrency:
+            group: ci-verify-${{ github.ref }}
+            cancel-in-progress: true
+        services:
+            postgres:
+                image: postgres:16-alpine
+                env:
+                    POSTGRES_HOST_AUTH_METHOD: trust
+                    POSTGRES_DB: pr_agent_test
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
         env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: pr_agent_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      # Override .cargo/config.toml's shared local build-dir for rust-cache.
-      CARGO_BUILD_BUILD_DIR: "{workspace-root}/target"
-      APP_ENV: testing
-      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      APP_DEBUG: "true"
-      APP_URL: http://localhost:4023
-      DB_CONNECTION: postgres
-      DATABASE_URL: postgres://postgres@127.0.0.1:5432/pr_agent_test
-      SESSION_DRIVER: memory
-      CACHE_STORE: memory
-      QUEUE_CONNECTION: sync
-      BROADCAST_CONNECTION: discard
-      MAIL_MAILER: log
-      LOG_CHANNEL: stderr
-      LOG_LEVEL: warn
-      OTEL_SDK_DISABLED: "true"
-      INERTIA_SSR: "false"
-      BCRYPT_ROUNDS: "4"
-      AUTH_ALLOWED_EMAILS: admin@example.com
-      GITHUB_WEBHOOK_SECRET: test-secret
-    steps:
-      - uses: actions/checkout@v7
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            # Override .cargo/config.toml's shared local build-dir for rust-cache.
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+            APP_ENV: testing
+            APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            APP_DEBUG: 'true'
+            APP_URL: http://localhost:4023
+            DB_CONNECTION: postgres
+            DATABASE_URL: postgres://postgres@127.0.0.1:5432/pr_agent_test
+            SESSION_DRIVER: memory
+            CACHE_STORE: memory
+            QUEUE_CONNECTION: sync
+            BROADCAST_CONNECTION: discard
+            MAIL_MAILER: log
+            LOG_CHANNEL: stderr
+            LOG_LEVEL: warn
+            OTEL_SDK_DISABLED: 'true'
+            INERTIA_SSR: 'false'
+            BCRYPT_ROUNDS: '4'
+            AUTH_ALLOWED_EMAILS: admin@example.com
+            GITHUB_WEBHOOK_SECRET: test-secret
+        steps:
+            - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
 
-      - name: Check formatting
-        run: cargo fmt --check
+            - name: Check formatting
+              run: cargo fmt --check
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
 
-      - name: Lint
-        run: cargo clippy --all-targets -- -D warnings
+            - name: Lint
+              run: cargo clippy --all-targets -- -D warnings
 
-      - name: Test
-        run: cargo test
+            - name: Test
+              run: cargo test
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
 
-      - name: Install frontend dependencies
-        run: npm ci
+            - name: Install frontend dependencies
+              run: npm ci
 
-      - name: Typecheck
-        run: npm run types:check
+            - name: Typecheck
+              run: npm run types:check
 
-      - name: Lint and format frontend
-        run: npm run check
+            - name: Lint and format frontend
+              run: npm run check
 
-      - name: Build assets
-        run: npm run build
+            - name: Build assets
+              run: npm run build
 
-      # --locked refuses to update Cargo.lock, so the deployed binary is built
-      # from exactly the dependency versions that were committed and tested.
-      - name: Build the release binary
-        if: github.ref == 'refs/heads/main'
-        run: cargo build --release --locked
+            # --locked refuses to update Cargo.lock, so the deployed binary is built
+            # from exactly the dependency versions that were committed and tested.
+            - name: Build the release binary
+              if: github.ref == 'refs/heads/main'
+              run: cargo build --release --locked
 
-      - name: Assemble the release payload
-        if: github.ref == 'refs/heads/main'
-        run: |
-          set -euo pipefail
-          rm -rf payload
-          mkdir -p payload/public payload/resources
-          cp target/release/pr-agent-server payload/pr-agent-server
-          chmod 0755 payload/pr-agent-server
-          cp -a public/. payload/public/
-          rm -f payload/public/hot
-          cp -a resources/views payload/resources/views
-          tar -C payload -czf payload.tar.gz .
-          sha256sum payload.tar.gz | awk '{print $1}' > payload.sha256
-          ls -l payload.tar.gz payload.sha256
+            - name: Assemble the release payload
+              if: github.ref == 'refs/heads/main'
+              run: |
+                  set -euo pipefail
+                  rm -rf payload
+                  mkdir -p payload/public payload/resources
+                  cp target/release/pr-agent-server payload/pr-agent-server
+                  chmod 0755 payload/pr-agent-server
+                  cp -a public/. payload/public/
+                  rm -f payload/public/hot
+                  cp -a resources/views payload/resources/views
+                  tar -C payload -czf payload.tar.gz .
+                  sha256sum payload.tar.gz | awk '{print $1}' > payload.sha256
+                  ls -l payload.tar.gz payload.sha256
 
-      - uses: actions/upload-artifact@v7
-        if: github.ref == 'refs/heads/main'
-        with:
-          name: pr-agent-release
-          path: |
-            payload.tar.gz
-            payload.sha256
-          retention-days: 14
-          if-no-files-found: error
+            - uses: actions/upload-artifact@v7
+              if: github.ref == 'refs/heads/main'
+              with:
+                  name: pr-agent-release
+                  path: |
+                      payload.tar.gz
+                      payload.sha256
+                  retention-days: 14
+                  if-no-files-found: error
 
-  deploy:
-    name: Deploy to production
-    needs: verify
-    # ONLY A GREEN RUN ON main SHIPS.
-    if: >-
-      needs.verify.result == 'success' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    concurrency:
-      group: deploy
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
+    deploy:
+        name: Deploy to production
+        needs: verify
+        # ONLY A GREEN RUN ON main SHIPS.
+        if: >-
+            needs.verify.result == 'success' && github.ref == 'refs/heads/main' &&
+            (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        concurrency:
+            group: deploy
+            cancel-in-progress: false
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ github.sha }}
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: pr-agent-release
-          path: /tmp/release
+            - uses: actions/download-artifact@v8
+              with:
+                  name: pr-agent-release
+                  path: /tmp/release
 
-      - name: Verify the payload checksum
-        run: |
-          set -euo pipefail
-          cd /tmp/release
-          echo "$(cat payload.sha256)  payload.tar.gz" | sha256sum -c -
+            - name: Verify the payload checksum
+              run: |
+                  set -euo pipefail
+                  cd /tmp/release
+                  echo "$(cat payload.sha256)  payload.tar.gz" | sha256sum -c -
 
-      - name: Stage the units
-        run: |
-          mkdir -p /tmp/pkg-units
-          cp deploy/pr-agent-server.service      /tmp/pkg-units/
-          cp deploy/pr-agent-worker.service      /tmp/pkg-units/
-          cp deploy/pr-agent-worker.timer        /tmp/pkg-units/
-          cp deploy/pr-agent-sync-hooks.service  /tmp/pkg-units/
-          cp deploy/pr-agent-sync-hooks.timer    /tmp/pkg-units/
-          cp deploy/pr-agent-vuln-fix.service    /tmp/pkg-units/
-          cp deploy/pr-agent-vuln-fix.timer      /tmp/pkg-units/
-          cp deploy/pr-agent-maintenance.service /tmp/pkg-units/
-          cp deploy/pr-agent-maintenance.timer   /tmp/pkg-units/
-          cp deploy/pr-agent-alert@.service      /tmp/pkg-units/
-          cp deploy/pr-agent-alert.sh            /tmp/pkg-units/
-          tar -czf /tmp/pkg-units.tar.gz -C /tmp/pkg-units .
-          ls -l /tmp/pkg-units
+            - name: Stage the units
+              run: |
+                  mkdir -p /tmp/pkg-units
+                  cp deploy/pr-agent-server.service      /tmp/pkg-units/
+                  cp deploy/pr-agent-worker.service      /tmp/pkg-units/
+                  cp deploy/pr-agent-worker.timer        /tmp/pkg-units/
+                  cp deploy/pr-agent-sync-hooks.service  /tmp/pkg-units/
+                  cp deploy/pr-agent-sync-hooks.timer    /tmp/pkg-units/
+                  cp deploy/pr-agent-vuln-fix.service    /tmp/pkg-units/
+                  cp deploy/pr-agent-vuln-fix.timer      /tmp/pkg-units/
+                  cp deploy/pr-agent-maintenance.service /tmp/pkg-units/
+                  cp deploy/pr-agent-maintenance.timer   /tmp/pkg-units/
+                  cp deploy/pr-agent-alert@.service      /tmp/pkg-units/
+                  cp deploy/pr-agent-alert.sh            /tmp/pkg-units/
+                  tar -czf /tmp/pkg-units.tar.gz -C /tmp/pkg-units .
+                  ls -l /tmp/pkg-units
 
-      - name: Setup SSH key
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        run: |
-          install -m 600 -D /dev/null ~/.ssh/id_ed25519
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
-          ssh-keygen -y -f ~/.ssh/id_ed25519 > ~/.ssh/id_ed25519.pub
+            - name: Setup SSH key
+              env:
+                  SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+              run: |
+                  install -m 600 -D /dev/null ~/.ssh/id_ed25519
+                  printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+                  ssh-keygen -y -f ~/.ssh/id_ed25519 > ~/.ssh/id_ed25519.pub
 
-      - name: Check disk space on the box
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-        run: |
-          NEED_MB=200
-          ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" "NEED_MB=$NEED_MB bash -s" <<'REMOTE'
-          set -euo pipefail
-          rc=0
-          for mount in /tmp /; do
-            avail_mb=$(df -Pm "$mount" | awk 'NR==2 {print $4}')
-            if [ "$avail_mb" -lt "$NEED_MB" ]; then
-              echo "::error::$mount has ${avail_mb}MB free, need ${NEED_MB}MB."
-              rc=1
-            else
-              echo "$mount: ${avail_mb}MB free (ok)"
-            fi
-          done
-          df -h /tmp / || true
-          exit $rc
-          REMOTE
+            - name: Check disk space on the box
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+              run: |
+                  NEED_MB=200
+                  ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" "NEED_MB=$NEED_MB bash -s" <<'REMOTE'
+                  set -euo pipefail
+                  rc=0
+                  for mount in /tmp /; do
+                    avail_mb=$(df -Pm "$mount" | awk 'NR==2 {print $4}')
+                    if [ "$avail_mb" -lt "$NEED_MB" ]; then
+                      echo "::error::$mount has ${avail_mb}MB free, need ${NEED_MB}MB."
+                      rc=1
+                    else
+                      echo "$mount: ${avail_mb}MB free (ok)"
+                    fi
+                  done
+                  df -h /tmp / || true
+                  exit $rc
+                  REMOTE
 
-      - name: Deploy
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-        run: |
-          scp -o StrictHostKeyChecking=accept-new /tmp/release/payload.tar.gz "$VPS_USER@$VPS_HOST:/tmp/pkg-pr-agent-server.tar.gz"
-          scp -o StrictHostKeyChecking=accept-new /tmp/pkg-units.tar.gz "$VPS_USER@$VPS_HOST:/tmp/pkg-units.tar.gz"
-          ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" <<'REMOTE'
-          set -euo pipefail
+            - name: Deploy
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+              run: |
+                  scp -o StrictHostKeyChecking=accept-new /tmp/release/payload.tar.gz "$VPS_USER@$VPS_HOST:/tmp/pkg-pr-agent-server.tar.gz"
+                  scp -o StrictHostKeyChecking=accept-new /tmp/pkg-units.tar.gz "$VPS_USER@$VPS_HOST:/tmp/pkg-units.tar.gz"
+                  ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" <<'REMOTE'
+                  set -euo pipefail
 
-          # --- the release payload ------------------------------------------
-          cd /opt/pr-agent-server
-          sudo -n rm -rf .prev
-          sudo -n mkdir -p .prev
-          for item in pr-agent-server public resources; do
-            [ -e "$item" ] && sudo -n cp -a "$item" .prev/ || true
-          done
-          mkdir -p /tmp/pkg-server.new
-          tar -xzf /tmp/pkg-pr-agent-server.tar.gz -C /tmp/pkg-server.new
-          sudo -n rm -rf pr-agent-server public resources
-          for item in pr-agent-server public resources; do
-            sudo -n mv "/tmp/pkg-server.new/$item" ./"$item"
-          done
-          sudo -n chown -R root:root /opt/pr-agent-server
-          sudo -n chmod -R a+rX /opt/pr-agent-server
-          sudo -n chmod 0755 /opt/pr-agent-server/pr-agent-server
-          rm -rf /tmp/pkg-server.new /tmp/pkg-pr-agent-server.tar.gz
+                  # --- the release payload ------------------------------------------
+                  cd /opt/pr-agent-server
+                  sudo -n rm -rf .prev
+                  sudo -n mkdir -p .prev
+                  for item in pr-agent-server public resources; do
+                    [ -e "$item" ] && sudo -n cp -a "$item" .prev/ || true
+                  done
+                  mkdir -p /tmp/pkg-server.new
+                  tar -xzf /tmp/pkg-pr-agent-server.tar.gz -C /tmp/pkg-server.new
+                  sudo -n rm -rf pr-agent-server public resources
+                  for item in pr-agent-server public resources; do
+                    sudo -n mv "/tmp/pkg-server.new/$item" ./"$item"
+                  done
+                  sudo -n chown -R root:root /opt/pr-agent-server
+                  sudo -n chmod -R a+rX /opt/pr-agent-server
+                  sudo -n chmod 0755 /opt/pr-agent-server/pr-agent-server
+                  rm -rf /tmp/pkg-server.new /tmp/pkg-pr-agent-server.tar.gz
 
-          # Migrations run as their own step, decoupled from application boot,
-          # so a schema rollback and a code rollback stay independent.
-          if [ -z "${DATABASE_URL:-}" ] && ! sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent printenv DATABASE_URL >/dev/null 2>&1; then
-            echo "::error::DATABASE_URL is not available to bws-exec pr-agent."
-            exit 1
-          fi
-          sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent \
-            /opt/pr-agent-server/pr-agent-server migrate --force
+                  # Migrations run as their own step, decoupled from application boot,
+                  # so a schema rollback and a code rollback stay independent.
+                  if [ -z "${DATABASE_URL:-}" ] && ! sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent printenv DATABASE_URL >/dev/null 2>&1; then
+                    echo "::error::DATABASE_URL is not available to bws-exec pr-agent."
+                    exit 1
+                  fi
+                  sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent \
+                    /opt/pr-agent-server/pr-agent-server migrate --force
 
-          # --- the units -----------------------------------------------------
-          if [ -f /tmp/pkg-units.tar.gz ]; then
-            mkdir -p /tmp/pkg-units.new
-            tar -xzf /tmp/pkg-units.tar.gz -C /tmp/pkg-units.new
-            for u in pr-agent-server.service pr-agent-worker.service pr-agent-worker.timer \
-                     pr-agent-sync-hooks.service pr-agent-sync-hooks.timer \
-                     pr-agent-vuln-fix.service pr-agent-vuln-fix.timer \
-                     pr-agent-maintenance.service pr-agent-maintenance.timer \
-                     'pr-agent-alert@.service'; do
-              if [ -f "/tmp/pkg-units.new/$u" ]; then
-                sudo -n install -m 644 "/tmp/pkg-units.new/$u" "/etc/systemd/system/$u"
-                echo "installed $u"
-              fi
-            done
-            if [ -f /tmp/pkg-units.new/pr-agent-alert.sh ]; then
-              sudo -n install -m 755 /tmp/pkg-units.new/pr-agent-alert.sh /usr/local/bin/pr-agent-alert.sh
-              echo "installed /usr/local/bin/pr-agent-alert.sh"
-            fi
-            sudo -n systemctl daemon-reload
-            sudo -n systemctl enable pr-agent-server.service \
-              pr-agent-worker.timer pr-agent-sync-hooks.timer \
-              pr-agent-vuln-fix.timer pr-agent-maintenance.timer
-            rm -rf /tmp/pkg-units.new /tmp/pkg-units.tar.gz
-          else
-            echo "::warning::no /tmp/pkg-units.tar.gz; the units were NOT updated on this box"
-          fi
+                  # --- the units -----------------------------------------------------
+                  if [ -f /tmp/pkg-units.tar.gz ]; then
+                    mkdir -p /tmp/pkg-units.new
+                    tar -xzf /tmp/pkg-units.tar.gz -C /tmp/pkg-units.new
+                    for u in pr-agent-server.service pr-agent-worker.service pr-agent-worker.timer \
+                             pr-agent-sync-hooks.service pr-agent-sync-hooks.timer \
+                             pr-agent-vuln-fix.service pr-agent-vuln-fix.timer \
+                             pr-agent-maintenance.service pr-agent-maintenance.timer \
+                             'pr-agent-alert@.service'; do
+                      if [ -f "/tmp/pkg-units.new/$u" ]; then
+                        sudo -n install -m 644 "/tmp/pkg-units.new/$u" "/etc/systemd/system/$u"
+                        echo "installed $u"
+                      fi
+                    done
+                    if [ -f /tmp/pkg-units.new/pr-agent-alert.sh ]; then
+                      sudo -n install -m 755 /tmp/pkg-units.new/pr-agent-alert.sh /usr/local/bin/pr-agent-alert.sh
+                      echo "installed /usr/local/bin/pr-agent-alert.sh"
+                    fi
+                    sudo -n systemctl daemon-reload
+                    sudo -n systemctl enable pr-agent-server.service \
+                      pr-agent-worker.timer pr-agent-sync-hooks.timer \
+                      pr-agent-vuln-fix.timer pr-agent-maintenance.timer
+                    rm -rf /tmp/pkg-units.new /tmp/pkg-units.tar.gz
+                  else
+                    echo "::warning::no /tmp/pkg-units.tar.gz; the units were NOT updated on this box"
+                  fi
 
-          # Stop the legacy Bun server so it cannot hold :4023.
-          if sudo -n systemctl cat pr-agent-bun.service >/dev/null 2>&1; then
-            sudo -n systemctl stop pr-agent-bun.service
-            sudo -n systemctl disable pr-agent-bun.service
-            echo "stopped and disabled the legacy pr-agent-bun.service"
-          fi
+                  # Stop the legacy Bun server so it cannot hold :4023.
+                  if sudo -n systemctl cat pr-agent-bun.service >/dev/null 2>&1; then
+                    sudo -n systemctl stop pr-agent-bun.service
+                    sudo -n systemctl disable pr-agent-bun.service
+                    echo "stopped and disabled the legacy pr-agent-bun.service"
+                  fi
 
-          if sudo -n systemctl cat pr-agent-server.service >/dev/null 2>&1; then
-            sudo -n systemctl restart pr-agent-server.service
-          else
-            echo "::warning::pr-agent-server.service is not installed on this box; the server half was NOT restarted."
-          fi
+                  if sudo -n systemctl cat pr-agent-server.service >/dev/null 2>&1; then
+                    sudo -n systemctl restart pr-agent-server.service
+                  else
+                    echo "::warning::pr-agent-server.service is not installed on this box; the server half was NOT restarted."
+                  fi
 
-          # Stop the in-flight worker tick so it cannot keep running the old
-          # binary; running queue rows are re-queued on boot (at-least-once).
-          if sudo -n systemctl cat pr-agent-worker.service >/dev/null 2>&1; then
-            sudo -n systemctl stop pr-agent-worker.timer
-            sudo -n systemctl stop pr-agent-worker.service || true
-          fi
-          sudo -n systemctl restart pr-agent-worker.timer
-          sudo -n systemctl restart pr-agent-sync-hooks.timer
-          sudo -n systemctl restart pr-agent-vuln-fix.timer
-          sudo -n systemctl restart pr-agent-maintenance.timer
-          REMOTE
+                  # Stop the in-flight worker tick so it cannot keep running the old
+                  # binary; running queue rows are re-queued on boot (at-least-once).
+                  if sudo -n systemctl cat pr-agent-worker.service >/dev/null 2>&1; then
+                    sudo -n systemctl stop pr-agent-worker.timer
+                    sudo -n systemctl stop pr-agent-worker.service || true
+                  fi
+                  sudo -n systemctl restart pr-agent-worker.timer
+                  sudo -n systemctl restart pr-agent-sync-hooks.timer
+                  sudo -n systemctl restart pr-agent-vuln-fix.timer
+                  sudo -n systemctl restart pr-agent-maintenance.timer
+                  REMOTE
 
-      - name: Wait for health
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-        run: |
-          for i in $(seq 1 30); do
-            if ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" '\
-              main=$(sudo -n systemctl show -p MainPID --value pr-agent-server.service 2>/dev/null)
-              [ "$main" != "0" ] || exit 1
-              sudo -n ss -ltnp 2>/dev/null | grep -q ":4023.*pid=$main" || exit 1
-              curl -fsS -m 2 http://127.0.0.1:4023/health' 2>/dev/null; then
-              echo "pr-agent-server (unit MainPID) owns :4023 after ${i}s"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "::error::pr-agent-server did not take :4023 within 30s"
-          ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" 'sudo -n journalctl -u pr-agent-server.service -n 40 --no-pager -o cat' || true
-          exit 1
+            - name: Wait for health
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+              run: |
+                  for i in $(seq 1 30); do
+                    if ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" '\
+                      main=$(sudo -n systemctl show -p MainPID --value pr-agent-server.service 2>/dev/null)
+                      [ "$main" != "0" ] || exit 1
+                      sudo -n ss -ltnp 2>/dev/null | grep -q ":4023.*pid=$main" || exit 1
+                      curl -fsS -m 2 http://127.0.0.1:4023/health' 2>/dev/null; then
+                      echo "pr-agent-server (unit MainPID) owns :4023 after ${i}s"
+                      exit 0
+                    fi
+                    sleep 1
+                  done
+                  echo "::error::pr-agent-server did not take :4023 within 30s"
+                  ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" 'sudo -n journalctl -u pr-agent-server.service -n 40 --no-pager -o cat' || true
+                  exit 1
 
-      - name: Verify the public URL
-        env:
-          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
-        if: vars.DEPLOY_URL != ''
-        run: |
-          set -euo pipefail
-          for i in $(seq 1 12); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$DEPLOY_URL/health" || true)
-            if [ "$code" = "200" ]; then
-              echo "$DEPLOY_URL/health -> 200"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::$DEPLOY_URL/health did not return 200"
-          exit 1
+            - name: Verify the public URL
+              env:
+                  DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+              if: vars.DEPLOY_URL != ''
+              run: |
+                  set -euo pipefail
+                  for i in $(seq 1 12); do
+                    code=$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$DEPLOY_URL/health" || true)
+                    if [ "$code" = "200" ]; then
+                      echo "$DEPLOY_URL/health -> 200"
+                      exit 0
+                    fi
+                    sleep 5
+                  done
+                  echo "::error::$DEPLOY_URL/health did not return 200"
+                  exit 1

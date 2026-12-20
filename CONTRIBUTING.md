@@ -4,49 +4,46 @@
 
 1. Fork the repo
 2. Create a feature branch: `git checkout -b feat/your-feature`
-3. Make changes — keep files organized in the monorepo layout:
-   - `apps/api/` for the webhook server (`apps/api/src/` hexagonal:
-     `domain/` → `application/` → `infrastructure/` → `presentation/`; tests in `apps/api/test/`)
-   - `apps/worker/` for the PR auto-merge worker
-   - `apps/web/` for the review-history dashboard
-   - `scripts/` for setup/deployment helpers
+3. Make changes — this is a single Laravel for Rust crate:
+   - `src/` for the server, review pipeline, worker and console commands
+   - `resources/js/` for the Inertia + React dashboard
+   - `database/migrations/` for forward-only migrations
    - `deploy/` for the systemd units
+   - `.agents/skills/` for the Laravel for Rust conventions used in this repo
 4. Verify before committing:
 
    ```bash
-   pnpm exec biome check .
-   moon run :typecheck
-   moon run :test
+   cargo fmt --check
+   cargo clippy --all-targets -- -D warnings
+   cargo test
+   npm run types:check
+   npm run check
+   npm run build
    ```
-5. Commit with a descriptive message + push
+
+5. Commit with a conventional message (`feat(scope): …`, `fix(scope): …`) — the
+   release workflow derives the version from it
 6. Open PR — the server's auto-merge bot will review it
 
 ## Standards
 
-- **TypeScript**: `strict: true`; logic files stay ≤ 400 lines; relative imports
-  carry an explicit `.ts` extension (required by `verbatimModuleSyntax` +
-  `allowImportingTsExtensions`; esbuild resolves them at build time)
-- **Runtime**: Node 24+, pnpm 10+, moon for task orchestration. `moon` is a pinned
-  root devDependency (`@moonrepo/cli`), so `pnpm install` alone is enough on a fresh
-  checkout — no moonup, no global install. Do not rely on a globally installed moon;
-  CI resolves it from the lockfile like every other dependency.
-- **Secrets**: Always via environment variables or BWS at runtime — never in source
-- **Model names**: Must be tested live against 9router before committing (strip the
-  `openai/` provider prefix)
-- **CI is the gate**: `.github/workflows/ci.yml` runs biome, typecheck, tests, build
-  and a Drizzle drift check on every pull request. Its `deploy` job is what ships,
-  and it runs only after those gates pass on `main`.
-- **The CI runner is a clean slate**: verify with
-  `env PATH=/usr/bin:/bin pnpm run typecheck --force` (or `--force` on any moon
-  task). A cached moon task is not evidence the command works, and a moonup
-  install under `~/.moon/bin` masks a missing dependency. See ci.yml's comment on
-  the moon step.
+- **Rust**: edition 2024, idiomatic and direct. Handlers stay lean and
+  resource-oriented; domain logic lives in `src/review/` and `src/worker/`.
+  Check the framework docs for the installed `laravel-rust` version before using
+  a framework API (see the `writing-laravel-rust-apps` skill under `.agents/skills/`).
+- **Frontend**: React + TypeScript + Inertia; Tailwind v4. Pages live under
+  `resources/js/pages/`, shared UI under `resources/js/components/`.
+- **Secrets**: always via environment variables or BWS at runtime — never in source.
+- **Model names**: must be tested live against 9router before committing.
+- **CI is the gate**: `.github/workflows/ci.yml` runs formatting, clippy, tests,
+  frontend typecheck/lint/build and the release build on every pull request. Its
+  `deploy` job ships only after those gates pass on `main`.
 
 ## Testing Checklist
 
-- [ ] `pnpm exec biome check .` reports no errors
-- [ ] `moon run :typecheck` reports 0 errors
-- [ ] `moon run :test` passes
-- [ ] CI `lint + typecheck + test` passes on the PR
+- [ ] `cargo fmt --check` reports no diffs
+- [ ] `cargo clippy --all-targets -- -D warnings` reports no warnings
+- [ ] `cargo test` passes
+- [ ] `npm run types:check`, `npm run check`, `npm run build` pass
 - [ ] New models tested live via curl to 9router (not assumed)
 - [ ] No secret values in git history (`sk-[a-z0-9]+` patterns)
