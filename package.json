@@ -1,5 +1,6 @@
 {
     "name": "pr-agent-server",
+    "version": "1.18.0",
     "private": true,
     "type": "module",
     "scripts": {
@@ -41,6 +42,5 @@
     },
     "engines": {
         "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
-    },
-    "version": "1.18.0"
+    }
 }
