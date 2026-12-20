@@ -1,3 +1,10 @@
+## [1.18.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.3...v1.18.4) (2026-12-20)
+
+
+### Bug Fixes
+
+* **server:** trust the production domain and loopback hosts ([#49](https://github.com/MythEclipse/pr-agent-server/issues/49)) ([29f79eb](https://github.com/MythEclipse/pr-agent-server/commit/29f79eb7d1baf34067733f243107fce3a488cdb7))
+
 ## [1.18.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.2...v1.18.3) (2026-12-20)
 
 
