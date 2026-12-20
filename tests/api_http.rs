@@ -18,13 +18,6 @@ fn sign(body: &str) -> String {
     sign_with(SECRET, body)
 }
 
-fn notify_sign(body: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
-    mac.update(b"notify_review\n");
-    mac.update(body.as_bytes());
-    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
-}
-
 fn test_cfg() -> PrAgentConfig {
     let mut cfg = PrAgentConfig::load(&Env::default());
     cfg.webhook_secret = SECRET.to_string();

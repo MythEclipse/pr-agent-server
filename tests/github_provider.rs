@@ -52,13 +52,7 @@ fn pr_json() -> Value {
 }
 
 fn content_response(path: &str) -> StubResponse {
-    let content = if path.contains("new") {
-        "new"
-    } else if path.contains("old") {
-        "old"
-    } else {
-        "old"
-    };
+    let content = if path.contains("new") { "new" } else { "old" };
     let encoded = base64::engine::general_purpose::STANDARD.encode(content);
     StubResponse::json(200, json!({ "content": encoded, "encoding": "base64" }))
 }

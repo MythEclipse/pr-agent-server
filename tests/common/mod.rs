@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Minimal in-process HTTP stub used by provider/HTTP tests. Each request is
 //! recorded and answered by a caller-supplied handler, so tests can exercise
 //! the real HTTP client without touching the network.
