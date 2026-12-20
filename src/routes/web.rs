@@ -10,7 +10,9 @@ pub fn routes(route: &mut Router) {
         route.get("/login", auth::show_login);
         route.post("/login", auth::login);
         route.get("/auth/{provider}/redirect", social::redirect);
-        route.get("/auth/{provider}/callback", social::callback);
+        // Keep the legacy better-auth callback path: the Google OAuth client
+        // already has it registered (GOOGLE_REDIRECT_URI pins it in prod).
+        route.get("/api/auth/callback/{provider}", social::callback);
     });
 
     // Session-authenticated surface. The allowlist is re-checked per request.
