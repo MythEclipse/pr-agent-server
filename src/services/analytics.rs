@@ -209,23 +209,10 @@ pub async fn append_analytics_event(dir: &str, message: &str, extra: &Map<String
             "_file": "",
         },
     });
-    let path = Path::new(dir).join(format!("pr-agent.{}.log", std::process::id()));
-    if let Err(err) = tokio::fs::create_dir_all(dir).await {
-        tracing::warn!(%err, "analytics directory could not be created");
-        return;
-    }
+    let filename = format!("pr-agent.{}.log", std::process::id());
     let line = format!("{rec}\n");
-    match tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .await
-    {
-        Ok(mut file) => {
-            use tokio::io::AsyncWriteExt;
-            let _ = file.write_all(line.as_bytes()).await;
-        }
-        Err(err) => tracing::warn!(%err, "analytics log could not be opened"),
+    if let Err(err) = append_line(dir, &filename, &line) {
+        tracing::warn!(%err, "analytics log could not be written");
     }
 }
 
@@ -256,19 +243,19 @@ pub async fn append_bun_analytics_record(dir: &str, record: &BunAnalyticsRecord)
         "cached_tokens": record.cached_tokens,
         "markdown_len": record.markdown_len,
     });
-    if tokio::fs::create_dir_all(dir).await.is_err() {
-        return;
-    }
-    let path = Path::new(dir).join("pr-agent.bun.jsonl");
-    if let Ok(mut file) = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .await
-    {
-        use tokio::io::AsyncWriteExt;
-        let _ = file.write_all(format!("{value}\n").as_bytes()).await;
-    }
+    let _ = append_line(dir, "pr-agent.bun.jsonl", &format!("{value}\n"));
+}
+
+/// Append one JSONL line with synchronous I/O. The files are tiny and the
+/// reader (`generate_metrics` / `/api/analytics`) may run immediately after the
+/// writer in the same process, so durability at return matters more than
+/// async dispatch here.
+fn append_line(dir: &str, filename: &str, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let path = Path::new(dir).join(filename);
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(line.as_bytes())
 }
 
 pub fn iso_timestamp_now() -> String {
