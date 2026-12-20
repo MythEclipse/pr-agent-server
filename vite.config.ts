@@ -22,6 +22,7 @@ export default defineConfig(({ isSsrBuild }) => ({
             '.releaserc.json',
             'docker-compose.dev.yml',
             'templates/**',
+            'package.json',
         ],
     },
     plugins: lazyPlugins(() => [
