@@ -9,23 +9,24 @@ use serde_json::json;
 const SHA: &str = "abc123";
 
 fn api(base: &str) -> GitHubApi {
-    GitHubApi::with_options("1", "", Some(base.to_string()), Some(1), Some(2_000), Default::default())
+    GitHubApi::with_options(
+        "1",
+        "",
+        Some(base.to_string()),
+        Some(1),
+        Some(2_000),
+        Default::default(),
+    )
 }
 
 fn stub_with_checks(checks: serde_json::Value, include_workflow: bool) -> HttpStub {
     HttpStub::start(move |req| {
         if req.path.starts_with(&format!("/repos/o/r/commits/{SHA}/check-runs")) {
             let total = checks.as_array().map(|a| a.len()).unwrap_or(0);
-            return StubResponse::json(
-                200,
-                json!({ "total_count": total, "check_runs": checks }),
-            );
+            return StubResponse::json(200, json!({ "total_count": total, "check_runs": checks }));
         }
         if req.path == format!("/repos/o/r/commits/{SHA}/status") {
-            return StubResponse::json(
-                200,
-                json!({ "state": "success", "statuses": [], "total_count": 0 }),
-            );
+            return StubResponse::json(200, json!({ "state": "success", "statuses": [], "total_count": 0 }));
         }
         if include_workflow {
             if req.path.starts_with("/repos/o/r/contents/.github/workflows?") {
@@ -54,8 +55,14 @@ fn app_slug_reads_nested_github_payload_and_plain_string() {
         check_app_slug(&json!({ "name": "Rust", "app": { "slug": "github-actions", "id": 15368 } })),
         Some("github-actions")
     );
-    assert_eq!(check_app_slug(&json!({ "app": "github-actions" })), Some("github-actions"));
-    assert_eq!(check_app_slug(&json!({ "app": { "slug": "gitguardian" } })), Some("gitguardian"));
+    assert_eq!(
+        check_app_slug(&json!({ "app": "github-actions" })),
+        Some("github-actions")
+    );
+    assert_eq!(
+        check_app_slug(&json!({ "app": { "slug": "gitguardian" } })),
+        Some("gitguardian")
+    );
     assert_eq!(check_app_slug(&json!({ "app": null })), None);
     assert_eq!(check_app_slug(&json!({})), None);
 }
@@ -72,24 +79,17 @@ async fn any_actions_job_name_is_evidence_of_a_real_ci_run(_app: laravel::Applic
         false,
     );
     let api = api(&stub.base_url);
-    let result = check_ci_with_suite_requirement(
-        &api,
-        "tok",
-        "o/r",
-        SHA,
-        &["verify".to_string()],
-        "",
-    )
-    .await;
-    assert!(result.ok, "actions-owned check must satisfy the suite requirement: {result:?}");
+    let result = check_ci_with_suite_requirement(&api, "tok", "o/r", SHA, &["verify".to_string()], "").await;
+    assert!(
+        result.ok,
+        "actions-owned check must satisfy the suite requirement: {result:?}"
+    );
     assert!(!result.unknown);
     assert_eq!(result.msg, "✅ 1 checks green");
 }
 
 #[laravel::test]
-async fn only_third_party_checks_on_a_repo_with_pr_workflow_is_still_no_real_ci(
-    _app: laravel::Application,
-) {
+async fn only_third_party_checks_on_a_repo_with_pr_workflow_is_still_no_real_ci(_app: laravel::Application) {
     let stub = stub_with_checks(
         json!([{
             "name": "GitGuardian Security Checks",
@@ -100,15 +100,7 @@ async fn only_third_party_checks_on_a_repo_with_pr_workflow_is_still_no_real_ci(
         true,
     );
     let api = api(&stub.base_url);
-    let result = check_ci_with_suite_requirement(
-        &api,
-        "tok",
-        "o/r",
-        SHA,
-        &["verify".to_string()],
-        "",
-    )
-    .await;
+    let result = check_ci_with_suite_requirement(&api, "tok", "o/r", SHA, &["verify".to_string()], "").await;
     assert!(!result.ok);
     assert!(result.unknown);
     assert_eq!(
@@ -128,14 +120,6 @@ async fn expected_job_name_remains_accepted_even_without_app_slug(_app: laravel:
         false,
     );
     let api = api(&stub.base_url);
-    let result = check_ci_with_suite_requirement(
-        &api,
-        "tok",
-        "o/r",
-        SHA,
-        &["verify".to_string()],
-        "",
-    )
-    .await;
+    let result = check_ci_with_suite_requirement(&api, "tok", "o/r", SHA, &["verify".to_string()], "").await;
     assert!(result.ok, "{result:?}");
 }

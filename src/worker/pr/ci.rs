@@ -53,8 +53,7 @@ pub const SELF_CHECK_NAMES: &[&str] = &["Auto-merge dependency PR", "Dependabot 
 /// `app.slug`; a bare string is accepted for stubbed/legacy payloads.
 pub fn check_app_slug(check: &Value) -> Option<&str> {
     let app = check.as_object()?.get("app")?;
-    app.as_str()
-        .or_else(|| app.get("slug").and_then(|v| v.as_str()))
+    app.as_str().or_else(|| app.get("slug").and_then(|v| v.as_str()))
 }
 
 pub fn is_self_check(check: &Value) -> bool {
@@ -228,10 +227,7 @@ pub async fn check_ci_with_suite_requirement(
     if expected_checks.iter().any(|name| names.contains(name)) {
         return result;
     }
-    if real
-        .iter()
-        .any(|c| check_app_slug(c) == Some("github-actions"))
-    {
+    if real.iter().any(|c| check_app_slug(c) == Some("github-actions")) {
         return result;
     }
     let names_vec: Vec<String> = names.into_iter().collect();
