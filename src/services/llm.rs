@@ -41,6 +41,12 @@ fn warn_on_model_substitution(requested: &str, served: Option<&str>) {
     }
 }
 
+/// Whether a transport/validation error text is worth retrying on the same
+/// model. Exposed so the transport tests can lock the exact upstream texts.
+pub fn is_transient_error(message: &str) -> bool {
+    is_transient(message)
+}
+
 fn is_transient(message: &str) -> bool {
     if Regex::new(r"(?i)Empty content in model response|Invalid JSON in model response")
         .unwrap()

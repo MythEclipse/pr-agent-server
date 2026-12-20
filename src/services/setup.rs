@@ -9,10 +9,15 @@ use url::Url;
 use crate::services::notify::send_discord;
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
+const CODE_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 /// GitHub App manifest setup callback (`/setup/callback`): exchange the
 /// one-time code for app credentials and persist them next to the private key.
-pub async fn setup_callback(url: &Url, app_dir: &str, allow_overwrite: bool) -> (u16, Value) {
+pub async fn setup_callback(url: &Url, app_dir: &str, allow_overwrite: bool, github_base_url: &str) -> (u16, Value) {
     if !allow_overwrite
         && (Path::new(app_dir).join("private-key.pem").exists()
             || Path::new(app_dir).join("credentials_callback.json").exists())
@@ -37,8 +42,13 @@ pub async fn setup_callback(url: &Url, app_dir: &str, allow_overwrite: bool) -> 
         );
     }
 
-    let encoded: String = percent_encoding::utf8_percent_encode(&code, percent_encoding::NON_ALPHANUMERIC).to_string();
-    let endpoint = format!("https://api.github.com/app-manifests/{encoded}/conversions");
+    let encoded: String = percent_encoding::utf8_percent_encode(&code, CODE_ENCODE_SET).to_string();
+    let base = if github_base_url.trim().is_empty() {
+        "https://api.github.com"
+    } else {
+        github_base_url.trim_end_matches('/')
+    };
+    let endpoint = format!("{base}/app-manifests/{encoded}/conversions");
     let response = laravel::http::client::post(&endpoint)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", GITHUB_API_VERSION)

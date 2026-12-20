@@ -12,7 +12,8 @@ pub async fn callback(cfg: Inject<PrAgentConfig>, request: Request) -> Response 
     let allow_overwrite = std::env::var("PR_AGENT_ALLOW_SETUP_OVERWRITE")
         .map(|v| v == "1")
         .unwrap_or(false);
-    let (status, body) = crate::services::setup::setup_callback(&url, &cfg.app_dir, allow_overwrite).await;
+    let (status, body) =
+        crate::services::setup::setup_callback(&url, &cfg.app_dir, allow_overwrite, &cfg.github_base_url).await;
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json::<Value>(body)).into_response()
 }

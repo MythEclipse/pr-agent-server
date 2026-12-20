@@ -122,6 +122,20 @@ pub fn configure() -> ApplicationBuilder {
                 && requeued > 0 {
                     tracing::info!(requeued, "re-armed failed jobs from the last 24h");
                 }
+            let cfg = app.config().section::<PrAgentSection>().config.clone();
+            if let Some(cfg) = cfg
+                && let Ok(rows) = laravel::db::query!("SELECT email FROM users WHERE role = 'admin'")
+                    .select()
+                    .await
+            {
+                let emails: Vec<String> = rows
+                    .iter()
+                    .filter_map(|row| row.try_get::<String>("email").ok())
+                    .collect();
+                for warning in cfg.admin_lockout_warnings(&emails) {
+                    tracing::warn!("{warning}");
+                }
+            }
             let _ = app;
             Ok(())
         })
