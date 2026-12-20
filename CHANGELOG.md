@@ -1,3 +1,10 @@
+# [1.18.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.4...v1.18.0) (2026-12-20)
+
+
+### Features
+
+* migrate pr-agent-server to a single Laravel for Rust crate ([#42](https://github.com/MythEclipse/pr-agent-server/issues/42)) ([08d6e3d](https://github.com/MythEclipse/pr-agent-server/commit/08d6e3d927538b60fb2f55204ea582e896a25c7f))
+
 ## [1.17.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.3...v1.17.4) (2026-12-20)
 
 ## [1.17.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.2...v1.17.3) (2026-12-19)
