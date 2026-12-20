@@ -1,7 +1,7 @@
 use app::support::crypto::{rsa_key_pair_from_pem, sign_rs256_jwt, wrap_pkcs1_in_pkcs8};
-use base64::{engine::general_purpose::STANDARD as base64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as base64};
 use rand::rng;
-use rsa::{pkcs1::EncodeRsaPrivateKey, PrivateKey};
+use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey};
 
 /// Generate a fresh RSA key and PEM-encode it with the requested tag
 /// (`RSA PRIVATE KEY` for PKCS#1, `PRIVATE KEY` for PKCS#8).
