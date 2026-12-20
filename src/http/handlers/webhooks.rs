@@ -70,10 +70,11 @@ pub async fn handle_webhook(
         return (400, json!({ "error": "invalid payload" }));
     };
     // zod validation of the fields the handler reads
-    if let Some(action) = payload_obj.get("action") {
-        if !action.is_string() && !action.is_null() {
-            return (400, json!({ "error": "invalid payload" }));
-        }
+    if let Some(action) = payload_obj.get("action")
+        && !action.is_string()
+        && !action.is_null()
+    {
+        return (400, json!({ "error": "invalid payload" }));
     }
     let pr = match payload_obj.get("pull_request") {
         None | Some(Value::Null) => None,
@@ -85,25 +86,28 @@ pub async fn handle_webhook(
                 }
             }
             for key in ["state", "url"] {
-                if let Some(v) = pr.get(key) {
-                    if !v.is_string() && !v.is_null() {
-                        return (400, json!({ "error": "invalid payload" }));
-                    }
-                }
-            }
-            if let Some(draft) = pr.get("draft") {
-                if !draft.is_boolean() && !draft.is_null() {
+                if let Some(v) = pr.get(key)
+                    && !v.is_string()
+                    && !v.is_null()
+                {
                     return (400, json!({ "error": "invalid payload" }));
                 }
+            }
+            if let Some(draft) = pr.get("draft")
+                && !draft.is_boolean()
+                && !draft.is_null()
+            {
+                return (400, json!({ "error": "invalid payload" }));
             }
             if let Some(head) = pr.get("head") {
                 if !head.is_object() && !head.is_null() {
                     return (400, json!({ "error": "invalid payload" }));
                 }
-                if let Some(sha) = head.get("sha") {
-                    if !sha.is_string() && !sha.is_null() {
-                        return (400, json!({ "error": "invalid payload" }));
-                    }
+                if let Some(sha) = head.get("sha")
+                    && !sha.is_string()
+                    && !sha.is_null()
+                {
+                    return (400, json!({ "error": "invalid payload" }));
                 }
             }
             Some(pr)
@@ -128,14 +132,13 @@ pub async fn handle_webhook(
 
     let mut owner = String::new();
     let mut repo = String::new();
-    if let Some(url) = pr.get("url").and_then(|v| v.as_str()) {
-        if let Some(caps) = regex::Regex::new(r"/repos/([^/]+)/([^/]+)/pulls/")
+    if let Some(url) = pr.get("url").and_then(|v| v.as_str())
+        && let Some(caps) = regex::Regex::new(r"/repos/([^/]+)/([^/]+)/pulls/")
             .unwrap()
             .captures(url)
-        {
-            owner = caps[1].to_string();
-            repo = caps[2].to_string();
-        }
+    {
+        owner = caps[1].to_string();
+        repo = caps[2].to_string();
     }
     if owner.is_empty() || repo.is_empty() {
         return (200, json!({ "ok": true, "ignored": true, "error": "no repo" }));
@@ -155,13 +158,12 @@ pub async fn handle_webhook(
             return (500, json!({ "error": "enqueue failed" }));
         }
     };
-    if !verdict.deduped {
-        if crate::services::review_history::insert_queued(&owner, &repo, pr_number as i32, "review")
+    if !verdict.deduped
+        && crate::services::review_history::insert_queued(&owner, &repo, pr_number as i32, "review")
             .await
             .is_none()
-        {
-            tracing::warn!(owner, repo, pr = pr_number, "failed to record queued review");
-        }
+    {
+        tracing::warn!(owner, repo, pr = pr_number, "failed to record queued review");
     }
     (200, json!({ "ok": true, "triggered": true }))
 }

@@ -145,8 +145,9 @@ pub fn get_pr_diff(
     let mut curr_token = total_tokens_new as i64;
     let mut final_diff = patches.join("\n");
     let mut included_filenames: Vec<String> = Vec::new();
+    let file_re = regex::Regex::new(r"(?m)^## File: '([^']+)'").unwrap();
     for p in &patches {
-        if let Some(caps) = regex::Regex::new(r"(?m)^## File: '([^']+)'").unwrap().captures(p) {
+        if let Some(caps) = file_re.captures(p) {
             included_filenames.push(caps.get(1).map_or("", |m| m.as_str()).to_string());
         } else {
             included_filenames.push(String::new());

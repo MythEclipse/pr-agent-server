@@ -453,7 +453,7 @@ fn process_pr_files_prediction(
             "<td><table>".to_string()
         });
         for f in entries {
-            let filename = f.filename.replace('\'', "`").replace('"', "`");
+            let filename = f.filename.replace(['\'', '"'], "`");
             let filename = filename.trim_end().to_string();
             let base = filename.split('/').next_back().unwrap_or(&filename).to_string();
             let filename_publish = if !f.changes_title.is_empty() && f.changes_title.trim() != "..." {

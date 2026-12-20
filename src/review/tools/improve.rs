@@ -269,7 +269,7 @@ async fn generate_summarised_suggestions(suggestions: &[Suggestion], provider: &
                 .await
                 .unwrap_or_default();
             let content = insert_br_after_x_chars(
-                &s.suggestion_content.strip_suffix('\n').unwrap_or(&s.suggestion_content),
+                s.suggestion_content.strip_suffix('\n').unwrap_or(&s.suggestion_content),
                 84,
             );
             let existing = format!("{}\n", s.existing_code.strip_suffix('\n').unwrap_or(&s.existing_code));
@@ -283,13 +283,13 @@ async fn generate_summarised_suggestions(suggestions: &[Suggestion], provider: &
             pr_body.push_str(if i == 0 { "<td>\n\n" } else { "<tr><td>\n\n" });
             pr_body.push_str(&format!("\n\n<details><summary>{summary}</summary>\n\n___\n\n"));
             pr_body.push_str(&format!("**{content}**\n\n[{file} {range_str}]({link})\n\n{patch}\n"));
-            if let Some(why) = &s.score_why {
-                if !why.is_empty() {
-                    let score_int = js_number_string(s.score.unwrap_or(0.0));
-                    pr_body.push_str(&format!(
+            if let Some(why) = &s.score_why
+                && !why.is_empty()
+            {
+                let score_int = js_number_string(s.score.unwrap_or(0.0));
+                pr_body.push_str(&format!(
                         "<details><summary>Suggestion importance[1-10]: {score_int}</summary>\n\n__\n\nWhy: {why}\n\n</details>"
                     ));
-                }
             }
             pr_body.push_str("</details>");
             pr_body.push_str(&format!(

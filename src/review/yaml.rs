@@ -63,19 +63,18 @@ fn reindent_blocks(src: &str) -> String {
     let mut key_indent: i64 = -1;
     let mut block_indent: i64 = -1;
 
-    for i in 0..out.len() {
-        let line = out[i].clone();
+    for line in out.iter_mut() {
         if line.trim().is_empty() {
             continue;
         }
-        let is_key = RE_KEY.is_match(&line);
-        if is_key && block_indent != -1 && (indent_of(&line) as i64) <= key_indent {
+        let is_key = RE_KEY.is_match(line);
+        if is_key && block_indent != -1 && (indent_of(line) as i64) <= key_indent {
             block_indent = -1;
             key_indent = -1;
         }
         if is_key {
-            if RE_HEADER.is_match(&line) {
-                key_indent = indent_of(&line) as i64;
+            if RE_HEADER.is_match(line) {
+                key_indent = indent_of(line) as i64;
                 block_indent = key_indent + 4;
             }
             continue;
@@ -83,9 +82,9 @@ fn reindent_blocks(src: &str) -> String {
         if block_indent == -1 {
             continue;
         }
-        let indent = indent_of(&line) as i64;
+        let indent = indent_of(line) as i64;
         if indent < block_indent {
-            out[i] = format!("{}{}", " ".repeat(block_indent as usize), line.trim_start());
+            *line = format!("{}{}", " ".repeat(block_indent as usize), line.trim_start());
         }
     }
     out.join("\n")
@@ -182,10 +181,9 @@ pub fn try_fix_yaml(
         .captures(&joined)
         .or_else(|| RE_FENCE.captures(original))
         .and_then(|c| c.get(1))
+        && let Some(data) = try_parse(caps.as_str())
     {
-        if let Some(data) = try_parse(caps.as_str()) {
-            return Some(data);
-        }
+        return Some(data);
     }
 
     // fallback 3: remove leading/trailing braces
@@ -228,10 +226,10 @@ pub fn try_fix_yaml(
             if let Some(rest) = t4.strip_suffix('`') {
                 t4 = rest.to_string();
             }
-            if !t4.is_empty() {
-                if let Some(data) = try_parse(&t4) {
-                    return Some(data);
-                }
+            if !t4.is_empty()
+                && let Some(data) = try_parse(&t4)
+            {
+                return Some(data);
             }
         }
     }
@@ -252,10 +250,10 @@ pub fn try_fix_yaml(
     }
 
     // fallback 6: tabs -> spaces
-    if response_text.contains('\t') {
-        if let Some(data) = try_parse(&response_text.replace('\t', "    ")) {
-            return Some(data);
-        }
+    if response_text.contains('\t')
+        && let Some(data) = try_parse(&response_text.replace('\t', "    "))
+    {
+        return Some(data);
     }
 
     // fallback 7: indent sections for code blocks
@@ -292,10 +290,10 @@ pub fn try_fix_yaml(
     }
 
     // fallback 8: strip leading pipes
-    if let Some(rest) = response_text.strip_prefix("|\n") {
-        if let Some(data) = try_parse(rest) {
-            return Some(data);
-        }
+    if let Some(rest) = response_text.strip_prefix("|\n")
+        && let Some(data) = try_parse(rest)
+    {
+        return Some(data);
     }
 
     None

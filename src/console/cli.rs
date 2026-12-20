@@ -2,7 +2,6 @@ use std::fs;
 
 use laravel::console::{Console, command};
 use laravel::container::Inject;
-use laravel::prelude::*;
 
 use crate::config::PrAgentConfig;
 use crate::review::tools;
@@ -38,7 +37,7 @@ async fn review(
                 }),
             )
             .await
-            .map_err(|err| std::io::Error::other(err))?;
+            .map_err(std::io::Error::other)?;
             (
                 result.markdown,
                 serde_json::json!({
@@ -63,7 +62,7 @@ async fn review(
                 }),
             )
             .await
-            .map_err(|err| std::io::Error::other(err))?;
+            .map_err(std::io::Error::other)?;
             (
                 result.markdown,
                 serde_json::json!({
@@ -88,7 +87,7 @@ async fn review(
                 }),
             )
             .await
-            .map_err(|err| std::io::Error::other(err))?;
+            .map_err(std::io::Error::other)?;
             (
                 result.markdown,
                 serde_json::json!({

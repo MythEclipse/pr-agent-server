@@ -113,7 +113,7 @@ async fn the_reviews_dashboard_lists_history_and_counts(app: Application) -> lar
 
     app.get("/reviews/7").acting_as(&admin).await.assert_not_found();
 
-    app.get(&format!("/reviews/{id}"))
+    app.get(format!("/reviews/{id}"))
         .acting_as(&admin)
         .await
         .assert_ok()

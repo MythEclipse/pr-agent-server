@@ -290,7 +290,7 @@ impl PrAgentConfig {
             ("gpt-5", 200_000),
             ("gpt-5.6", 1_050_000),
         ]);
-        let mut limit = table.get(model).copied().unwrap_or_else(|| {
+        let mut limit = table.get(model).copied().unwrap_or({
             if self.custom_model_max_tokens > 0 {
                 self.custom_model_max_tokens
             } else {

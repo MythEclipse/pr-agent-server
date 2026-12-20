@@ -104,11 +104,10 @@ pub fn configure() -> ApplicationBuilder {
             if !is_server {
                 return Ok(());
             }
-            if let Ok(requeued) = queue::requeue_interrupted().await {
-                if requeued > 0 {
+            if let Ok(requeued) = queue::requeue_interrupted().await
+                && requeued > 0 {
                     tracing::info!(requeued, "re-queued jobs interrupted by the previous process");
                 }
-            }
             let healed = review_history::mark_interrupted(
                 chrono::Utc::now(),
                 "interrupted: the process exited while this review was running",
@@ -118,11 +117,10 @@ pub fn configure() -> ApplicationBuilder {
             if healed > 0 {
                 tracing::info!(healed, "marked interrupted review(s) as failed");
             }
-            if let Ok(requeued) = queue::requeue_failed(5, 24 * 60 * 60 * 1000).await {
-                if requeued > 0 {
+            if let Ok(requeued) = queue::requeue_failed(5, 24 * 60 * 60 * 1000).await
+                && requeued > 0 {
                     tracing::info!(requeued, "re-armed failed jobs from the last 24h");
                 }
-            }
             let _ = app;
             Ok(())
         })

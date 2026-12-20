@@ -25,7 +25,7 @@ pub fn read_analytics_logs(dir: &str, max_files: usize) -> Vec<Value> {
             files.push((name, mtime));
         }
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|entry| std::cmp::Reverse(entry.1));
 
     let mut records: Vec<Value> = Vec::new();
     for (file, _) in files.into_iter().take(max_files) {

@@ -358,6 +358,8 @@ pub fn emphasize_header(s: &str) -> String {
 }
 
 fn render_ticket_compliance(emoji: &str, value: &Value, gfm: bool) -> String {
+    static RE_NOT_TICKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(n/?a|none|no ticket|no\b)").unwrap());
+    static RE_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^https?://").unwrap());
     let Some(items) = value.as_array() else {
         return String::new();
     };
@@ -388,13 +390,9 @@ fn render_ticket_compliance(emoji: &str, value: &Value, gfm: bool) -> String {
             "<tr><td>{emoji}&nbsp;<strong>Ticket compliance check</strong><br><br>\n"
         ));
         let url_trim = url.trim();
-        let looks_like_ticket = !url_trim.is_empty()
-            && !Regex::new(r"(?i)^(n/?a|none|no ticket|no\b)")
-                .unwrap()
-                .is_match(url_trim)
-            && Regex::new(r"(?i)^https?://").unwrap().is_match(url_trim);
+        let looks_like_ticket = !url_trim.is_empty() && !RE_NOT_TICKET.is_match(url_trim) && RE_URL.is_match(url_trim);
         if looks_like_ticket {
-            let id = url_trim.split('/').filter(|s| !s.is_empty()).last().unwrap_or(url_trim);
+            let id = url_trim.split('/').rfind(|s| !s.is_empty()).unwrap_or(url_trim);
             out.push_str(&format!(
                 "**[{id}](<{url_trim}>) — {}**\n\n",
                 if compliance.is_empty() { "Partially" } else { compliance }

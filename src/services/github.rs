@@ -6,7 +6,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use rand::RngExt;
 use ring::rand::SystemRandom;
-use ring::signature::{KeyPair, RSA_PKCS1_SHA256, RsaKeyPair};
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -123,10 +123,10 @@ impl<'a> AppAuthClient<'a> {
 
     fn app_jwt(&self) -> Result<String, String> {
         let now = Utc::now().timestamp();
-        if let Some((token, exp)) = self.app_jwt.lock().unwrap().clone() {
-            if now < exp - 60 {
-                return Ok(token);
-            }
+        if let Some((token, exp)) = self.app_jwt.lock().unwrap().clone()
+            && now < exp - 60
+        {
+            return Ok(token);
         }
         if self.private_key_pem.trim().is_empty() {
             return Err("GitHub App private key is required".to_string());
@@ -262,10 +262,10 @@ impl<'a> AppAuthClient<'a> {
     async fn installation_token(&self, owner: &str, repo: &str) -> Result<String, String> {
         let key = format!("{owner}/{repo}").to_lowercase();
         let cached = self.tokens.lock().unwrap().get(&key).cloned();
-        if let Some((token, expires_at)) = cached {
-            if now_ms() < expires_at - REFRESH_MARGIN_MS {
-                return Ok(token);
-            }
+        if let Some((token, expires_at)) = cached
+            && now_ms() < expires_at - REFRESH_MARGIN_MS
+        {
+            return Ok(token);
         }
         let installation_id = self.discover_installation_id(owner, repo).await?;
         let jwt = self.app_jwt()?;
@@ -293,10 +293,10 @@ impl<'a> AppAuthClient<'a> {
         let jwt = self.app_jwt()?;
         let base = self.cfg.github_base_url.trim_end_matches('/');
         let direct = format!("{base}/repos/{owner}/{repo}/installation");
-        if let Ok(data) = self.request("GET", &direct, Some(&jwt), None).await {
-            if let Some(id) = data.get("id").and_then(|v| v.as_i64()) {
-                return Ok(id);
-            }
+        if let Ok(data) = self.request("GET", &direct, Some(&jwt), None).await
+            && let Some(id) = data.get("id").and_then(|v| v.as_i64())
+        {
+            return Ok(id);
         }
         let target = format!("{owner}/{repo}").to_lowercase();
         let list_url = format!("{base}/app/installations?per_page=100");
@@ -649,10 +649,11 @@ impl<'a> GitHubProvider<'a> {
             }
             if patch.is_empty() {
                 patch = build_large_diff(&filename, &base_content, &new_content);
-                if patch.is_empty() && status == "renamed" {
-                    if let Some(previous) = f.get("previous_filename").and_then(|v| v.as_str()) {
-                        patch = format!("@@ -0,0 +0,0 @@\n# Renamed from {previous} to {filename}");
-                    }
+                if patch.is_empty()
+                    && status == "renamed"
+                    && let Some(previous) = f.get("previous_filename").and_then(|v| v.as_str())
+                {
+                    patch = format!("@@ -0,0 +0,0 @@\n# Renamed from {previous} to {filename}");
                 }
             }
             if patch.is_empty() {

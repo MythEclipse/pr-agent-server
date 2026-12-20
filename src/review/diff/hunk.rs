@@ -22,7 +22,7 @@ impl EditType {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
+    pub fn parse(value: &str) -> Self {
         match value {
             "added" => EditType::Added,
             "deleted" => EditType::Deleted,
@@ -131,7 +131,6 @@ pub fn decouple_and_convert_to_hunks_with_lines_numbers(patch: &str, file: Optio
     let mut matched = false;
     let mut start2: i64 = -1;
     let mut prev_header_line = String::new();
-    let mut header_line = String::new();
 
     let flush_hunk = |out: &mut String,
                       matched: bool,
@@ -165,7 +164,6 @@ pub fn decouple_and_convert_to_hunks_with_lines_numbers(patch: &str, file: Optio
             continue;
         }
         if line.starts_with("@@") {
-            header_line = line.to_string();
             let m = parse_hunk_header(line);
             if m.is_some() && (!new_content_lines.is_empty() || !old_content_lines.is_empty()) {
                 flush_hunk(
@@ -178,7 +176,7 @@ pub fn decouple_and_convert_to_hunks_with_lines_numbers(patch: &str, file: Optio
                 );
             }
             if let Some(h) = &m {
-                prev_header_line = header_line.clone();
+                prev_header_line = line.to_string();
                 start2 = h.start2;
             }
             matched = m.is_some();

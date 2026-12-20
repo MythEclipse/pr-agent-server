@@ -1,10 +1,8 @@
 use laravel::auth::{Auth, Authenticated};
-use laravel::container::Inject;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::config::PrAgentConfig;
 use crate::models::User;
 use crate::services::queue;
 use crate::services::review_history::{self, ReviewFilter, StatusCounts};
@@ -24,15 +22,15 @@ const STATUSES: [&str; 4] = ["queued", "running", "success", "failed"];
 const KINDS: [&str; 3] = ["review", "describe", "improve"];
 
 fn to_filter(query: &ReviewListQuery) -> laravel::Result<ReviewFilter> {
-    if let Some(status) = &query.status {
-        if !STATUSES.contains(&status.as_str()) {
-            laravel::abort!(400, "invalid status");
-        }
+    if let Some(status) = &query.status
+        && !STATUSES.contains(&status.as_str())
+    {
+        laravel::abort!(400, "invalid status");
     }
-    if let Some(kind) = &query.kind {
-        if !KINDS.contains(&kind.as_str()) {
-            laravel::abort!(400, "invalid kind");
-        }
+    if let Some(kind) = &query.kind
+        && !KINDS.contains(&kind.as_str())
+    {
+        laravel::abort!(400, "invalid kind");
     }
     Ok(ReviewFilter {
         owner: query.owner.clone(),

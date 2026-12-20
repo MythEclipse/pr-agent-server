@@ -30,14 +30,14 @@ pub struct FallbackResult {
 }
 
 fn warn_on_model_substitution(requested: &str, served: Option<&str>) {
-    if let Some(served) = served {
-        if served != requested {
-            tracing::warn!(
-                requested,
-                served,
-                "model substituted: the gateway is answering with a different model than configured"
-            );
-        }
+    if let Some(served) = served
+        && served != requested
+    {
+        tracing::warn!(
+            requested,
+            served,
+            "model substituted: the gateway is answering with a different model than configured"
+        );
     }
 }
 
@@ -82,6 +82,8 @@ fn no_temperature_model(model: &str) -> bool {
     )
 }
 
+pub type Validator<'a> = dyn Fn(&str, &str) -> Option<String> + Send + Sync + 'a;
+
 /// LLM call with per-model retry and fallback models. A body rejected by
 /// `validate` counts as a failed attempt for that model.
 pub async fn call_with_fallback(
@@ -91,7 +93,7 @@ pub async fn call_with_fallback(
     temperature: Option<f64>,
     cfg: &PrAgentConfig,
     retries: usize,
-    validate: Option<&(dyn Fn(&str, &str) -> Option<String> + Send + Sync)>,
+    validate: Option<&Validator<'_>>,
 ) -> Result<FallbackResult, String> {
     let mut last: String = "unknown".to_string();
     let mut rejected: Vec<String> = Vec::new();
@@ -164,10 +166,10 @@ pub async fn chat_completion(
     body.insert("messages".to_string(), Value::Array(messages));
     body.insert("stream".to_string(), json!(false));
     body.insert("tool_choice".to_string(), json!("none"));
-    if let Some(temp) = temperature {
-        if !no_temperature_model(model) {
-            body.insert("temperature".to_string(), json!(temp));
-        }
+    if let Some(temp) = temperature
+        && !no_temperature_model(model)
+    {
+        body.insert("temperature".to_string(), json!(temp));
     }
     if let Some(max_tokens) = max_tokens {
         body.insert("max_tokens".to_string(), json!(max_tokens));

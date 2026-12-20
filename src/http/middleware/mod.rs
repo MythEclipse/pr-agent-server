@@ -20,15 +20,15 @@ pub async fn ensure_allowed_email(
     request: Request,
     next: Next,
 ) -> laravel::Result<Response> {
-    if let Some(user) = auth.user().await? {
-        if !cfg.is_email_allowed(&user.email) {
-            tracing::warn!(
-                email = %user.email,
-                "refusing existing session: email is no longer on AUTH_ALLOWED_EMAILS"
-            );
-            auth.logout().await?;
-            return Ok(Redirect::to("/login").into_response());
-        }
+    if let Some(user) = auth.user().await?
+        && !cfg.is_email_allowed(&user.email)
+    {
+        tracing::warn!(
+            email = %user.email,
+            "refusing existing session: email is no longer on AUTH_ALLOWED_EMAILS"
+        );
+        auth.logout().await?;
+        return Ok(Redirect::to("/login").into_response());
     }
     Ok(next.run(request).await)
 }

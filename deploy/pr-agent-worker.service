@@ -16,7 +16,7 @@
 #   GITHUB_WEBHOOK_SECRET -> PR_AGENT_WEBHOOK_SECRET
 # The key path is a fixed location in the pr-agent home, not a secret.
 [Unit]
-Description=PR-Agent queue worker (Node/TypeScript, re-implementation)
+Description=PR-Agent queue worker (Laravel for Rust)
 After=network-online.target
 Requires=network-online.target
 
@@ -30,7 +30,7 @@ OnFailure=pr-agent-alert@%N.service
 Type=oneshot
 User=pr-agent
 Group=pr-agent
-WorkingDirectory=/opt/pr-agent-worker
+WorkingDirectory=/opt/pr-agent-server
 Environment=HOME=/var/lib/pr-agent-server
 Environment=PR_AGENT_APP_DIR=/var/lib/pr-agent-server
 Environment=PR_AGENT_KEY_PATH=/var/lib/pr-agent-server/private-key.pem
@@ -53,7 +53,6 @@ PrivateTmp=false
 # which changes the on-disk contract with the old Python reader -- an
 # operator decision, not something to do silently here.
 # Bun writes its cache/transpile output; keep it out of the read-only tree.
-Environment=NODE_ENV=production
 # Forks the upstream auto-sync must NOT touch, comma-separated `owner/repo`
 # (read by `skipRepoOverrides`, apps/worker/src/sync/config.ts). Each entry
 # resolves to a per-repo `enabled: false`, so the fork is skipped silently
@@ -73,4 +72,4 @@ Environment=NODE_ENV=production
 # alone too — it stays until the fork is re-enabled AND found in sync, which is
 # sweep.ts gate 1. Editing it by hand would claim a fact nobody has checked.)
 Environment=PR_AGENT_SYNC_SKIP_REPOS=MythEclipse/9router,asepharyana/9router
-ExecStart=/usr/local/bin/bws-exec pr-agent env PR_AGENT_KEY_PATH=/var/lib/pr-agent-server/private-key.pem /opt/pr-agent-worker/run-worker.sh
+ExecStart=/usr/local/bin/bws-exec pr-agent env PR_AGENT_KEY_PATH=/var/lib/pr-agent-server/private-key.pem /opt/pr-agent-server/pr-agent-server worker

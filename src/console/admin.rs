@@ -1,6 +1,5 @@
 use laravel::console::{Console, command};
 use laravel::model::{create, update};
-use laravel::prelude::*;
 
 use crate::models::User;
 

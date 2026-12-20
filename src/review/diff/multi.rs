@@ -2,7 +2,7 @@ use crate::config::PrAgentConfig;
 
 use super::extend::extend_patch;
 use super::filter::is_generated_or_invalid_file;
-use super::hunk::{EditType, FilePatchInfo, decouple_and_convert_to_hunks_with_lines_numbers, handle_patch_deletions};
+use super::hunk::{FilePatchInfo, decouple_and_convert_to_hunks_with_lines_numbers, handle_patch_deletions};
 use crate::review::token::count_tokens;
 
 pub struct MultiDiffResult {
@@ -20,7 +20,7 @@ pub fn get_pr_multi_diffs(
     max_calls: usize,
     add_line_numbers: bool,
 ) -> MultiDiffResult {
-    let max_tokens_model = cfg.model_token_limit(model) as i64;
+    let max_tokens_model = cfg.model_token_limit(model);
 
     let mut patches_extended: Vec<String> = Vec::new();
     let mut patches_extended_no_ln: Vec<String> = Vec::new();
@@ -77,7 +77,7 @@ pub fn get_pr_multi_diffs(
         let tokens = count_tokens(&converted) as i64;
         file_dict.push((file.filename.clone(), converted, patched, tokens));
     }
-    file_dict.sort_by(|a, b| b.3.cmp(&a.3));
+    file_dict.sort_by_key(|entry| std::cmp::Reverse(entry.3));
 
     let mut chunks: Vec<String> = Vec::new();
     let mut chunks_no_line_numbers: Vec<String> = Vec::new();
