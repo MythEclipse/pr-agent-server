@@ -1,18 +1,25 @@
-use app::support::crypto::{rsa_key_pair_from_pem, sign_rs256_jwt, wrap_pkcs1_in_pkcs8};
+use app::support::crypto::{rsa_key_pair_from_pem, sign_rs256_jwt};
 use base64::{Engine, engine::general_purpose::STANDARD as base64};
 use rand::rng;
-use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey};
+use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey, pkcs8::EncodePrivateKey};
 
 /// Generate a fresh RSA key and PEM-encode it with the requested tag
 /// (`RSA PRIVATE KEY` for PKCS#1, `PRIVATE KEY` for PKCS#8).
 fn pem_pair(tag: &str) -> String {
     let mut rng = rng();
     let key = PrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
-    let pkcs1 = key.to_pkcs1_der().expect("failed to serialize PKCS#1 key");
-    let der = if tag == "RSA PRIVATE KEY" {
-        pkcs1.as_bytes().to_vec()
-    } else {
-        wrap_pkcs1_in_pkcs8(pkcs1.as_bytes())
+    let der = match tag {
+        "RSA PRIVATE KEY" => key
+            .to_pkcs1_der()
+            .expect("failed to serialize PKCS#1 key")
+            .as_bytes()
+            .to_vec(),
+        "PRIVATE KEY" => key
+            .to_pkcs8_der()
+            .expect("failed to serialize PKCS#8 key")
+            .as_bytes()
+            .to_vec(),
+        _ => panic!("unsupported PEM tag: {tag}"),
     };
     let encoded = base64.encode(&der);
     let mut pem = format!("-----BEGIN {tag}-----\n");

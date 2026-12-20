@@ -27,7 +27,7 @@ fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
 /// Wrap a PKCS#1 `RSAPrivateKey` DER in a PKCS#8 `PrivateKeyInfo` so ring's
 /// `from_pkcs8` accepts the legacy `BEGIN RSA PRIVATE KEY` files GitHub Apps
 /// still hand out.
-pub fn wrap_pkcs1_in_pkcs8(pkcs1: &[u8]) -> Vec<u8> {
+fn wrap_pkcs1_in_pkcs8(pkcs1: &[u8]) -> Vec<u8> {
     const RSA_ALGORITHM_ID: [u8; 15] = [
         0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
     ];
