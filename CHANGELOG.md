@@ -1,3 +1,10 @@
+## [1.18.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.0...v1.18.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* integrate worker pr/ops/sync clusters, worker CLI and compile cleanly ([#46](https://github.com/MythEclipse/pr-agent-server/issues/46)) ([ba56a42](https://github.com/MythEclipse/pr-agent-server/commit/ba56a4226df2abee975bc5c685cedaafa4be5fee))
+
 # [1.18.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.17.4...v1.18.0) (2026-12-20)
 
 
