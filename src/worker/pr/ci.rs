@@ -49,6 +49,13 @@ fn join_names(checks: &[Value]) -> String {
 
 pub const SELF_CHECK_NAMES: &[&str] = &["Auto-merge dependency PR", "Dependabot auto-merge"];
 
+/// Owning GitHub App slug of a check run. GitHub's REST payload nests it as
+/// `app.slug`; a bare string is accepted for stubbed/legacy payloads.
+pub fn check_app_slug(check: &Value) -> Option<&str> {
+    let app = check.as_object()?.get("app")?;
+    app.as_str().or_else(|| app.get("slug").and_then(|v| v.as_str()))
+}
+
 pub fn is_self_check(check: &Value) -> bool {
     SELF_CHECK_NAMES.contains(
         &check
@@ -220,10 +227,7 @@ pub async fn check_ci_with_suite_requirement(
     if expected_checks.iter().any(|name| names.contains(name)) {
         return result;
     }
-    if real
-        .iter()
-        .any(|c| c.as_object().and_then(|o| o.get("app").and_then(|v| v.as_str())) == Some("github-actions"))
-    {
+    if real.iter().any(|c| check_app_slug(c) == Some("github-actions")) {
         return result;
     }
     let names_vec: Vec<String> = names.into_iter().collect();
