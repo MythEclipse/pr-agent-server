@@ -1,0 +1,51 @@
+[package]
+name = "pr-agent-server"
+version = "1.17.3"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "PR-Agent server — automated pull request review, description and maintenance (Laravel for Rust)"
+
+# Keep `app` as the library name for laravel-rust conventions and integration tests.
+[lib]
+name = "app"
+
+[dependencies]
+laravel-rust = { version = "0.4", features = ["database-postgres", "opentelemetry"] }
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tokio = { version = "1", features = [
+    "fs",
+    "io-util",
+    "macros",
+    "process",
+    "signal",
+    "sync",
+    "time",
+    "rt-multi-thread",
+] }
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.11"
+hmac = "0.13"
+hex = "0.4"
+base64 = "0.23"
+subtle = "2"
+regex = "1"
+url = "2"
+percent-encoding = "2"
+rand = "0.10"
+ring = "0.17"
+serde_yaml = "0.9"
+minijinja = { version = "2", features = ["loader"] }
+tiktoken-rs = "0.12"
+futures = "0.3"
+
+# Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

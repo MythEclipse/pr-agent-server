@@ -1,0 +1,278 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use laravel::container::Inject;
+use laravel::foundation::{self, ApplicationBuilder};
+use laravel::{Application, inertia, model};
+
+use crate::config::pr_agent::{PrAgentConfig, PrAgentSection};
+use crate::http::middleware::HandleInertiaRequests;
+use crate::models::{Review, User};
+use crate::review::tools;
+use crate::routes;
+use crate::services::analytics::{self, BunAnalyticsRecord};
+use crate::services::queue;
+use crate::services::review_history::{self, FinishInput};
+
+laravel::db::migrations!(fn migrations = "database/migrations");
+
+const QUEUE_CONCURRENCY: usize = 2;
+
+/// Process-local accounting for review jobs this server has in flight.
+#[derive(Clone)]
+pub struct QueuePumpState {
+    pub in_flight: Arc<AtomicUsize>,
+    pub cfg: PrAgentConfig,
+}
+
+impl QueuePumpState {
+    pub fn new(cfg: PrAgentConfig) -> Self {
+        Self {
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            cfg,
+        }
+    }
+}
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_migrations(migrations())
+        .with_schema(laravel::db::schema!("database/schema"))
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>();
+        })
+        .with_services(|services| {
+            let cfg = services
+                .config()
+                .section::<PrAgentSection>()
+                .config
+                .clone()
+                .expect("PrAgentSection must load PrAgentConfig");
+            if cfg.allowed_emails.is_empty() {
+                tracing::warn!(
+                    "AUTH_ALLOWED_EMAILS is empty — NOBODY can sign in. Set it to a comma-separated list of allowed addresses."
+                );
+            }
+            if !cfg.google_enabled() {
+                tracing::warn!("GOOGLE_CLIENT_ID/SECRET unset — Google sign-in is disabled");
+            }
+            if cfg.private_key_pem.trim().is_empty() {
+                tracing::warn!(
+                    app_dir = %cfg.app_dir,
+                    "no GitHub App private key found; reviews will fail until it exists"
+                );
+            }
+            services.instance(QueuePumpState::new(cfg.clone()));
+            services.instance(cfg);
+        })
+        .with_routing(|routing, _| {
+            routing
+                .web(routes::web::routes)
+                .api(routes::api::routes)
+                .routes(routes::legacy::routes)
+                .channels(routes::channels::routes)
+                .health("/up");
+        })
+        .with_middleware(|middleware, _| {
+            middleware
+                .trust_proxies(["127.0.0.1", "::1"])
+                .web(|web| {
+                    web.append(inertia::middleware(HandleInertiaRequests));
+                });
+        })
+        .with_ticks(|ticks, config| {
+            let cfg = config
+                .section::<PrAgentSection>()
+                .config
+                .clone()
+                .expect("PrAgentSection must load PrAgentConfig");
+            let pump_interval = Duration::from_secs(1);
+            ticks
+                .every(pump_interval, tick_queue_pump)
+                .name("review-queue")
+                .when(|host| host.is_server());
+            ticks
+                .every(Duration::from_secs(1800), tick_requeue_failed)
+                .name("review-queue-retry")
+                .when(|host| host.is_server());
+            let _ = &cfg;
+        })
+        .booted(|app| async move {
+            let is_server = foundation::host().is_some_and(|h| h.is_server())
+                || std::env::args().nth(1).is_none_or(|a| a == "serve" || a.starts_with("--"));
+            if !is_server {
+                return Ok(());
+            }
+            if let Ok(requeued) = queue::requeue_interrupted().await
+                && requeued > 0 {
+                    tracing::info!(requeued, "re-queued jobs interrupted by the previous process");
+                }
+            let healed = review_history::mark_interrupted(
+                chrono::Utc::now(),
+                "interrupted: the process exited while this review was running",
+                &["running"],
+            )
+            .await;
+            if healed > 0 {
+                tracing::info!(healed, "marked interrupted review(s) as failed");
+            }
+            if let Ok(requeued) = queue::requeue_failed(5, 24 * 60 * 60 * 1000).await
+                && requeued > 0 {
+                    tracing::info!(requeued, "re-armed failed jobs from the last 24h");
+                }
+            let _ = app;
+            Ok(())
+        })
+}
+
+pub fn create() -> Application {
+    configure().create()
+}
+
+async fn tick_queue_pump(state: Inject<QueuePumpState>) -> laravel::Result<()> {
+    let in_flight = state.in_flight.load(Ordering::SeqCst);
+    if in_flight >= QUEUE_CONCURRENCY {
+        return Ok(());
+    }
+    let slots = QUEUE_CONCURRENCY - in_flight;
+    let jobs = match queue::claim_due(slots as i64).await {
+        Ok(jobs) => jobs,
+        Err(err) => {
+            tracing::error!(%err, "failed to claim review queue jobs");
+            return Ok(());
+        }
+    };
+    for job in jobs {
+        state.in_flight.fetch_add(1, Ordering::SeqCst);
+        let cfg = state.cfg.clone();
+        let counter = state.in_flight.clone();
+        laravel::task::spawn(async move {
+            run_job(job, cfg).await;
+            counter.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+    Ok(())
+}
+
+async fn tick_requeue_failed() -> laravel::Result<()> {
+    match queue::requeue_failed(5, 24 * 60 * 60 * 1000).await {
+        Ok(requeued) if requeued > 0 => {
+            tracing::info!(requeued, "re-armed failed review jobs");
+        }
+        Ok(_) => {}
+        Err(err) => tracing::error!(%err, "failed to re-arm review jobs"),
+    }
+    Ok(())
+}
+
+/// Run one claimed review job to completion, writing history, analytics and
+/// the terminal queue state. Failures are recorded and surfaced through the
+/// queue's `failed` state (and retried on the next re-arm window).
+pub async fn run_job(job: crate::models::ReviewQueueJob, cfg: PrAgentConfig) {
+    let review_id = review_history::start(&job.owner, &job.repo, job.pr, "review").await;
+    let analytics_dir = cfg.analytics_dir.clone();
+    match tools::review::run_review(&cfg, &job.owner, &job.repo, job.pr, &cfg.private_key_pem, None).await {
+        Ok(result) => {
+            let score = Review::extract_score(result.data.as_ref());
+            review_history::finish(
+                review_id,
+                FinishInput {
+                    status: "success",
+                    model: Some(&result.model),
+                    served_model: result.served_model.as_deref(),
+                    markdown: Some(&result.markdown),
+                    score: score.as_deref(),
+                    error: None,
+                    head_sha: Some(&result.head_sha),
+                },
+            )
+            .await;
+            record_success_analytics(&analytics_dir, &job, &result).await;
+            if let Err(err) = queue::complete(&job.key, None).await {
+                tracing::error!(%err, key = %job.key, "failed to mark review job done");
+            }
+        }
+        Err(err) => {
+            review_history::finish(
+                review_id,
+                FinishInput {
+                    status: "failed",
+                    model: None,
+                    served_model: None,
+                    markdown: None,
+                    score: None,
+                    error: Some(&err),
+                    head_sha: None,
+                },
+            )
+            .await;
+            record_failure_analytics(&analytics_dir, &job, &err).await;
+            tracing::error!(owner = %job.owner, repo = %job.repo, pr = job.pr, error = %err, "review FAILED");
+            if let Err(queue_err) = queue::complete(&job.key, Some(&err)).await {
+                tracing::error!(%queue_err, key = %job.key, "failed to mark review job failed");
+            }
+        }
+    }
+}
+
+async fn record_success_analytics(dir: &str, job: &crate::models::ReviewQueueJob, result: &tools::ReviewResult) {
+    if dir.is_empty() {
+        return;
+    }
+    let model = result.served_model.clone().unwrap_or_else(|| result.model.clone());
+    let mut extra = serde_json::Map::new();
+    extra.insert("command".to_string(), serde_json::json!("review"));
+    extra.insert(
+        "pr_url".to_string(),
+        serde_json::json!(format!(
+            "https://api.github.com/repos/{}/{}/pulls/{}",
+            job.owner, job.repo, job.pr
+        )),
+    );
+    extra.insert("model".to_string(), serde_json::json!(model));
+    extra.insert("model_request".to_string(), serde_json::json!(model));
+    extra.insert(
+        "pr_url_short".to_string(),
+        serde_json::json!(format!("{}/{}#{}", job.owner, job.repo, job.pr)),
+    );
+    extra.insert("error".to_string(), serde_json::json!(""));
+    analytics::append_analytics_event(dir, "Generated code suggestions", &extra).await;
+    analytics::append_bun_analytics_record(
+        dir,
+        &BunAnalyticsRecord {
+            time: analytics::iso_timestamp_now(),
+            repo: format!("{}/{}", job.owner, job.repo),
+            pr: job.pr,
+            command: "review".to_string(),
+            model,
+            prompt_tokens: result.prompt_tokens,
+            completion_tokens: result.completion_tokens,
+            cached_tokens: result.cached_tokens,
+            markdown_len: result.markdown.chars().count(),
+        },
+    )
+    .await;
+}
+
+async fn record_failure_analytics(dir: &str, job: &crate::models::ReviewQueueJob, error: &str) {
+    if dir.is_empty() {
+        return;
+    }
+    let mut extra = serde_json::Map::new();
+    extra.insert("command".to_string(), serde_json::json!("review"));
+    extra.insert(
+        "pr_url".to_string(),
+        serde_json::json!(format!(
+            "https://api.github.com/repos/{}/{}/pulls/{}",
+            job.owner, job.repo, job.pr
+        )),
+    );
+    extra.insert(
+        "pr_url_short".to_string(),
+        serde_json::json!(format!("{}/{}#{}", job.owner, job.repo, job.pr)),
+    );
+    extra.insert("model".to_string(), serde_json::json!(""));
+    extra.insert("error".to_string(), serde_json::json!(error));
+    analytics::append_analytics_event(dir, &format!("Failed to generate {error}"), &extra).await;
+}

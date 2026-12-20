@@ -1,0 +1,41 @@
+use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::prelude::*;
+use serde_json::json;
+
+use crate::http::handlers::{auth, metrics, reviews, social};
+use crate::http::middleware::{ensure_allowed_email, require_admin};
+
+pub fn routes(route: &mut Router) {
+    route.middleware(RedirectIfAuthenticated).group(|route| {
+        route.get("/login", auth::show_login);
+        route.post("/login", auth::login);
+        route.get("/auth/{provider}/redirect", social::redirect);
+        route.get("/auth/{provider}/callback", social::callback);
+    });
+
+    // Session-authenticated surface. The allowlist is re-checked per request.
+    route.middleware((Authenticate, ensure_allowed_email)).group(|route| {
+        route.post("/logout", auth::logout);
+        route.get("/", reviews::home);
+        route.get("/api/v1/me", reviews::me);
+        route.middleware(require_admin).group(|route| {
+            route.get("/reviews", reviews::index);
+            route.get("/reviews/{id}", reviews::show);
+            route.get("/api/v1/reviews", reviews::list_json);
+            route.get("/api/v1/reviews/counts", reviews::counts_json);
+            route.get("/api/v1/reviews/{id}", reviews::get_json);
+            route.get("/api/v1/queue/stats", reviews::queue_stats_json);
+        });
+    });
+
+    // Analytics accepts a bearer token without a session, or an admin session.
+    route.any("/api/analytics", metrics::analytics_summary);
+
+    route.fallback(async || {
+        (
+            laravel::http::StatusCode::NOT_FOUND,
+            Json(json!({ "error": "not found" })),
+        )
+            .into_response()
+    });
+}

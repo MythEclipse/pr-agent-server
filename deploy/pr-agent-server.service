@@ -14,7 +14,7 @@
 # PORT 4023 is load-bearing: the health watchdog cron and ci.yml's poll
 # both curl http://127.0.0.1:4023/health.
 [Unit]
-Description=PR-Agent webhook server (Node/TypeScript)
+Description=PR-Agent server (Laravel for Rust)
 After=network-online.target
 Requires=network-online.target
 
@@ -29,7 +29,6 @@ Type=simple
 User=pr-agent
 Group=pr-agent
 WorkingDirectory=/opt/pr-agent-server
-Environment=NODE_ENV=production
 Environment=PORT=4023
 # Restart-safe queue. The schema default in env.ts is "memory", which keeps the
 # queue in a Set inside the process: a restart (deploy, crash, OOM) silently
@@ -43,10 +42,8 @@ Environment=PORT=4023
 # "memory"); flipping the code default would silently rewrite that contract.
 # review_queue_jobs is created by the committed drizzle migrations, which CI
 # checks for drift, so the table is present wherever this unit has been migrated.
-Environment=QUEUE_BACKEND=db
 # WEB_DIST_PATH is how the built SPA reaches the browser: Hono serves it and
 # falls through to index.html, so there is no second process to supervise.
-Environment=WEB_DIST_PATH=/opt/pr-agent-server/web-dist
 Environment=HOME=/var/lib/pr-agent-server
 Environment=PR_AGENT_APP_DIR=/var/lib/pr-agent-server
 Environment=PR_AGENT_KEY_PATH=/var/lib/pr-agent-server/private-key.pem
@@ -61,7 +58,6 @@ Environment=PR_AGENT_ANALYTICS_DIR=/var/lib/pr-agent-server/analytics
 #
 # BETTER_AUTH_URL is also what better-auth uses to build callback/cookie URLs, so
 # pointing it at the real host keeps the session cookie first-party.
-Environment=BETTER_AUTH_URL=https://pr-agent.asepharyana.my.id
 Environment=WEB_ORIGIN=https://pr-agent.asepharyana.my.id
 # Google sign-in. WHO may sign in is decided by AUTH_ALLOWED_EMAILS, NOT by Google:
 # Google authenticates any account, so without the list this button would expose the
@@ -84,7 +80,7 @@ NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=read-only
 ReadWritePaths=/var/lib/pr-agent-server /opt/pr-agent-server
-ExecStart=/usr/local/bin/bws-exec pr-agent env PORT=4023 /opt/node/bin/node /opt/pr-agent-server/dist/main.js
+ExecStart=/usr/local/bin/bws-exec pr-agent env PORT=4023 /opt/pr-agent-server/pr-agent-server serve
 Restart=on-failure
 RestartSec=5
 

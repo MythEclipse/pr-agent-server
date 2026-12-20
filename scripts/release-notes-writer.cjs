@@ -25,20 +25,20 @@
  */
 
 /** Fallback cap when RELEASE_NOTES_LIMIT is unset or unusable. */
-const DEFAULT_LIMIT = 120000
+const DEFAULT_LIMIT = 120000;
 
 /** Appended when whole sections had to be dropped to fit under {@link limit}. */
-const MARKER = "_… earlier changes omitted; see the repository history for the full list._"
+const MARKER = '_… earlier changes omitted; see the repository history for the full list._';
 
 /** Sections are Markdown blocks separated by a blank line. */
-const SECTION_SEPARATOR = /\n{2,}/
+const SECTION_SEPARATOR = /\n{2,}/;
 
 /**
  * Headroom, in characters, reserved inside the budget for the elision marker,
  * surrounding blank lines and the trailing newline. The elision is accounted
  * for separately; this covers the rest of the assembly slack.
  */
-const ASSEMBLY_HEADROOM = 200
+const ASSEMBLY_HEADROOM = 200;
 
 /**
  * Resolves the character cap from the environment.
@@ -51,13 +51,13 @@ const ASSEMBLY_HEADROOM = 200
  * @returns {number} the cap in characters, guaranteed to be a positive number
  */
 function resolveLimit() {
-	const raw = process.env.RELEASE_NOTES_LIMIT
-	if (raw === undefined || raw.trim() === "") return DEFAULT_LIMIT
+    const raw = process.env.RELEASE_NOTES_LIMIT;
+    if (raw === undefined || raw.trim() === '') return DEFAULT_LIMIT;
 
-	const parsed = Number(raw)
-	if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_LIMIT
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_LIMIT;
 
-	return parsed
+    return parsed;
 }
 
 /**
@@ -71,40 +71,40 @@ function resolveLimit() {
  */
 // `options` is unused ON PURPOSE: semantic-release calls this with (context,
 // options), and dropping the parameter would change the arity it documents.
-// biome-ignore lint/correctness/noUnusedFunctionParameters: signature parity
-function writeReleaseNotes(context, options) {
-	const limit = resolveLimit()
-	const notes = context?.nextRelease?.notes
+// signature parity: semantic-release passes (context, options)
+function writeReleaseNotes(context, _options) {
+    const limit = resolveLimit();
+    const notes = context?.nextRelease?.notes;
 
-	if (!notes) return ""
+    if (!notes) return '';
 
-	// Under the limit: hand back the generator's own text untouched, so a normal
-	// release is byte-identical to what the built-in writer would produce.
-	if (notes.length <= limit) return notes
+    // Under the limit: hand back the generator's own text untouched, so a normal
+    // release is byte-identical to what the built-in writer would produce.
+    if (notes.length <= limit) return notes;
 
-	// Over the limit: keep whole sections from the top until the budget is spent.
-	// Splitting on a blank line keeps Markdown intact — a slice taken mid-heading
-	// emits broken output, which is worse than a shorter body.
-	const sections = notes.split(SECTION_SEPARATOR)
-	const budget = limit - MARKER.length - ASSEMBLY_HEADROOM
-	const kept = []
-	let size = 0
+    // Over the limit: keep whole sections from the top until the budget is spent.
+    // Splitting on a blank line keeps Markdown intact — a slice taken mid-heading
+    // emits broken output, which is worse than a shorter body.
+    const sections = notes.split(SECTION_SEPARATOR);
+    const budget = limit - MARKER.length - ASSEMBLY_HEADROOM;
+    const kept = [];
+    let size = 0;
 
-	for (const section of sections) {
-		// +2 accounts for the blank line rejoined with SECTION_SEPARATOR below.
-		const cost = section.length + 2
-		if (size + cost > budget) break
-		kept.push(section)
-		size += cost
-	}
+    for (const section of sections) {
+        // +2 accounts for the blank line rejoined with SECTION_SEPARATOR below.
+        const cost = section.length + 2;
+        if (size + cost > budget) break;
+        kept.push(section);
+        size += cost;
+    }
 
-	// Always keep at least the first section, even if it alone exceeds the budget:
-	// a heading plus a truncated marker beats an empty release body.
-	if (kept.length === 0) kept.push(sections[0])
+    // Always keep at least the first section, even if it alone exceeds the budget:
+    // a heading plus a truncated marker beats an empty release body.
+    if (kept.length === 0) kept.push(sections[0]);
 
-	const omitted = sections.length - kept.length
-	const elision = omitted > 0 ? `\n\n${MARKER}\n` : ""
-	return kept.join("\n\n") + elision
+    const omitted = sections.length - kept.length;
+    const elision = omitted > 0 ? `\n\n${MARKER}\n` : '';
+    return kept.join('\n\n') + elision;
 }
 
-module.exports = writeReleaseNotes
+module.exports = writeReleaseNotes;

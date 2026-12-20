@@ -24,7 +24,7 @@
 # `alreadyOpen` and skipped, and the lane work is a config sync.
 [Unit]
 Description=PR-Agent vulnerability autofix (Dependabot lanes + dependency bumps)
-Documentation=file:///opt/pr-agent-worker/run-worker.sh
+Documentation=file:///opt/pr-agent-server/pr-agent-server worker
 After=network-online.target
 Wants=network-online.target
 
@@ -36,7 +36,7 @@ OnFailure=pr-agent-alert@%N.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=/opt/pr-agent-worker
+WorkingDirectory=/opt/pr-agent-server
 User=pr-agent
 Group=pr-agent
 
@@ -88,4 +88,4 @@ NoNewPrivileges=true
 # would each hold a lock nobody else can see.
 PrivateTmp=false
 
-ExecStart=/usr/local/bin/bws-exec pr-agent /opt/pr-agent-worker/run-worker.sh --fix-vulns
+ExecStart=/usr/local/bin/bws-exec pr-agent /opt/pr-agent-server/pr-agent-server worker --fix-vulns

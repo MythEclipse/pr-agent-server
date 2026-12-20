@@ -11,7 +11,7 @@ whsec*.txt
 __pycache__/
 *.pyc
 result
-
+target/
 # Monorepo — moon's config (.moon/workspace.yml, toolchain.yml, tasks.yml) is
 # source-controlled; only its build cache and local toolchain download are not.
 .moon/cache/

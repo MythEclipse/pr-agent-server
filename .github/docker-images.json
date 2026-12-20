@@ -1,19 +1,9 @@
 {
-	"images": [
-		{
-			"package": "pr-agent-api",
-			"context": ".",
-			"file": "apps/api/Dockerfile"
-		},
-		{
-			"package": "pr-agent-worker",
-			"context": ".",
-			"file": "apps/worker/Dockerfile"
-		},
-		{
-			"package": "pr-agent-web",
-			"context": ".",
-			"file": "apps/web/Dockerfile"
-		}
-	]
+    "images": [
+        {
+            "package": "pr-agent-server",
+            "context": ".",
+            "file": "Dockerfile"
+        }
+    ]
 }

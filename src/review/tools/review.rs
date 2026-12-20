@@ -1,0 +1,362 @@
+use std::collections::HashMap;
+
+use chrono::Utc;
+use serde_json::{Map, Value, json};
+
+use crate::config::PrAgentConfig;
+use crate::review::diff::{FilePatchInfo, clip_tokens, get_pr_diff};
+use crate::review::markdown::convert_to_markdown_v2;
+use crate::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE};
+use crate::review::template::render_template;
+use crate::review::token::{count_prompt_tokens, count_tokens};
+use crate::review::yaml::load_yaml;
+use crate::services::github::GitHubProvider;
+use crate::services::llm::call_with_fallback;
+
+use super::dependency_facts::{analyse_dependency_pr, render_dependency_facts};
+use super::publish::publish_persistent;
+
+pub struct ReviewOptions {
+    pub publish: Option<bool>,
+    pub extra_instructions: Option<String>,
+}
+
+pub struct ReviewResult {
+    pub markdown: String,
+    pub data: Option<Value>,
+    pub model: String,
+    pub served_model: Option<String>,
+    pub prompt_tokens: usize,
+    pub completion_tokens: usize,
+    pub cached_tokens: usize,
+    pub remaining_files: Vec<String>,
+    pub diff: String,
+    pub status: String,
+    pub head_sha: String,
+}
+
+pub async fn run_review(
+    cfg: &PrAgentConfig,
+    repo_owner: &str,
+    repo_name: &str,
+    pr_number: i32,
+    private_key_pem: &str,
+    opts: Option<ReviewOptions>,
+) -> Result<ReviewResult, String> {
+    let provider = GitHubProvider::new(cfg, repo_owner, repo_name, pr_number, private_key_pem);
+    let pr = provider.get_pr().await?;
+    let raw_files = provider.get_raw_diff_files().await?;
+    let files = provider.get_diff_files().await?;
+
+    let languages: HashMap<String, i64> = provider.get_languages().await.unwrap_or_default();
+    let main_language = get_main_pr_language(&languages, &files);
+
+    let description = provider.get_pr_description(true).await?;
+    let branch = provider.get_pr_branch().await?;
+    let commit_messages_raw = provider.get_commit_messages_str(cfg.max_commits_tokens).await?;
+    let commit_messages_str = clip_tokens(&commit_messages_raw, cfg.max_commits_tokens, None, true);
+    let title = pr.title.clone();
+    let date = Utc::now().format("%Y-%m-%d").to_string();
+
+    let mut vars = Map::new();
+    vars.insert("title".to_string(), json!(title));
+    vars.insert("branch".to_string(), json!(branch));
+    vars.insert("description".to_string(), json!(description));
+    vars.insert("language".to_string(), json!(main_language));
+    vars.insert("diff".to_string(), json!(""));
+    vars.insert("num_pr_files".to_string(), json!(files.len()));
+    vars.insert("num_max_findings".to_string(), json!(cfg.num_max_findings));
+    vars.insert("require_score".to_string(), json!(cfg.require_score_review));
+    vars.insert("require_tests".to_string(), json!(cfg.require_tests_review));
+    vars.insert(
+        "require_estimate_effort_to_review".to_string(),
+        json!(cfg.require_estimate_effort_to_review),
+    );
+    vars.insert(
+        "require_estimate_contribution_time_cost".to_string(),
+        json!(cfg.require_estimate_contribution_time_cost),
+    );
+    vars.insert(
+        "require_can_be_split_review".to_string(),
+        json!(cfg.require_can_be_split_review),
+    );
+    vars.insert(
+        "require_security_review".to_string(),
+        json!(cfg.require_security_review),
+    );
+    vars.insert("require_todo_scan".to_string(), json!(cfg.require_todo_scan));
+    vars.insert("question_str".to_string(), json!(""));
+    vars.insert("answer_str".to_string(), json!(""));
+    vars.insert(
+        "extra_instructions".to_string(),
+        json!(
+            opts.as_ref()
+                .and_then(|o| o.extra_instructions.clone())
+                .unwrap_or_else(|| cfg.extra_instructions.clone())
+        ),
+    );
+    vars.insert("skills_context".to_string(), json!(""));
+    vars.insert("repo_context".to_string(), json!(""));
+    vars.insert("commit_messages_str".to_string(), json!(commit_messages_str));
+    vars.insert("custom_labels".to_string(), json!(""));
+    vars.insert("enable_custom_labels".to_string(), json!(false));
+    vars.insert("is_ai_metadata".to_string(), json!(false));
+    vars.insert("related_tickets".to_string(), json!([]));
+    vars.insert("duplicate_prompt_examples".to_string(), json!(false));
+    vars.insert("date".to_string(), json!(date));
+    let vars_value = Value::Object(vars);
+
+    let prompt_tokens = count_prompt_tokens(
+        REVIEW_SYSTEM_TEMPLATE,
+        REVIEW_USER_TEMPLATE,
+        &vars_value,
+        render_template,
+    );
+
+    let PrDiff { diff, remaining_files } = {
+        let result = get_pr_diff(&files, prompt_tokens, &cfg.model_review, cfg, &languages);
+        PrDiff {
+            diff: result.diff,
+            remaining_files: result.remaining_files,
+        }
+    };
+
+    let publish = opts.as_ref().and_then(|o| o.publish).unwrap_or(true);
+
+    if files.is_empty() || diff.trim().is_empty() {
+        let dep_report = analyse_dependency_pr(&raw_files);
+        let dep_facts = render_dependency_facts(&dep_report);
+        let fallback_md = if !dep_facts.is_empty() {
+            format!(
+                "{dep_facts}\n\n## PR Reviewer Guide 🔍\n\nNo reviewable code changes found (dependency/lockfile-only bump)."
+            )
+        } else {
+            "## PR Reviewer Guide 🔍\n\nNo reviewable code changes found.".to_string()
+        };
+        if publish {
+            if cfg.persistent_comment {
+                publish_persistent(
+                    &provider,
+                    &fallback_md,
+                    "## PR Reviewer Guide 🔍",
+                    "review",
+                    cfg.final_update_message,
+                )
+                .await?;
+            } else {
+                provider.publish_comment(&fallback_md, false).await?;
+            }
+        }
+        return Ok(ReviewResult {
+            markdown: fallback_md,
+            data: Some(json!({})),
+            model: cfg.model_review.clone(),
+            served_model: None,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: 0,
+            head_sha: pr.head_sha,
+            remaining_files: Vec::new(),
+            diff: String::new(),
+            status: "success".to_string(),
+        });
+    }
+
+    let mut full_vars = vars_value.as_object().cloned().unwrap_or_default();
+    full_vars.insert("diff".to_string(), json!(diff));
+    let full_vars = Value::Object(full_vars);
+    let system_prompt = render_template(REVIEW_SYSTEM_TEMPLATE, &full_vars)?;
+    let user_prompt = render_template(REVIEW_USER_TEMPLATE, &full_vars)?;
+
+    let keys_fix = [
+        "ticket_compliance_check",
+        "estimated_effort_to_review_[1-5]:",
+        "security_concerns:",
+        "key_issues_to_review:",
+        "relevant_file:",
+        "relevant_line:",
+        "suggestion:",
+    ];
+
+    let render = |content: &str| -> Option<(String, Value)> {
+        let parsed = load_yaml(content, &keys_fix, "review", "security_concerns")?;
+        let obj = parsed.as_object()?;
+        if !obj.contains_key("review") {
+            return None;
+        }
+        let md = convert_to_markdown_v2(&parsed, true, cfg.enable_intro_text);
+        if md.is_empty() { None } else { Some((md, parsed)) }
+    };
+
+    let mut models = vec![cfg.model_review.clone()];
+    models.extend(cfg.fallback_models.iter().cloned());
+    let validate = |content: &str, _model: &str| -> Option<String> {
+        if render(content).is_none() {
+            Some("failed to parse review response into markdown".to_string())
+        } else {
+            None
+        }
+    };
+    let llm = call_with_fallback(
+        &models,
+        &system_prompt,
+        &user_prompt,
+        Some(cfg.temperature),
+        cfg,
+        2,
+        Some(&validate),
+    )
+    .await?;
+
+    let Some((markdown, data)) = render(&llm.content) else {
+        return Err("All models failed: failed to parse review response into markdown".to_string());
+    };
+
+    let dep_report = analyse_dependency_pr(&raw_files);
+    let dep_facts = render_dependency_facts(&dep_report);
+
+    let published = if !remaining_files.is_empty() {
+        format!("{markdown}\n\n{}", large_pr_notice(&remaining_files))
+    } else {
+        markdown
+    };
+    let with_facts = if !dep_facts.is_empty() {
+        format!("{dep_facts}\n\n{published}")
+    } else {
+        published
+    };
+
+    if publish && !with_facts.is_empty() {
+        if cfg.persistent_comment {
+            publish_persistent(
+                &provider,
+                &with_facts,
+                "## PR Reviewer Guide 🔍",
+                "review",
+                cfg.final_update_message,
+            )
+            .await?;
+        } else {
+            provider
+                .publish_comment(
+                    &format!("{with_facts}\n\n#### (Review updated until commit {})", pr.head_sha),
+                    false,
+                )
+                .await?;
+        }
+    }
+
+    Ok(ReviewResult {
+        markdown: with_facts,
+        data: Some(data),
+        model: llm.model,
+        served_model: llm.served_model,
+        prompt_tokens: if llm.usage.prompt_tokens > 0 {
+            llm.usage.prompt_tokens
+        } else {
+            prompt_tokens
+        },
+        completion_tokens: llm.usage.completion_tokens,
+        cached_tokens: llm.usage.cached_tokens,
+        remaining_files,
+        diff,
+        status: "success".to_string(),
+        head_sha: pr.head_sha,
+    })
+}
+
+struct PrDiff {
+    diff: String,
+    remaining_files: Vec<String>,
+}
+
+/// Disclosure appended to the comment when part of the diff was not sent.
+pub fn large_pr_notice(remaining_files: &[String]) -> String {
+    let shown: Vec<&String> = remaining_files.iter().take(20).collect();
+    let more = remaining_files.len().saturating_sub(shown.len());
+    let list = shown.iter().map(|f| format!("- `{f}`")).collect::<Vec<_>>().join("\n");
+    let overflow = if more > 0 {
+        format!("\n- …and {more} more")
+    } else {
+        String::new()
+    };
+    [
+        "---",
+        "",
+        &format!(
+            "**⚠️ Partial review — {} file(s) were not analysed.**",
+            remaining_files.len()
+        ),
+        "",
+        "This PR's diff exceeded the prompt budget, so the files below were dropped",
+        "before the review ran. Their contents were never seen by the model, and any",
+        "assessment above does not cover them.",
+        "",
+        &format!("{list}{overflow}"),
+    ]
+    .join("\n")
+}
+
+fn get_main_pr_language(languages: &HashMap<String, i64>, files: &[FilePatchInfo]) -> String {
+    if languages.is_empty() || files.is_empty() {
+        return String::new();
+    }
+    let mut entries: Vec<(&String, &i64)> = languages.iter().collect();
+    entries.sort_by(|a, b| b.1.cmp(a.1));
+    let top = entries[0].0.to_lowercase();
+    let ext = files[0].filename.split('.').next_back().unwrap_or("").to_lowercase();
+    let map: HashMap<&str, &str> = HashMap::from([
+        ("python", "Python"),
+        ("typescript", "TypeScript"),
+        ("javascript", "JavaScript"),
+        ("go", "Go"),
+        ("rust", "Rust"),
+        ("java", "Java"),
+        ("csharp", "C#"),
+        ("cpp", "C++"),
+        ("ruby", "Ruby"),
+        ("php", "PHP"),
+        ("swift", "Swift"),
+        ("kotlin", "Kotlin"),
+        ("shell", "Shell"),
+        ("html", "HTML"),
+        ("css", "CSS"),
+        ("vue", "Vue"),
+        ("scala", "Scala"),
+    ]);
+    let ext_lang: HashMap<&str, &str> = HashMap::from([
+        ("py", "python"),
+        ("ts", "typescript"),
+        ("tsx", "typescript"),
+        ("js", "javascript"),
+        ("jsx", "javascript"),
+        ("go", "go"),
+        ("rs", "rust"),
+        ("java", "java"),
+        ("cs", "csharp"),
+        ("cpp", "cpp"),
+        ("rb", "ruby"),
+        ("php", "php"),
+        ("swift", "swift"),
+        ("kt", "kotlin"),
+        ("sh", "shell"),
+        ("bash", "shell"),
+        ("html", "html"),
+        ("css", "css"),
+        ("vue", "vue"),
+        ("scala", "scala"),
+    ]);
+    let lang_of_ext = ext_lang.get(ext.as_str()).copied().unwrap_or("");
+    if !lang_of_ext.is_empty() && lang_of_ext == top {
+        return map.get(top.as_str()).copied().unwrap_or(top.as_str()).to_string();
+    }
+    if !lang_of_ext.is_empty() {
+        return map.get(lang_of_ext).copied().unwrap_or(lang_of_ext).to_string();
+    }
+    map.get(top.as_str()).copied().unwrap_or(top.as_str()).to_string()
+}
+
+#[allow(dead_code)]
+pub fn count_review_tokens(text: &str) -> usize {
+    count_tokens(text)
+}
