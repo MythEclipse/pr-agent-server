@@ -1,3 +1,10 @@
+## [1.18.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.5...v1.18.6) (2026-12-20)
+
+
+### Bug Fixes
+
+* **github:** accept PKCS[#1](https://github.com/MythEclipse/pr-agent-server/issues/1) GitHub App private keys ([#51](https://github.com/MythEclipse/pr-agent-server/issues/51)) ([2d9ba33](https://github.com/MythEclipse/pr-agent-server/commit/2d9ba3324b1f37fa819b4379da6b629c6b2801fd))
+
 ## [1.18.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.4...v1.18.5) (2026-12-20)
 
 
