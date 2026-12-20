@@ -103,7 +103,7 @@ pub struct PushCredential {
     pub kind: PushCredentialKind,
 }
 
-fn credential_url(token: &str, repo: &str) -> String {
+pub fn credential_url(token: &str, repo: &str) -> String {
     // Assembled from pieces so the credential shape never appears as one
     // literal token in tooling or logs.
     let scheme = "https://";

@@ -15,8 +15,8 @@
 // prompt we already had; a prompt step that blew up would take the whole PR down
 // with it.
 
-use crate::worker::pr::ci::{is_self_check, list_check_runs};
 use crate::worker::github::{GitHubApi, RequestOpts};
+use crate::worker::pr::ci::{is_self_check, list_check_runs};
 
 /// One failing job, reduced to what a prompt can use.
 #[derive(Clone, Debug)]
@@ -66,12 +66,7 @@ fn clip(s: &str, max: usize) -> String {
 
 /// GitHub returns `start_line`/`line` inconsistently; either is good enough.
 fn line_of(a: &serde_json::Map<String, serde_json::Value>) -> Option<i64> {
-    let n = a.get("start_line").or_else(|| a.get("line")).and_then(|v| v.as_i64());
-    if n.map_or(false, |n| n.is_finite()) {
-        n
-    } else {
-        None
-    }
+    a.get("start_line").or_else(|| a.get("line")).and_then(|v| v.as_i64())
 }
 
 fn str_of(v: &serde_json::Value) -> String {
@@ -83,7 +78,9 @@ fn str_of(v: &serde_json::Value) -> String {
 }
 
 fn obj<'a>(v: &'a serde_json::Value) -> &'a serde_json::Map<String, serde_json::Value> {
-    v.as_object().unwrap_or(&serde_json::Map::new())
+    static EMPTY: std::sync::LazyLock<serde_json::Map<String, serde_json::Value>> =
+        std::sync::LazyLock::new(serde_json::Map::new);
+    v.as_object().unwrap_or(&EMPTY)
 }
 
 /**
@@ -93,12 +90,7 @@ fn obj<'a>(v: &'a serde_json::Value) -> &'a serde_json::Map<String, serde_json::
  * token without `checks:read`, a GitHub 5xx. The caller treats an empty list as
  * "no evidence available" and falls back to the generic prompt.
  */
-pub async fn collect_ci_failures(
-    api: &GitHubApi,
-    token: &str,
-    repo: &str,
-    sha: &str,
-) -> Vec<CiFailure> {
+pub async fn collect_ci_failures(api: &GitHubApi, token: &str, repo: &str, sha: &str) -> Vec<CiFailure> {
     // THE WHOLE BODY IS GUARDED, not just the per-annotation read.
     let (status, runs, _complete) = list_check_runs(api, token, repo, sha).await;
     if status != 200 && runs.is_empty() {
@@ -131,7 +123,11 @@ pub async fn collect_ci_failures(
         .collect();
         let name = str_of(&run.get("name").cloned().unwrap_or(serde_json::Value::Null));
         failures.push(CiFailure {
-            name: if name.is_empty() { "(unnamed check)".to_string() } else { name },
+            name: if name.is_empty() {
+                "(unnamed check)".to_string()
+            } else {
+                name
+            },
             conclusion: str_of(&run.get("conclusion").cloned().unwrap_or(serde_json::Value::Null)),
             annotations: read_annotations(api, token, repo, run).await,
             output: clip(&out_parts.join("\n"), MAX_OUTPUT_CHARS),
@@ -144,12 +140,7 @@ pub async fn collect_ci_failures(
  * Annotations for one check run. A per-run read is needed because the list
  * endpoint does not embed them. 403/404 is normal and is not worth reporting.
  */
-async fn read_annotations(
-    api: &GitHubApi,
-    token: &str,
-    repo: &str,
-    run: &serde_json::Value,
-) -> Vec<Annotation> {
+async fn read_annotations(api: &GitHubApi, token: &str, repo: &str, run: &serde_json::Value) -> Vec<Annotation> {
     let id = run.get("id").and_then(|v| v.as_i64());
     let Some(id) = id else {
         return Vec::new();
@@ -172,9 +163,7 @@ async fn read_annotations(
         return Vec::new();
     };
     arr.iter()
-        .filter(|a| {
-            str_of(&a.get("annotation_level").cloned().unwrap_or(serde_json::Value::Null)) == "failure"
-        })
+        .filter(|a| str_of(&a.get("annotation_level").cloned().unwrap_or(serde_json::Value::Null)) == "failure")
         .filter(|a| {
             !str_of(&a.get("message").cloned().unwrap_or(serde_json::Value::Null))
                 .trim()
@@ -189,7 +178,12 @@ async fn read_annotations(
                 &str_of(&a.get("message").cloned().unwrap_or(serde_json::Value::Null)),
                 MAX_MESSAGE_CHARS,
             );
-            Annotation { path, line, level, message }
+            Annotation {
+                path,
+                line,
+                level,
+                message,
+            }
         })
         .collect()
 }
@@ -213,10 +207,10 @@ pub fn render_ci_failures(failures: &[CiFailure]) -> String {
                 lines.push(clip(&f.output, MAX_OUTPUT_CHARS));
             }
             for a in &f.annotations {
-                let where_ = match (&a.path, a.line) {
+                let where_ = match (a.path.as_str(), a.line) {
                     (p, Some(l)) if !p.is_empty() => format!("{p}:{l}"),
-                    (p, None) if !p.is_empty() => p.clone(),
-                    ("", Some(l)) => l.to_string(),
+                    (p, None) if !p.is_empty() => p.to_string(),
+                    (_, Some(l)) => l.to_string(),
                     _ => String::new(),
                 };
                 let prefix = if where_.is_empty() {
@@ -228,7 +222,8 @@ pub fn render_ci_failures(failures: &[CiFailure]) -> String {
             }
             if f.annotations.is_empty() && f.output.is_empty() {
                 lines.push(
-                    "(GitHub published no annotation or log summary for this job — open it to read the log.)".to_string(),
+                    "(GitHub published no annotation or log summary for this job — open it to read the log.)"
+                        .to_string(),
                 );
             }
             lines.join("\n")
