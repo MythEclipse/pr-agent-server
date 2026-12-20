@@ -6,7 +6,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use rand::RngExt;
 use ring::rand::SystemRandom;
-use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use ring::signature::RSA_PKCS1_SHA256;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -142,17 +142,7 @@ impl<'a> AppAuthClient<'a> {
             .as_bytes(),
         );
         let signing_input = format!("{header}.{payload}");
-        let b64: String = self
-            .private_key_pem
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("-----"))
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join("");
-        let der = base64::engine::general_purpose::STANDARD
-            .decode(b64.as_bytes())
-            .map_err(|err| format!("invalid GitHub App private key: {err}"))?;
-        let key = RsaKeyPair::from_pkcs8(&der).map_err(|err| format!("invalid GitHub App private key: {err}"))?;
+        let key = crate::support::crypto::rsa_key_pair_from_pem(&self.private_key_pem)?;
         let rng = SystemRandom::new();
         let mut signature = vec![0u8; key.public().modulus_len()];
         key.sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut signature)
