@@ -3,7 +3,6 @@ mod common;
 use app::worker::github::GitHubApi;
 use app::worker::pr::ci::{check_app_slug, check_ci_with_suite_requirement};
 use common::{HttpStub, StubResponse};
-use laravel::testing::prelude::*;
 use serde_json::json;
 
 const SHA: &str = "abc123";
