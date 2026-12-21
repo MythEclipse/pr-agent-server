@@ -1,3 +1,10 @@
+## [1.19.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.4...v1.19.5) (2026-12-21)
+
+
+### Bug Fixes
+
+* stop analysis and auto-fix once PR is merged or closed ([ca830e6](https://github.com/MythEclipse/pr-agent-server/commit/ca830e6bb3c00866fecff517e0009a060140f179))
+
 ## [1.19.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.3...v1.19.4) (2026-12-21)
 
 
