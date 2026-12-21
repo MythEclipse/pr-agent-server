@@ -2,9 +2,10 @@ import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
 
 void createInertiaApp({
+    title: (title) => (title ? `${title} · PR-Agent` : 'PR-Agent — Review Console'),
     serverHead: true,
     progress: {
-        color: '#F53003',
+        color: '#38bdf8',
     },
 });
 

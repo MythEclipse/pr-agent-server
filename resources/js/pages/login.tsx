@@ -1,5 +1,6 @@
 import { Head, useForm } from '@inertiajs/react';
 import { type FormEvent } from 'react';
+import { BrandMark } from '@/components/brand-mark';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -26,31 +27,20 @@ export default function Login({ googleEnabled, status }: LoginProps) {
             <div className="relative flex min-h-screen items-center justify-center overflow-hidden p-6">
                 <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,#e2e8f0_1px,transparent_1px),linear-gradient(to_bottom,#e2e8f0_1px,transparent_1px)] bg-[size:56px_56px] opacity-40 [mask-image:radial-gradient(ellipse_at_center,black,transparent_70%)]"
+                    className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,#cbd5e1_1px,transparent_1px),linear-gradient(to_bottom,#cbd5e1_1px,transparent_1px)] bg-[size:28px_28px] opacity-35 [mask-image:radial-gradient(ellipse_at_center,black,transparent_72%)]"
                 />
                 <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute top-[-12rem] left-1/2 h-96 w-[40rem] -translate-x-1/2 rounded-full bg-sky-200/40 blur-3xl"
+                    className="pointer-events-none absolute top-[-12rem] left-1/2 h-96 w-[40rem] -translate-x-1/2 rounded-full bg-sky-200/45 blur-3xl"
                 />
                 <div className="relative flex w-full max-w-sm flex-col gap-6">
                     <div className="flex flex-col items-center gap-3 text-center">
-                        <span className="flex size-11 items-center justify-center rounded-xl bg-slate-900 text-white shadow-lg shadow-slate-900/10">
-                            <svg viewBox="0 0 24 24" fill="none" className="size-5" aria-hidden="true">
-                                <path
-                                    d="M6 4v9a3 3 0 0 0 3 3h6"
-                                    stroke="currentColor"
-                                    strokeWidth="2"
-                                    strokeLinecap="round"
-                                />
-                                <circle cx="6" cy="4" r="2" fill="currentColor" />
-                                <circle cx="18" cy="16" r="2" fill="currentColor" />
-                                <path d="M18 8v6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                                <circle cx="18" cy="6" r="2" fill="currentColor" />
-                            </svg>
-                        </span>
+                        <BrandMark size="xl" />
                         <div>
-                            <h1 className="text-xl font-semibold tracking-tight text-slate-900">PR-Agent</h1>
-                            <p className="mt-0.5 text-sm text-slate-500">Review console for your pull requests</p>
+                            <h1 className="font-pixel text-3xl font-bold tracking-wide text-slate-900">PR-Agent</h1>
+                            <p className="mt-0.5 text-sm text-slate-500">
+                                Automated review console for your pull requests
+                            </p>
                         </div>
                     </div>
 

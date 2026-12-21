@@ -12,41 +12,90 @@ use serde_json::Value;
 
 /// List the GitHub App's installations: `GET /app/installations`.
 pub async fn list_installations(api: &GitHubApi) -> Result<Vec<Value>, String> {
-    let result = api.request("GET", "/app/installations", RequestOpts::default()).await;
-    if result.status != 200 {
-        return Err(format!("list installations failed: HTTP {}", result.status));
+    const PER_PAGE: u32 = 100;
+    let mut out: Vec<Value> = Vec::new();
+    for page in 1..=100u32 {
+        let result = api
+            .request(
+                "GET",
+                &format!("/app/installations?per_page={PER_PAGE}&page={page}"),
+                RequestOpts::default(),
+            )
+            .await;
+        if result.status != 200 {
+            if page == 1 {
+                return Err(format!("list installations failed: HTTP {}", result.status));
+            }
+            break;
+        }
+        let Some(arr) = result.data.as_array() else {
+            break;
+        };
+        if arr.is_empty() {
+            break;
+        }
+        out.extend(arr.iter().cloned());
+        let should_break = match &result.link {
+            Some(link) => !link.contains("rel=\"next\""),
+            None => (arr.len() as u32) < PER_PAGE,
+        };
+        if should_break {
+            break;
+        }
     }
-    let installations = result
-        .data
-        .get("installations")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_else(|| result.data.as_array().cloned().unwrap_or_default());
-    Ok(installations)
+    Ok(out)
 }
 
 /// List an installation's repositories: `GET /installation/repositories`.
 pub async fn list_installation_repos(api: &GitHubApi, token: &str) -> Result<Vec<Value>, String> {
-    let result = api
-        .request(
-            "GET",
-            "/installation/repositories",
-            RequestOpts {
-                token: Some(token.to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    if result.status != 200 {
-        return Err(format!("list installation repos failed: HTTP {}", result.status));
+    const PER_PAGE: u32 = 100;
+    let mut out: Vec<Value> = Vec::new();
+    for page in 1..=100u32 {
+        let result = api
+            .request(
+                "GET",
+                &format!("/installation/repositories?per_page={PER_PAGE}&page={page}"),
+                RequestOpts {
+                    token: Some(token.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        if result.status != 200 {
+            if page == 1 {
+                return Err(format!("list installation repos failed: HTTP {}", result.status));
+            }
+            break;
+        }
+        let Some(data) = result.data.as_object() else {
+            break;
+        };
+        let batch = data
+            .get("repositories")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if batch.is_empty() {
+            break;
+        }
+        let batch_len = batch.len();
+        out.extend(batch);
+        let total = data.get("total_count").and_then(|v| v.as_i64()).unwrap_or(0);
+        if total > 0 {
+            if (out.len() as i64) >= total {
+                break;
+            }
+        } else {
+            let should_break = match &result.link {
+                Some(link) => !link.contains("rel=\"next\""),
+                None => (batch_len as u32) < PER_PAGE,
+            };
+            if should_break {
+                break;
+            }
+        }
     }
-    let repos = result
-        .data
-        .get("repositories")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    Ok(repos)
+    Ok(out)
 }
 
 /// `list_fork_repos()` — `[token, fork, parent, default_branch]` for every fork.

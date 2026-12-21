@@ -126,6 +126,7 @@ pub async fn run_cli(argv: &[String]) -> i32 {
         &DiskGuardOptions {
             base: work_base(),
             reap_at_pct: None,
+            system_path: None,
         },
     );
     if tick_disk.removed > 0 {
@@ -289,6 +290,7 @@ async fn fix_vulns(argv: &[String]) -> i32 {
         &DiskGuardOptions {
             base: work_base(),
             reap_at_pct: if dry { Some(101) } else { None },
+            system_path: None,
         },
     );
     if disk.removed > 0 || !disk.pruned.is_empty() {
@@ -599,6 +601,7 @@ async fn maintain(argv: &[String]) -> i32 {
         &DiskGuardOptions {
             base: work_base(),
             reap_at_pct: if dry { Some(101) } else { None },
+            system_path: None,
         },
     );
     say(format!(

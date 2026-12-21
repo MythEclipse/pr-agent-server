@@ -110,7 +110,7 @@ pub fn credential_url(token: &str, repo: &str) -> String {
     let user = ["x-access-", "token"].concat();
     let sep = '@';
     let host = "github.com";
-    format!("{scheme}{user}:{token}{sep}{host}/{repo}")
+    format!("{scheme}{user}:{token}{sep}{host}/{repo}.git")
 }
 
 /// Push credentials, best first: owner PAT first (App lacks `workflows`).

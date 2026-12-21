@@ -541,13 +541,14 @@ pub fn locked_versions_of(lock_path: &str, pkg: &str) -> Option<Vec<String>> {
                     }
                 }
             }
-        } else if let Some(deps) = lock.get("dependencies").and_then(|v| v.as_object()) {
+        } else {
+            let deps = lock.get("dependencies").and_then(|v| v.as_object())?;
             walk_npm_deps(deps, pkg, &mut out);
         }
         Some(out)
     } else if file == "cargo.lock" {
-        let name_re = regex::Regex::new("^\\s*name\\s*=\"([^\"]+)\"").unwrap();
-        let version_re = regex::Regex::new("^\\s*version\\s*=\"([^\"]+)\"").unwrap();
+        let name_re = regex::Regex::new(r#"(?m)^\s*name\s*=\s*"([^"]+)""#).unwrap();
+        let version_re = regex::Regex::new(r#"(?m)^\s*version\s*=\s*"([^"]+)""#).unwrap();
         let mut out: Vec<String> = Vec::new();
         for block in raw.split("[[package]]").skip(1) {
             let name = name_re
@@ -586,7 +587,7 @@ pub fn locked_versions_of(lock_path: &str, pkg: &str) -> Option<Vec<String>> {
         Some(out)
     } else if file == "pnpm-lock.yaml" {
         let escaped = regex::escape(pkg);
-        let re = regex::Regex::new(&format!(r"(?m)^\s*'?/?{escaped}[@/]([^:'\s(]+):")).unwrap();
+        let re = regex::Regex::new(&format!(r#"(?m)^\s*'?/?{escaped}[@/]([^:'\s(]+)'?:"#)).unwrap();
         let out: Vec<String> = re
             .captures_iter(&raw)
             .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_string()))
@@ -1164,7 +1165,7 @@ fn force_version(plan: &VulnFixPlan, pkg_path: &str, workspace_path: &str, ctx: 
     let mut workspace_yaml = String::new();
     let _ = fs::read_to_string(workspace_path).map(|s| workspace_yaml = s);
     let package_manager = manifest.get("packageManager").and_then(|v| v.as_str()).unwrap_or("");
-    let file = basename(pkg_path).to_lowercase();
+    let file = basename(&plan.manifest_path).to_lowercase();
     let scope_to_range = npm_direct_range(&manifest, &plan.package_name).is_some() && !plan.vulnerable_range.is_empty();
     let opts = ForcedOpts {
         scope_to_range: scope_to_range.then_some(plan.vulnerable_range.as_str()),

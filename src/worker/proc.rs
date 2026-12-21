@@ -93,6 +93,11 @@ pub fn spawn_sync_compat(cmd: &[String], options: &SpawnOptions) -> std::io::Res
             command.env(k, v);
         }
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
 
     let mut child = command.spawn()?;
     let stdout = child.stdout.take();
@@ -126,6 +131,10 @@ pub fn spawn_sync_compat(cmd: &[String], options: &SpawnOptions) -> std::io::Res
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     for reader in readers {

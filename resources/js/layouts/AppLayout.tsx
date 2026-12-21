@@ -1,5 +1,6 @@
 import { Link, usePage } from '@inertiajs/react';
 import { type ReactNode } from 'react';
+import { BrandMark } from '@/components/brand-mark';
 import { SignOutButton } from '@/components/sign-out-button';
 import { cn } from '@/libs/clsx';
 
@@ -14,20 +15,6 @@ export interface SharedAuthUser {
 export function useAuthUser(): SharedAuthUser | null {
     const page = usePage<{ auth?: { user?: SharedAuthUser | null } }>();
     return page.props.auth?.user ?? null;
-}
-
-function BrandMark() {
-    return (
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
-            <svg viewBox="0 0 24 24" fill="none" className="size-4" aria-hidden="true">
-                <path d="M6 4v9a3 3 0 0 0 3 3h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                <circle cx="6" cy="4" r="2" fill="currentColor" />
-                <circle cx="18" cy="16" r="2" fill="currentColor" />
-                <path d="M18 8v6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                <circle cx="18" cy="6" r="2" fill="currentColor" />
-            </svg>
-        </span>
-    );
 }
 
 function ReviewsIcon() {
@@ -50,11 +37,13 @@ export default function AppLayout({ children, active = 'reviews' }: { children: 
     return (
         <div className="min-h-screen">
             <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-200 bg-white lg:flex">
-                <Link href="/reviews" className="flex items-center gap-2.5 px-5 py-5">
-                    <BrandMark />
+                <Link href="/reviews" className="group flex items-center gap-3 px-5 py-5">
+                    <BrandMark size="md" className="transition-transform group-hover:-translate-y-0.5" />
                     <span className="flex flex-col leading-tight">
-                        <span className="text-sm font-semibold text-slate-900">PR-Agent</span>
-                        <span className="text-xs text-slate-500">Review console</span>
+                        <span className="font-pixel text-base font-bold tracking-wide text-slate-900">PR-Agent</span>
+                        <span className="text-[11px] font-medium tracking-wider text-slate-500 uppercase">
+                            Review console
+                        </span>
                     </span>
                 </Link>
 
@@ -85,9 +74,9 @@ export default function AppLayout({ children, active = 'reviews' }: { children: 
             </aside>
 
             <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur lg:hidden">
-                <Link href="/reviews" className="flex items-center gap-2">
-                    <BrandMark />
-                    <span className="text-sm font-semibold">PR-Agent</span>
+                <Link href="/reviews" className="flex items-center gap-2.5">
+                    <BrandMark size="sm" />
+                    <span className="font-pixel text-base font-bold tracking-wide text-slate-900">PR-Agent</span>
                 </Link>
                 <nav className="flex items-center gap-2">
                     <Link
