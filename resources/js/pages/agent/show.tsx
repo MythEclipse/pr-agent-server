@@ -1,11 +1,13 @@
-import { Head, Link, router } from '@inertiajs/react';
-import { type ReactNode, useEffect } from 'react';
+import { Head, Link } from '@inertiajs/react';
+import { type ReactNode } from 'react';
 import { Markdown } from '@/components/markdown';
 import { AGENT_KIND_LABEL, AGENT_STATUS_LABEL, AGENT_STATUS_TONE, Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import AppLayout from '@/layouts/AppLayout';
 import { cn } from '@/libs/clsx';
 import { elapsedSeconds, formatDuration, formatWhen } from '@/libs/format-when';
+import { useLivePoll } from '@/libs/use-live-poll';
 import { type AgentRunRow, runTitle } from './index';
 
 export interface AgentStepRow {
@@ -84,6 +86,30 @@ function StepCard({ step }: { step: AgentStepRow }) {
         );
     }
 
+    if (step.step_type === 'retry') {
+        return (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-sm text-sky-900">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-sky-700">
+                    <span>
+                        Turn {step.turn} · #{step.seq} · Reconnecting
+                    </span>
+                    <span className="flex items-center gap-2 font-mono text-[11px]">
+                        {step.timed_out ? (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-semibold text-amber-800">
+                                TIMEOUT
+                            </span>
+                        ) : null}
+                        {step.duration_ms !== null ? (
+                            <span className="tabular-nums">wait {step.duration_ms}ms</span>
+                        ) : null}
+                        <span>{formatWhen(step.created_at)}</span>
+                    </span>
+                </div>
+                <p className="font-mono text-xs break-words">{step.content ?? 'Retrying connection…'}</p>
+            </div>
+        );
+    }
+
     if (step.step_type === 'error') {
         return (
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-900">
@@ -125,12 +151,11 @@ function StepCard({ step }: { step: AgentStepRow }) {
 export default function AgentShow({ run, steps }: Props) {
     const live = run.status === 'running';
     const prUrl = run.repo && run.pr !== null ? `https://github.com/${run.repo}/pull/${run.pr}` : null;
-
-    useEffect(() => {
-        if (!live) return;
-        const timer = setInterval(() => router.reload({ only: ['run', 'steps'] }), 2_000);
-        return () => clearInterval(timer);
-    }, [live]);
+    const poll = useLivePoll({
+        enabled: live,
+        only: ['run', 'steps'],
+        intervalMs: 2_000,
+    });
 
     return (
         <>
@@ -193,15 +218,45 @@ export default function AgentShow({ run, steps }: Props) {
                     <div className="grid gap-5 lg:grid-cols-3">
                         <div className="flex flex-col gap-4 lg:col-span-2">
                             <Card>
-                                <CardHeader className="flex-row items-center justify-between">
+                                <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
                                     <CardTitle>Process trace ({steps.length} steps)</CardTitle>
-                                    {live ? (
-                                        <span className="inline-flex items-center gap-2 text-xs font-medium text-sky-700">
-                                            <span className="size-1.5 animate-pulse rounded-full bg-sky-500" />
-                                            Live — polling every 2s
-                                        </span>
-                                    ) : null}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        {poll.state === 'reconnecting' ? (
+                                            <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+                                                <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
+                                                Reconnecting
+                                                {poll.nextRetrySec > 0 ? ` in ${poll.nextRetrySec}s` : ''} (attempt{' '}
+                                                {poll.attempt})
+                                            </span>
+                                        ) : live ? (
+                                            <span className="inline-flex items-center gap-2 text-xs font-medium text-sky-700">
+                                                <span
+                                                    className={cn(
+                                                        'size-1.5 rounded-full bg-sky-500',
+                                                        poll.state === 'syncing' ? 'animate-ping' : 'animate-pulse',
+                                                    )}
+                                                />
+                                                {poll.state === 'syncing' ? 'Syncing…' : 'Live — every 2s'}
+                                            </span>
+                                        ) : null}
+                                        {live || poll.state === 'reconnecting' ? (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={poll.reconnectNow}
+                                                disabled={poll.state === 'syncing'}
+                                            >
+                                                {poll.state === 'reconnecting' ? 'Reconnect now' : 'Reconnect'}
+                                            </Button>
+                                        ) : null}
+                                    </div>
                                 </CardHeader>
+                                {poll.state === 'reconnecting' && poll.lastError ? (
+                                    <div className="mx-6 mb-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
+                                        Live updates paused: {poll.lastError}. Retrying automatically with backoff, or
+                                        click <strong>Reconnect now</strong>.
+                                    </div>
+                                ) : null}
                                 <CardContent className="flex flex-col gap-3">
                                     {steps.length === 0 ? (
                                         <div className="flex flex-col items-center gap-2 py-10 text-center">

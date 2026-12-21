@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AGENT_KIND_LABEL, AGENT_STATUS_LABEL, AGENT_STATUS_TONE, Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import AppLayout from '@/layouts/AppLayout';
 import { cn } from '@/libs/clsx';
 import { elapsedSeconds, formatDuration, formatWhen } from '@/libs/format-when';
+import { useLivePoll } from '@/libs/use-live-poll';
 
 export interface AgentRunRow {
     id: number;
@@ -53,6 +54,8 @@ interface RuntimeSummary {
     max_output_bytes: number;
     max_context_bytes: number;
     max_concurrency: number;
+    request_retries: number;
+    per_request_timeout_sec: number;
     credential_configured: boolean;
 }
 
@@ -149,11 +152,15 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
     const [repoFilter, setRepoFilter] = useState(filters.repo ?? '');
     const [debouncedRepo, setDebouncedRepo] = useState(filters.repo ?? '');
     const [fetching, setFetching] = useState(false);
-    const firstRender = useRef(true);
 
     const running = counts?.running ?? 0;
     const stopped = (counts?.failed ?? 0) + (counts?.timed_out ?? 0) + (counts?.budget_exhausted ?? 0);
     const totalAll = running + (counts?.success ?? 0) + stopped;
+    const poll = useLivePoll({
+        enabled: true,
+        only: running > 0 ? ['rows', 'total', 'counts', 'runtime'] : ['counts', 'runtime'],
+        intervalMs: running > 0 ? LIVE_POLL_MS : COUNTS_POLL_MS,
+    });
 
     function navigate(next: { status?: string; repo?: string; offset?: number }) {
         const query: Record<string, string | number> = { limit: PAGE_SIZE };
@@ -183,26 +190,6 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [repoFilter]);
 
-    useEffect(() => {
-        if (firstRender.current) {
-            firstRender.current = false;
-            return;
-        }
-        const countsTimer = setInterval(() => {
-            router.reload({ only: ['counts', 'runtime'] });
-        }, COUNTS_POLL_MS);
-        let liveTimer: ReturnType<typeof setInterval> | null = null;
-        if (running > 0) {
-            liveTimer = setInterval(() => {
-                router.reload({ only: ['rows', 'total', 'counts'] });
-            }, LIVE_POLL_MS);
-        }
-        return () => {
-            clearInterval(countsTimer);
-            if (liveTimer) clearInterval(liveTimer);
-        };
-    }, [running]);
-
     return (
         <>
             <Head title="Agent runs" />
@@ -219,8 +206,14 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                                 ).
                             </p>
                         </div>
-                        <div className="flex items-center gap-2">
-                            {running > 0 ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                            {poll.state === 'reconnecting' ? (
+                                <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800">
+                                    <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
+                                    Reconnecting{poll.nextRetrySec > 0 ? ` in ${poll.nextRetrySec}s` : ''} (attempt{' '}
+                                    {poll.attempt})
+                                </span>
+                            ) : running > 0 ? (
                                 <span className="inline-flex items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700">
                                     <span className="size-1.5 animate-pulse rounded-full bg-sky-500" />
                                     {running} running
@@ -229,14 +222,24 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                             <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => router.reload({ only: ['rows', 'total', 'counts', 'runtime'] })}
-                                disabled={fetching}
+                                onClick={poll.reconnectNow}
+                                disabled={fetching || poll.state === 'syncing'}
                             >
-                                <RefreshIcon spinning={fetching} />
-                                {fetching ? 'Refreshing…' : 'Refresh'}
+                                <RefreshIcon spinning={fetching || poll.state === 'syncing'} />
+                                {poll.state === 'reconnecting'
+                                    ? 'Reconnect now'
+                                    : fetching || poll.state === 'syncing'
+                                      ? 'Syncing…'
+                                      : 'Reconnect'}
                             </Button>
                         </div>
                     </header>
+
+                    {poll.state === 'reconnecting' && poll.lastError ? (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-800">
+                            Live connection interrupted: {poll.lastError}. Retrying automatically with backoff.
+                        </div>
+                    ) : null}
 
                     <Card className="bg-slate-50/70">
                         <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-2 p-4 text-xs text-slate-600">
@@ -258,6 +261,7 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                                 <span className="font-medium text-slate-500 uppercase">Limits</span>
                                 <span className="tabular-nums text-slate-800">
                                     {runtime.max_turns} turns · {runtime.cmd_timeout_sec}s/cmd ·{' '}
+                                    {runtime.per_request_timeout_sec}s/req · {runtime.request_retries} retries ·{' '}
                                     {Math.round(runtime.max_output_bytes / 1024)} KiB out · ×{runtime.max_concurrency}
                                 </span>
                             </span>

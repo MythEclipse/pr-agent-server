@@ -25,15 +25,16 @@ pub const DEFAULT_CMD_TIMEOUT_SEC: u64 = 180;
 pub const MAX_CMD_TIMEOUT_SEC: u64 = 600;
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
 pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 400 * 1024;
-pub const DEFAULT_REQUEST_RETRIES: usize = 2;
+pub const DEFAULT_REQUEST_RETRIES: usize = 5;
 pub const DEFAULT_RETRY_BACKOFF_MS: u64 = 1000;
+pub const MAX_RETRY_BACKOFF_MS: u64 = 30_000;
+pub const DEFAULT_PER_REQUEST_TIMEOUT_SEC: u64 = 300;
 pub const SNIPPET_TAIL: usize = 400;
 pub const TOOL_NAME: &str = "terminal";
 
 const DETAIL_HEAD: usize = 300;
 const CMD_PREVIEW_CHARS: usize = 160;
 const KEEP_RECENT_TOOL_MESSAGES: usize = 8;
-const PER_REQUEST_TIMEOUT_SEC: u64 = 300;
 
 pub const NOTIFY_ENV_VARS: [&str; 3] = [
     "DISCORD_WEBHOOK_URL",
@@ -101,6 +102,8 @@ pub struct AgentRuntimeSummary {
     pub max_output_bytes: usize,
     pub max_context_bytes: usize,
     pub max_concurrency: usize,
+    pub request_retries: usize,
+    pub per_request_timeout_sec: u64,
     pub credential_configured: bool,
 }
 
@@ -211,6 +214,7 @@ pub struct AgentClientOptions {
     pub is_root: Option<Arc<RootCheck>>,
     pub max_concurrency: Option<usize>,
     pub request_retries: Option<usize>,
+    pub per_request_timeout_sec: Option<u64>,
     pub retry_backoff_base_ms: Option<u64>,
     pub trace: Option<Arc<dyn AgentTraceSink>>,
 }
@@ -220,6 +224,7 @@ pub struct AgentClient {
     terminal: Option<Arc<TerminalRunner>>,
     timeout_sec: u64,
     cmd_timeout_sec: u64,
+    per_request_timeout_sec: u64,
     max_output_bytes: usize,
     max_context_bytes: usize,
     max_turns: u64,
@@ -301,6 +306,8 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
     );
     let cmd_timeout_sec =
         env_u64(&["PR_AGENT_AGENT_CMD_TIMEOUT_SEC"], DEFAULT_CMD_TIMEOUT_SEC).min(MAX_CMD_TIMEOUT_SEC);
+    let request_retries = env_usize(&["PR_AGENT_AGENT_REQUEST_RETRIES"], DEFAULT_REQUEST_RETRIES);
+    let per_request_timeout_sec = env_u64(&["PR_AGENT_AGENT_REQUEST_TIMEOUT_SEC"], DEFAULT_PER_REQUEST_TIMEOUT_SEC);
     AgentRuntimeSummary {
         mode: "internal",
         tools: vec![TOOL_NAME],
@@ -313,6 +320,8 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
         max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
         max_context_bytes: DEFAULT_MAX_CONTEXT_BYTES,
         max_concurrency,
+        request_retries,
+        per_request_timeout_sec,
         credential_configured: env_nonempty(&["PR_AGENT_AGENT_API_KEY", "PR_AGENT_HERMES_API_KEY"]).is_some(),
     }
 }
@@ -330,11 +339,19 @@ impl AgentClient {
             .filter(|&n| n > 0)
             .unwrap_or_else(|| env_u64(&["PR_AGENT_AGENT_CMD_TIMEOUT_SEC"], DEFAULT_CMD_TIMEOUT_SEC))
             .min(MAX_CMD_TIMEOUT_SEC);
+        let per_request_timeout_sec = opts
+            .per_request_timeout_sec
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| env_u64(&["PR_AGENT_AGENT_REQUEST_TIMEOUT_SEC"], DEFAULT_PER_REQUEST_TIMEOUT_SEC));
+        let request_retries = opts
+            .request_retries
+            .unwrap_or_else(|| env_usize(&["PR_AGENT_AGENT_REQUEST_RETRIES"], DEFAULT_REQUEST_RETRIES));
         Self {
             http: HttpClient::new(),
             terminal: opts.terminal,
             timeout_sec: opts.timeout_sec.unwrap_or(SYNC_AGENT_TIMEOUT),
             cmd_timeout_sec,
+            per_request_timeout_sec,
             max_output_bytes: opts
                 .max_output_bytes
                 .filter(|&n| n > 0)
@@ -355,7 +372,7 @@ impl AgentClient {
             api_key: opts.api_key,
             is_root: opts.is_root.unwrap_or_else(|| Arc::new(default_is_root)),
             semaphore: Arc::new(Semaphore::new(max_concurrency)),
-            request_retries: opts.request_retries.unwrap_or(DEFAULT_REQUEST_RETRIES),
+            request_retries,
             retry_backoff_base_ms: opts.retry_backoff_base_ms.unwrap_or(DEFAULT_RETRY_BACKOFF_MS),
             trace: opts.trace,
         }
@@ -471,7 +488,19 @@ impl AgentClient {
 
             trim_context_messages(&mut messages, self.max_context_bytes);
 
-            let response = match self.request_turn(&api_key, &messages, &tools, deadline).await {
+            let response = match self
+                .request_turn(
+                    &api_key,
+                    &messages,
+                    &tools,
+                    deadline,
+                    run_id,
+                    label,
+                    turn,
+                    &mut trace_seq,
+                )
+                .await
+            {
                 Ok(Some(res)) => res,
                 Ok(None) => {
                     let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
@@ -779,6 +808,10 @@ impl AgentClient {
         messages: &[Value],
         tools: &[Value],
         deadline: Instant,
+        run_id: Option<i64>,
+        label: &str,
+        turn: u64,
+        trace_seq: &mut i32,
     ) -> Result<Option<crate::services::llm::ToolChatResult>, ToolChatError> {
         let mut last_err = ToolChatError {
             status: None,
@@ -791,7 +824,7 @@ impl AgentClient {
             if remaining.is_zero() {
                 return Ok(None);
             }
-            let req_timeout = remaining.min(Duration::from_secs(PER_REQUEST_TIMEOUT_SEC));
+            let req_timeout = remaining.min(Duration::from_secs(self.per_request_timeout_sec.max(1)));
             let call = chat_completion_with_tools(
                 &self.http,
                 ToolChatRequest {
@@ -812,14 +845,65 @@ impl AgentClient {
                     if !err.is_transient() || attempt == self.request_retries {
                         return Err(err);
                     }
-                    last_err = err;
-                    let delay = Duration::from_millis(self.retry_backoff_base_ms.saturating_mul(1u64 << attempt));
+                    let delay_ms = self
+                        .retry_backoff_base_ms
+                        .saturating_mul(1u64 << attempt.min(10))
+                        .min(MAX_RETRY_BACKOFF_MS);
+                    let delay = Duration::from_millis(delay_ms);
                     let Some(rem_after) = deadline.checked_duration_since(Instant::now()) else {
                         return Ok(None);
                     };
                     if delay >= rem_after {
                         return Ok(None);
                     }
+                    let detail = truncate_chars(&collapse_ws(&redact_credentials(&err.message)), DETAIL_HEAD);
+                    let is_timeout = err.status == Some(408)
+                        || detail.to_ascii_lowercase().contains("timed out")
+                        || detail.to_ascii_lowercase().contains("timeout");
+                    let next_attempt = attempt + 1;
+                    tracing::warn!(
+                        label,
+                        turn,
+                        attempt = next_attempt,
+                        max_retries = self.request_retries,
+                        delay_ms,
+                        timed_out = is_timeout,
+                        error = %detail,
+                        "reconnecting to LLM gateway after transient failure"
+                    );
+                    if let Some(sink) = &self.trace
+                        && let Some(id) = run_id
+                    {
+                        *trace_seq += 1;
+                        let wait_text = if delay_ms >= 1000 {
+                            format!("{:.1}s", delay_ms as f64 / 1000.0)
+                        } else {
+                            format!("{delay_ms}ms")
+                        };
+                        sink.record_step(
+                            id,
+                            TraceStep {
+                                seq: *trace_seq,
+                                turn: turn as i32,
+                                step_type: "retry".to_string(),
+                                tool_call_id: None,
+                                tool_name: None,
+                                command: None,
+                                content: Some(format!(
+                                    "Connection interrupted ({detail}). Reconnecting ({next_attempt}/{}) in {wait_text}…",
+                                    self.request_retries
+                                )),
+                                exit_code: None,
+                                timed_out: is_timeout,
+                                truncated_bytes: 0,
+                                duration_ms: Some(delay_ms as i32),
+                                prompt_tokens: None,
+                                completion_tokens: None,
+                            },
+                        )
+                        .await;
+                    }
+                    last_err = err;
                     tokio::time::sleep(delay).await;
                 }
             }

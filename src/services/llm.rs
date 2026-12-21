@@ -109,7 +109,7 @@ fn is_transient(message: &str) -> bool {
     {
         return true;
     }
-    Regex::new(r"LLM request failed \((?:408|429|5\d\d)\)|fetch failed|aborted|timeout|timed out|Unable to connect|ECONN|ECONNREFUSED|socket")
+    Regex::new(r"(?i)LLM request failed \((?:408|429|5\d\d)\)|fetch failed|aborted|timeout|timed out|Unable to connect|ECONN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket|connection reset|connection refused|connection closed|broken pipe|unexpected eof|incomplete message|error sending request|channel closed|network unreachable|os error (?:32|104|110|111)")
         .unwrap()
         .is_match(message)
 }

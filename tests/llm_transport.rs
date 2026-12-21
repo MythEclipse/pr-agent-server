@@ -146,6 +146,10 @@ fn transient_error_texts_are_classified() {
         "LLM request failed (503): upstream busy",
         "Empty content in model response (finish_reason: tool_calls)",
         "Invalid JSON in model response: bad",
+        "fetch failed: connection reset by peer",
+        "fetch failed: broken pipe",
+        "fetch failed: unexpected EOF",
+        "fetch failed: error sending request for url",
     ] {
         assert!(is_transient_error(msg), "must be transient: {msg}");
     }

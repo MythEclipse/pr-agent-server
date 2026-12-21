@@ -342,3 +342,87 @@ async fn agent_client_emits_live_trace_events(_app: Application) {
     assert_eq!(finishes[0].tool_calls_count, 1);
     assert_eq!(finishes[0].total_tokens, 39);
 }
+
+#[laravel::test]
+async fn agent_client_records_retry_step_when_reconnecting_after_timeout(_app: Application) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+        (408, json!({ "error": { "message": "request timed out" } })),
+        (
+            200,
+            json!({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": { "role": "assistant", "content": "recovered after reconnect" }
+                }]
+            }),
+        ),
+    ])));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let header_end;
+            loop {
+                let n = match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = pos + 4;
+                    break;
+                }
+            }
+            let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+            let len = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + len {
+                let n = match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let (status, body) = replies.lock().unwrap().pop_front().unwrap();
+            let payload = body.to_string();
+            let reason = if status == 200 { "OK" } else { "ERR" };
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let sink = Arc::new(RecordingSink::default());
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(format!("http://{addr}")),
+        api_key: Some("k".to_string()),
+        is_root: Some(Arc::new(|| false)),
+        request_retries: Some(3),
+        retry_backoff_base_ms: Some(10),
+        trace: Some(sink.clone()),
+        ..Default::default()
+    });
+
+    let res = client.post("retry test", PostOptions::default()).await;
+    assert!(res.ok, "unexpected failure: {}", res.snippet);
+    assert_eq!(res.snippet, "recovered after reconnect");
+
+    let steps = sink.steps.lock().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].step_type, "retry");
+    assert!(steps[0].timed_out);
+    assert!(steps[0].content.as_deref().unwrap_or("").contains("Reconnecting (1/3)"));
+    assert_eq!(steps[1].step_type, "assistant");
+}
