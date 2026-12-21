@@ -1,3 +1,10 @@
+## [1.19.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.1...v1.19.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deploy:** treat SIGTERM worker stop as clean exit ([#57](https://github.com/MythEclipse/pr-agent-server/issues/57)) ([d02a472](https://github.com/MythEclipse/pr-agent-server/commit/d02a472bbd646c9eee377e495e44f76c7d2c0b30))
+
 ## [1.19.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.0...v1.19.1) (2026-12-21)
 
 
