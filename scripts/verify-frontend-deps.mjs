@@ -51,7 +51,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const tsRange = pkg.dependencies.typescript;
     const installedTs = JSON.parse(readFileSync(new URL('node_modules/typescript/package.json', root), 'utf8')).version;
     assert.ok(satisfies(installedTs, tsRange), `installed typescript ${installedTs} outside ${tsRange}`);
-    const installedCore = JSON.parse(readFileSync(new URL('node_modules/tailwindcss/package.json', root), 'utf8')).version;
+    const installedCore = JSON.parse(
+        readFileSync(new URL('node_modules/tailwindcss/package.json', root), 'utf8'),
+    ).version;
     assert.ok(satisfies(installedCore, coreRange), `installed tailwindcss ${installedCore} outside ${coreRange}`);
 
     console.log(
