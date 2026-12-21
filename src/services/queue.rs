@@ -208,6 +208,25 @@ pub async fn complete(key: &str, error: Option<&str>) -> laravel::Result<bool> {
     .await
 }
 
+/// Cancel queued work for a PR that has been closed or merged: pending jobs
+/// become `done`, and running jobs have `rerun_requested` cleared so they do
+/// not re-run after finishing.
+pub async fn cancel(owner: &str, repo: &str, pr: i32) -> laravel::Result<bool> {
+    let key = ReviewQueueJob::queue_key(owner, repo, pr);
+    let rows = db::query!(
+        "UPDATE review_queue_jobs
+         SET state = CASE WHEN state = 'pending' THEN 'done' ELSE state END,
+             rerun_requested = false,
+             last_error = CASE WHEN state = 'pending' THEN NULL ELSE last_error END,
+             updated_at = now()
+         WHERE key = {key} AND (state = 'pending' OR (state = 'running' AND rerun_requested = true))
+         RETURNING id"
+    )
+    .update_returning_all()
+    .await?;
+    Ok(!rows.is_empty())
+}
+
 /// Re-queue every job left `running` by a crash (at-least-once).
 pub async fn requeue_interrupted() -> laravel::Result<usize> {
     let rows = db::query!(

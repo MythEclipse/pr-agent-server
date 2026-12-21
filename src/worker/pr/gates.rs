@@ -264,9 +264,16 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                 .push("   🧪 dry run: would ask the agent to resolve the merge conflict");
             return;
         }
-        let (valid, new_sha, new_mergeable, _reason) =
+        let (valid, new_sha, new_mergeable, reason) =
             autofix::check_pr_still_valid(deps.api.as_ref(), &c.token, &c.repo, c.pr_num, &c.head_sha).await;
         if !valid {
+            if reason == "PR was closed/merged" {
+                deps.report
+                    .push("   ⏭️  PR was closed/merged — stopping conflict repair".to_string());
+                c.closed = true;
+                c.out.skipped = true;
+                return;
+            }
             deps.report.push(format!(
                 "   ⏭️  PR changed before conflict repair — checking again next tick"
             ));
@@ -376,6 +383,13 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                 });
             return;
         }
+        if !result.ok && result.summary == autofix::PR_CLOSED_OR_MERGED_BEFORE_PUSH {
+            deps.report
+                .push("   ⏭️  PR was closed/merged before push — stopping conflict repair".to_string());
+            c.closed = true;
+            c.out.skipped = true;
+            return;
+        }
         deps.report
             .push(format!("   ⚠️  Conflict repair failed: {}", result.summary));
         if context::is_budget_exhaustion(&result.summary) {
@@ -422,6 +436,9 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
 
 /** True when the PR stops here. */
 pub async fn step_safety_and_ci(deps: &WorkerDeps, c: &mut context::Ctx, review: &str) -> bool {
+    if c.closed {
+        return true;
+    }
     let safety = safety::analyze_review_safety(review);
     for reason in &safety.reasons {
         deps.report.push(format!("   {reason}"));

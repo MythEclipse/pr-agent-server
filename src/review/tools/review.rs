@@ -45,6 +45,29 @@ pub async fn run_review(
 ) -> Result<ReviewResult, String> {
     let provider = GitHubProvider::new(cfg, repo_owner, repo_name, pr_number, private_key_pem);
     let pr = provider.get_pr().await?;
+    if !pr.is_open() {
+        tracing::info!(
+            owner = repo_owner,
+            repo = repo_name,
+            pr = pr_number,
+            state = %pr.state,
+            merged = pr.merged,
+            "skipping review: PR is already merged or closed"
+        );
+        return Ok(ReviewResult {
+            markdown: String::new(),
+            data: None,
+            model: cfg.model_review.clone(),
+            served_model: None,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: 0,
+            remaining_files: Vec::new(),
+            diff: String::new(),
+            status: "skipped".to_string(),
+            head_sha: pr.head_sha,
+        });
+    }
     let raw_files = provider.get_raw_diff_files().await?;
     let files = provider.get_diff_files().await?;
 
@@ -227,6 +250,31 @@ pub async fn run_review(
     };
 
     if publish && !with_facts.is_empty() {
+        if let Ok(false) = provider.fetch_pr_is_open().await {
+            tracing::info!(
+                owner = repo_owner,
+                repo = repo_name,
+                pr = pr_number,
+                "skipping review publish: PR was merged or closed during analysis"
+            );
+            return Ok(ReviewResult {
+                markdown: String::new(),
+                data: None,
+                model: llm.model,
+                served_model: llm.served_model,
+                prompt_tokens: if llm.usage.prompt_tokens > 0 {
+                    llm.usage.prompt_tokens
+                } else {
+                    prompt_tokens
+                },
+                completion_tokens: llm.usage.completion_tokens,
+                cached_tokens: llm.usage.cached_tokens,
+                remaining_files,
+                diff,
+                status: "skipped".to_string(),
+                head_sha: pr.head_sha,
+            });
+        }
         if cfg.persistent_comment {
             publish_persistent(
                 &provider,

@@ -119,6 +119,7 @@ pub async fn process_pr(deps: &WorkerDeps, open: &scan::OpenPr) -> PrResult {
         mergeable,
         created_at,
         fix_state: deps.load_fix_state(),
+        closed: false,
         no_code_review: false,
         score: Value::from(""),
         out: PrResult::default(),
@@ -225,6 +226,9 @@ pub async fn process_pr(deps: &WorkerDeps, open: &scan::OpenPr) -> PrResult {
 
     let reviewed_head = c.head_sha.clone();
     step_ai_fix(deps, &mut c, already, &review_str).await;
+    if c.closed {
+        return c.out;
+    }
     if c.head_sha != reviewed_head {
         // A pushed fix (or concurrent author push) invalidates the old verdict.
         c.no_code_review = false;

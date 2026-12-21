@@ -86,6 +86,16 @@ pub async fn run_improve(
     let opts = opts.unwrap_or_default();
     let provider = GitHubProvider::new(cfg, repo_owner, repo_name, pr_number, private_key_pem);
     let pr = provider.get_pr().await?;
+    if !pr.is_open() {
+        return Ok(ImproveResult {
+            markdown: String::new(),
+            data: None,
+            model: cfg.model_improve.clone(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            status: "skipped".to_string(),
+        });
+    }
     let files = provider.get_diff_files().await?;
     if files.is_empty() {
         return Ok(ImproveResult {
@@ -200,6 +210,16 @@ pub async fn run_improve(
     };
 
     if opts.publish.unwrap_or(true) {
+        if let Ok(false) = provider.fetch_pr_is_open().await {
+            return Ok(ImproveResult {
+                markdown: String::new(),
+                data: None,
+                model: cfg.model_improve.clone(),
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                status: "skipped".to_string(),
+            });
+        }
         publish_persistent(&provider, &markdown, "## PR Code Suggestions ✨", "suggestions", false).await?;
     }
 

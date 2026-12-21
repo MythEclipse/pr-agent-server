@@ -24,6 +24,7 @@ pub struct PullRequestData {
     pub title: String,
     pub body: String,
     pub state: String,
+    pub merged: bool,
     pub head_ref: String,
     pub head_sha: String,
     pub head_repo_name: Option<String>,
@@ -34,6 +35,12 @@ pub struct PullRequestData {
     pub additions: i64,
     pub deletions: i64,
     pub changed_files: i64,
+}
+
+impl PullRequestData {
+    pub fn is_open(&self) -> bool {
+        self.state == "open" && !self.merged
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -403,6 +410,7 @@ impl<'a> GitHubProvider<'a> {
             title: data.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             body: data.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             state: data.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            merged: data.get("merged").and_then(|v| v.as_bool()).unwrap_or(false),
             head_ref: data
                 .pointer("/head/ref")
                 .and_then(|v| v.as_str())
@@ -438,6 +446,23 @@ impl<'a> GitHubProvider<'a> {
         };
         *self.pr.lock().await = Some(pr.clone());
         Ok(pr)
+    }
+
+    /// Re-fetch the PR state from GitHub without using the cached copy, to
+    /// verify it has not been closed or merged since analysis started.
+    pub async fn fetch_pr_is_open(&self) -> Result<bool, String> {
+        let token = self.token().await?;
+        let url = format!(
+            "{}/repos/{}/{}/pulls/{}",
+            self.base(),
+            self.owner,
+            self.repo_name,
+            self.pr_number
+        );
+        let data = self.auth.request("GET", &url, Some(&token), None).await?;
+        let state = data.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        let merged = data.get("merged").and_then(|v| v.as_bool()).unwrap_or(false);
+        Ok(state == "open" && !merged)
     }
 
     pub async fn get_pr_description(&self, _full: bool) -> Result<String, String> {

@@ -95,6 +95,59 @@ async fn webhook_ignores_closed_pr_deliveries(app: Application) {
 }
 
 #[laravel::test]
+async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
+    // 1. Open PR #7 -> pending job created.
+    let open = pr_payload("opened", "open", false);
+    let res = app
+        .post("/api/v1/github_webhooks")
+        .header("x-github-event", "pull_request")
+        .header("x-hub-signature-256", sign_webhook(&open, "test-secret"))
+        .body(open)
+        .await;
+    assert_eq!(res.status(), 200);
+
+    // 2. Closed delivery cancels the pending job.
+    let closed = pr_payload("closed", "closed", false);
+    let res = app
+        .post("/api/v1/github_webhooks")
+        .header("x-github-event", "pull_request")
+        .header("x-hub-signature-256", sign_webhook(&closed, "test-secret"))
+        .body(closed.clone())
+        .await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.json(), json!({ "ok": true, "ignored": true }));
+
+    let row = db::query!("SELECT state, rerun_requested FROM review_queue_jobs WHERE key = 'acme/widget#7'")
+        .select_one()
+        .await
+        .unwrap()
+        .expect("job row");
+    assert_eq!(row.try_get::<String>("state").unwrap(), "done");
+    assert!(!row.try_get::<bool>("rerun_requested").unwrap());
+
+    // 3. Running job with rerun_requested=true has its rerun cleared when closed.
+    db::query!("UPDATE review_queue_jobs SET state = 'running', rerun_requested = true WHERE key = 'acme/widget#7'")
+        .update()
+        .await
+        .unwrap();
+    let res = app
+        .post("/api/v1/github_webhooks")
+        .header("x-github-event", "pull_request")
+        .header("x-hub-signature-256", sign_webhook(&closed, "test-secret"))
+        .body(closed)
+        .await;
+    assert_eq!(res.status(), 200);
+
+    let row = db::query!("SELECT state, rerun_requested FROM review_queue_jobs WHERE key = 'acme/widget#7'")
+        .select_one()
+        .await
+        .unwrap()
+        .expect("job row");
+    assert_eq!(row.try_get::<String>("state").unwrap(), "running");
+    assert!(!row.try_get::<bool>("rerun_requested").unwrap());
+}
+
+#[laravel::test]
 async fn webhook_enqueues_an_opened_pr_once_and_records_queued_history(app: Application) {
     let body = pr_payload("opened", "open", false);
     let signature = sign_webhook(&body, "test-secret");

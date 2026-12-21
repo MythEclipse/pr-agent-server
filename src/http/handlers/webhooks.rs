@@ -116,19 +116,13 @@ pub async fn handle_webhook(
     };
 
     let action = payload_obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    let reviewable = ["opened", "reopened", "synchronize", "ready_for_review"];
-    if !action.is_empty() && !reviewable.contains(&action) {
-        return (200, json!({ "ok": true, "ignored": true }));
-    }
     let Some(pr) = pr else {
         return (200, json!({ "ok": true, "ignored": true }));
     };
     let pr_number = pr.get("number").and_then(|v| v.as_i64()).unwrap_or(0);
     let state = pr.get("state").and_then(|v| v.as_str()).unwrap_or("");
+    let merged = pr.get("merged").and_then(|v| v.as_bool()).unwrap_or(false);
     let draft = pr.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
-    if pr_number <= 0 || state != "open" || draft {
-        return (200, json!({ "ok": true, "ignored": true }));
-    }
 
     let mut owner = String::new();
     let mut repo = String::new();
@@ -139,6 +133,35 @@ pub async fn handle_webhook(
     {
         owner = caps[1].to_string();
         repo = caps[2].to_string();
+    }
+
+    if action == "closed" || merged || state == "closed" {
+        if pr_number > 0 && !owner.is_empty() && !repo.is_empty() && laravel::context::Context::current().is_some() {
+            match crate::services::queue::cancel(&owner, &repo, pr_number as i32).await {
+                Ok(true) => {
+                    tracing::info!(
+                        owner,
+                        repo,
+                        pr = pr_number,
+                        action,
+                        "cancelled queued review for closed/merged PR"
+                    );
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::debug!(%err, owner, repo, pr = pr_number, "could not cancel queued review");
+                }
+            }
+        }
+        return (200, json!({ "ok": true, "ignored": true }));
+    }
+
+    let reviewable = ["opened", "reopened", "synchronize", "ready_for_review"];
+    if !action.is_empty() && !reviewable.contains(&action) {
+        return (200, json!({ "ok": true, "ignored": true }));
+    }
+    if pr_number <= 0 || state != "open" || draft {
+        return (200, json!({ "ok": true, "ignored": true }));
     }
     if owner.is_empty() || repo.is_empty() {
         return (200, json!({ "ok": true, "ignored": true, "error": "no repo" }));

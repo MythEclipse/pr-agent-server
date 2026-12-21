@@ -188,6 +188,30 @@ pub async fn run_job(job: crate::models::ReviewQueueJob, cfg: PrAgentConfig) {
     let review_id = review_history::start(&job.owner, &job.repo, job.pr, "review").await;
     let analytics_dir = cfg.analytics_dir.clone();
     match tools::review::run_review(&cfg, &job.owner, &job.repo, job.pr, &cfg.private_key_pem, None).await {
+        Ok(result) if result.status == "skipped" => {
+            tracing::info!(
+                owner = %job.owner,
+                repo = %job.repo,
+                pr = job.pr,
+                "review skipped: PR is already merged or closed"
+            );
+            review_history::finish(
+                review_id,
+                FinishInput {
+                    status: "success",
+                    model: None,
+                    served_model: None,
+                    markdown: Some("Skipped: PR is already merged or closed."),
+                    score: None,
+                    error: None,
+                    head_sha: Some(&result.head_sha),
+                },
+            )
+            .await;
+            if let Err(err) = queue::complete(&job.key, None).await {
+                tracing::error!(%err, key = %job.key, "failed to mark skipped review job done");
+            }
+        }
         Ok(result) => {
             let score = Review::extract_score(result.data.as_ref());
             review_history::finish(

@@ -142,6 +142,14 @@ pub fn kill_orphaned_agent(deps: &WorkerDeps, repo: &str, pr: i64) {
     workdirs.write_file(&pid_file, &content);
 }
 
+/** Return `Some(false)` when GitHub confirms the PR is closed or merged. */
+pub fn is_pr_closed_or_merged(pr: &Value) -> bool {
+    pr.get("merged") == Some(&Value::Bool(true))
+        || pr.get("state").and_then(|v| v.as_str()).is_some_and(|s| s != "open")
+}
+
+pub const PR_CLOSED_OR_MERGED_BEFORE_PUSH: &str = "PR was closed/merged before push";
+
 /**
  * Python `check_pr_still_valid(token, repo_full, pr_num, original_sha)`
  * (lines 812-823).
@@ -455,6 +463,17 @@ pub async fn run_ai_fix(
     let committed = new_commits > 0;
 
     if committed {
+        let (_, _, _, valid_reason) = check_pr_still_valid(deps.api.as_ref(), token, repo, pr, head_sha).await;
+        if valid_reason == "PR was closed/merged" {
+            workdirs.remove(&workdir);
+            workdirs.remove(&pid_file);
+            return AiFixResult {
+                ok: false,
+                commits: 0,
+                tip_sha: String::new(),
+                summary: PR_CLOSED_OR_MERGED_BEFORE_PUSH.to_string(),
+            };
+        }
         let pushed = deps.run(
             &["push".to_string(), "origin".to_string(), format!("HEAD:{head_ref}")],
             Some(&workdir),

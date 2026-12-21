@@ -133,6 +133,8 @@ pub struct Ctx {
     pub mergeable: Option<bool>,
     pub created_at: Option<Value>,
     pub fix_state: FixState,
+    /** Set when GitHub reports the PR was closed or merged mid-tick; stops all remaining steps. */
+    pub closed: bool,
     /** Set by the trivial-PR branch; suppresses the AI fix. */
     pub no_code_review: bool,
     /** Python's `score`, carried into the Discord payload. */

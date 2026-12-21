@@ -53,6 +53,16 @@ pub async fn run_describe(
     let opts = opts.unwrap_or_default();
     let provider = GitHubProvider::new(cfg, repo_owner, repo_name, pr_number, private_key_pem);
     let pr = provider.get_pr().await?;
+    if !pr.is_open() {
+        return Ok(DescribeResult {
+            markdown: String::new(),
+            data: None,
+            model: cfg.model_describe.clone(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            status: "skipped".to_string(),
+        });
+    }
     let files = provider.get_diff_files().await?;
 
     let title = pr.title.clone();
@@ -261,6 +271,16 @@ pub async fn run_describe(
     let markdown = format!("## Title\n\n{publish_title}\n\n___\n{pr_body}");
 
     if opts.publish.unwrap_or(true) {
+        if let Ok(false) = provider.fetch_pr_is_open().await {
+            return Ok(DescribeResult {
+                markdown: String::new(),
+                data: None,
+                model: cfg.model_describe.clone(),
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                status: "skipped".to_string(),
+            });
+        }
         if cfg.desc_publish_description_as_comment {
             publish_persistent(
                 &provider,

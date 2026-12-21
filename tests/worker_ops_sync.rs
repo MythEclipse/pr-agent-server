@@ -789,6 +789,7 @@ fn m404_ctx(fix_state: Map<String, Value>) -> Ctx {
         mergeable: Some(true),
         created_at: None,
         fix_state,
+        closed: false,
         no_code_review: false,
         score: Value::Null,
         out: PrResult::default(),

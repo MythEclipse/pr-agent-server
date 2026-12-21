@@ -327,6 +327,11 @@ pub async fn step_ai_fix(deps: &WorkerDeps, c: &mut context::Ctx, already: bool,
             autofix::check_pr_still_valid(deps.api.as_ref(), &c.token, &c.repo, c.pr_num, &c.head_sha).await;
         if !valid {
             deps.report.push(format!("   ⏭️  Repair paused: {reason}"));
+            if reason == "PR was closed/merged" {
+                c.closed = true;
+                c.out.skipped = true;
+                return;
+            }
             if !new_sha.is_empty() {
                 c.head_sha = new_sha;
                 c.mergeable = new_mergeable.and_then(|v| v.as_bool());
@@ -386,6 +391,13 @@ pub async fn step_ai_fix(deps: &WorkerDeps, c: &mut context::Ctx, already: bool,
         .await;
 
         if !result.ok {
+            if result.summary == autofix::PR_CLOSED_OR_MERGED_BEFORE_PUSH {
+                deps.report
+                    .push("   ⏭️  PR was closed/merged before push — stopping repair".to_string());
+                c.closed = true;
+                c.out.skipped = true;
+                return;
+            }
             report_ai_fix_failure(deps, c, &result.summary).await;
             return;
         }
@@ -415,6 +427,13 @@ pub async fn step_ai_fix(deps: &WorkerDeps, c: &mut context::Ctx, already: bool,
                 .push("   ⏭️  Agent made no commit — checking CI on the current head".to_string());
             let fresh = context::refetch_head(deps, c).await;
             if let Some(fresh) = &fresh {
+                if autofix::is_pr_closed_or_merged(fresh) {
+                    deps.report
+                        .push("   ⏭️  PR was closed/merged — stopping repair".to_string());
+                    c.closed = true;
+                    c.out.skipped = true;
+                    return;
+                }
                 if let Some(sha) = context::moved_sha(fresh, &c.head_sha) {
                     c.head_sha = sha;
                 }
@@ -440,6 +459,15 @@ pub async fn step_ai_fix(deps: &WorkerDeps, c: &mut context::Ctx, already: bool,
 
         // New commit on the branch: adopt the head and WAIT for CI on it.
         let fresh = context::refetch_head(deps, c).await;
+        if let Some(fresh) = &fresh
+            && autofix::is_pr_closed_or_merged(fresh)
+        {
+            deps.report
+                .push("   ⏭️  PR was closed/merged — stopping repair".to_string());
+            c.closed = true;
+            c.out.skipped = true;
+            return;
+        }
         let sha = fresh
             .as_ref()
             .and_then(|f| context::moved_sha(f, &c.head_sha))
