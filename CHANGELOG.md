@@ -1,3 +1,10 @@
+# [1.19.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.9...v1.19.0) (2026-12-21)
+
+
+### Features
+
+* **branding:** overhaul logo, icons, SEO, and pages with pixelated style ([645499e](https://github.com/MythEclipse/pr-agent-server/commit/645499e54473003531eed9427c12ce839f0bc281))
+
 ## [1.18.9](https://github.com/MythEclipse/pr-agent-server/compare/v1.18.8...v1.18.9) (2026-12-20)
 
 
