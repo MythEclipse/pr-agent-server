@@ -1,3 +1,10 @@
+# [1.20.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.7...v1.20.0) (2026-12-21)
+
+
+### Features
+
+* **worker:** replace Hermes Agent with internal terminal agent and live UI ([d51a3a7](https://github.com/MythEclipse/pr-agent-server/commit/d51a3a7ac46762ba641383f33d07e9d5a70ccf98))
+
 ## [1.19.7](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.6...v1.19.7) (2026-12-21)
 
 
