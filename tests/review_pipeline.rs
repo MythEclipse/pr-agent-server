@@ -89,6 +89,8 @@ fn generated_and_binary_files_are_detected() {
     assert!(is_generated_or_invalid_file("Cargo.lock"));
     assert!(is_generated_or_invalid_file("web/app.min.js"));
     assert!(is_generated_or_invalid_file("assets/logo.png"));
+    assert!(is_generated_or_invalid_file("public/images/logo-pixel.svg"));
+    assert!(is_generated_or_invalid_file("public/images/og-image.png"));
     assert!(!is_generated_or_invalid_file("src/main.rs"));
 }
 
