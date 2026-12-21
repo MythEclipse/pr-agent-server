@@ -1,3 +1,10 @@
+## [1.19.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.5...v1.19.6) (2026-12-21)
+
+
+### Performance Improvements
+
+* **worker:** run PR pipeline, repo scan, and Hermes calls in parallel ([4a0947d](https://github.com/MythEclipse/pr-agent-server/commit/4a0947d4013f0f5a6d0b848846bd1a036ee854b8))
+
 ## [1.19.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.4...v1.19.5) (2026-12-21)
 
 
