@@ -1,3 +1,10 @@
+# [1.21.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.20.1...v1.21.0) (2026-12-21)
+
+
+### Features
+
+* **agent:** add auto-reconnect for LLM timeouts and live polling ([244c21a](https://github.com/MythEclipse/pr-agent-server/commit/244c21a616dc3e1073527828121bb7d73043b910))
+
 ## [1.20.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.20.0...v1.20.1) (2026-12-21)
 
 
