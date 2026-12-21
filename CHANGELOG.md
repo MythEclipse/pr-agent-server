@@ -1,3 +1,19 @@
+## [1.19.7](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.6...v1.19.7) (2026-12-21)
+
+
+### Bug Fixes
+
+* auto-fix code quality ([50ee33a](https://github.com/MythEclipse/pr-agent-server/commit/50ee33a59727fc7b99ead56c45127bc1f962ad87))
+* auto-fix code quality ([ff1d54f](https://github.com/MythEclipse/pr-agent-server/commit/ff1d54fd039e7f165f70b3c85537aa20cc7390ef))
+* auto-fix code quality ([40dd15f](https://github.com/MythEclipse/pr-agent-server/commit/40dd15fb37d661b5e970bc09b44ec5e52ae6f917))
+* auto-fix code quality ([06ebfaa](https://github.com/MythEclipse/pr-agent-server/commit/06ebfaa681302548548bea65e323af75f9b87a49))
+* auto-fix code quality ([5eee75b](https://github.com/MythEclipse/pr-agent-server/commit/5eee75b536d8355cf1f85d3581a9376ab38a2bba))
+* auto-fix code quality ([37fcd5b](https://github.com/MythEclipse/pr-agent-server/commit/37fcd5b43c0e58fa0a7fb7b3d403e96711b23389))
+* auto-fix code quality ([be93ab7](https://github.com/MythEclipse/pr-agent-server/commit/be93ab70aa1b671c34eade2df0d53f1bda480360))
+* auto-fix code quality ([2f0db56](https://github.com/MythEclipse/pr-agent-server/commit/2f0db568de709e950fb4262007c282f7f5dd14e7))
+* auto-fix code quality ([57172e2](https://github.com/MythEclipse/pr-agent-server/commit/57172e2f99d37efd1f7b16e35d8791d5ea4d87de))
+* auto-fix code quality ([0c3e073](https://github.com/MythEclipse/pr-agent-server/commit/0c3e073eb6580b89552ad12b149dfdb6ab340ade))
+
 ## [1.19.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.5...v1.19.6) (2026-12-21)
 
 
