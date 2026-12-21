@@ -3,8 +3,37 @@
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="description" content="Automated pull request review, diff audit, and scoring console powered by Rust.">
+        <meta name="application-name" content="PR-Agent">
+        <meta name="theme-color" content="#0f172a">
+        <meta name="color-scheme" content="light">
+        <meta name="robots" content="index, follow">
+
+        <meta property="og:type" content="website">
+        <meta property="og:site_name" content="PR-Agent">
+        <meta property="og:title" content="PR-Agent — Automated PR Review Console">
+        <meta property="og:description" content="Track live pull request reviews, diff audits, queue status, and scores in one crisp pixel-styled console.">
+        <meta property="og:image" content="/images/og-image.png">
+        <meta property="og:image:type" content="image/png">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="PR-Agent pixelated review console banner">
+
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:title" content="PR-Agent — Automated PR Review Console">
+        <meta name="twitter:description" content="Track live pull request reviews, diff audits, queue status, and scores in one crisp pixel-styled console.">
+        <meta name="twitter:image" content="/images/og-image.png">
+        <meta name="twitter:image:alt" content="PR-Agent pixelated review console banner">
+
+        <link rel="icon" type="image/svg+xml" href="/images/logo-pixel.svg">
+        <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+        <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+        <link rel="shortcut icon" href="/favicon.ico">
+        <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+        <link rel="manifest" href="/site.webmanifest">
+
         <link rel="preconnect" href="https://fonts.bunny.net">
-        <link rel="stylesheet" href="https://fonts.bunny.net/css?family=instrument-sans:400,500,600|instrument-serif:400,400i">
+        <link rel="stylesheet" href="https://fonts.bunny.net/css?family=instrument-sans:400,500,600|pixelify-sans:400,500,600,700">
 
         {{ vite_react_refresh() }}
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
