@@ -17,39 +17,44 @@ const selfDir = new URL('./', import.meta.url); // directory this script lives i
 const root = new URL('../', selfDir); // repository root
 const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
 
-function rangeVersion(range) {
+export function rangeVersion(range) {
     // Strip prefixes/whitespace, take the leading X.Y.Z.
     const m = String(range).match(/^[\s~^>=<]*(\d+)\.(\d+)\.(\d+)/);
     assert(m, `unparseable version range: ${range}`);
     return [Number(m[1]), Number(m[2]), Number(m[3])];
 }
 
-function satisfies(version, range) {
+export function satisfies(version, range) {
     const [rv, rm, rp] = rangeVersion(range);
     const [v, m, p] = rangeVersion(version); // installed versions are exact X.Y.Z
     if (v !== rv) return false;
-    return m >= rm && p >= rp;
+    // A version satisfies a `^` range when its minor line is above the range's,
+    // or on the same minor line with a patch at least the range's patch
+    // (e.g. 7.2.0 satisfies ^7.1.2; 7.1.1 does not).
+    return m > rm || (m === rm && p >= rp);
 }
 
-// 1. tailwindcss core and its Vite plugin must share a minor line.
-const coreRange = pkg.dependencies.tailwindcss;
-const pluginRange = pkg.dependencies['@tailwindcss/vite'];
-assert(coreRange && pluginRange, 'missing tailwindcss dependency entries');
-const [coreMajor, coreMinor, corePatch] = rangeVersion(coreRange);
-const [pluginMajor, pluginMinor, pluginPatch] = rangeVersion(pluginRange);
-assert.deepStrictEqual(
-    [coreMajor, coreMinor, corePatch],
-    [pluginMajor, pluginMinor, pluginPatch],
-    'tailwindcss version drift vs @tailwindcss/vite (core and plugin must stay aligned)',
-);
+if (import.meta.url === `file://${process.argv[1]}`) {
+    // 1. tailwindcss core and its Vite plugin must share a minor line.
+    const coreRange = pkg.dependencies.tailwindcss;
+    const pluginRange = pkg.dependencies['@tailwindcss/vite'];
+    assert(coreRange && pluginRange, 'missing tailwindcss dependency entries');
+    const [coreMajor, coreMinor, corePatch] = rangeVersion(coreRange);
+    const [pluginMajor, pluginMinor, pluginPatch] = rangeVersion(pluginRange);
+    assert.deepStrictEqual(
+        [coreMajor, coreMinor, corePatch],
+        [pluginMajor, pluginMinor, pluginPatch],
+        'tailwindcss version drift vs @tailwindcss/vite (core and plugin must stay aligned)',
+    );
 
-// 2. typescript major bump: manifest range and installed copy agree.
-const tsRange = pkg.dependencies.typescript;
-const installedTs = JSON.parse(readFileSync(new URL('node_modules/typescript/package.json', root), 'utf8')).version;
-assert.ok(satisfies(installedTs, tsRange), `installed typescript ${installedTs} outside ${tsRange}`);
-const installedCore = JSON.parse(readFileSync(new URL('node_modules/tailwindcss/package.json', root), 'utf8')).version;
-assert.ok(satisfies(installedCore, coreRange), `installed tailwindcss ${installedCore} outside ${coreRange}`);
+    // 2. typescript major bump: manifest range and installed copy agree.
+    const tsRange = pkg.dependencies.typescript;
+    const installedTs = JSON.parse(readFileSync(new URL('node_modules/typescript/package.json', root), 'utf8')).version;
+    assert.ok(satisfies(installedTs, tsRange), `installed typescript ${installedTs} outside ${tsRange}`);
+    const installedCore = JSON.parse(readFileSync(new URL('node_modules/tailwindcss/package.json', root), 'utf8')).version;
+    assert.ok(satisfies(installedCore, coreRange), `installed tailwindcss ${installedCore} outside ${coreRange}`);
 
-console.log(
-    `ok: tailwindcss ${installedCore} & @tailwindcss/vite ${pluginRange} aligned; typescript ${installedTs} satisfies ${tsRange}`,
-);
+    console.log(
+        `ok: tailwindcss ${installedCore} & @tailwindcss/vite ${pluginRange} aligned; typescript ${installedTs} satisfies ${tsRange}`,
+    );
+}
