@@ -9,13 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use app::worker::agent::{
+    AGENT_SYSTEM_PROMPT, AgentClient, AgentClientOptions, NOTIFY_ENV_VARS, PostOptions, SYNC_AGENT_TIMEOUT,
+    TerminalOutput, TerminalRequest, TerminalRunner,
+};
 use app::worker::discord::{PR_AGENT_NOTIFY_URL, notify_review, post_discord_ops};
 use app::worker::git::{
     GitResult, clone_for_pr, is_protected_push_error, is_workflow_push_error, push_ref, push_urls, run_git,
     set_bot_identity,
 };
 use app::worker::github::{GitHubApi, RequestOpts};
-use app::worker::hermes_agent::{AgentClient, AgentClientOptions, PostOptions};
 use app::worker::lock::{TIMER_LOCK_BUDGET_MS, acquire_with_wait, lock_deferred_line, process_start_time};
 use app::worker::ops_webhook::ops_webhook_url;
 use app::worker::pr::ci::check_ci_with_suite_requirement;
@@ -89,13 +92,6 @@ rRRVNx/c+Hu8BHeo+TnaWT+77o2ul33Y1TiCn29sgiLzTwtSwGGbrE4x4qT3RD9O
 zrT00mGBepujbeUFxZC6eRiq
 -----END PRIVATE KEY-----
 "#;
-
-fn make_spawner<F>(f: F) -> std::sync::Arc<app::worker::hermes_agent::Spawner>
-where
-    F: Fn(&[String], &SpawnOptions) -> app::worker::proc::ProcResult + Send + Sync + 'static,
-{
-    std::sync::Arc::new(f)
-}
 
 fn tmp(name: &str) -> String {
     let dir = std::env::temp_dir().join(format!("pr-agent-infra-{}-{}", std::process::id(), name));
@@ -2594,984 +2590,620 @@ fn state_disk_empty_state_left_alone() {
     assert!(state.is_empty());
 }
 
-// ── Hermes Agent ────────────────────────────────────────────────────────────
+// ── Internal Agent ──────────────────────────────────────────────────────────
 
-fn hermes_root() -> PathBuf {
-    let dir = tmp("hermes-root");
-    fs::create_dir_all(PathBuf::from(&dir).join(".venv/bin")).unwrap();
-    fs::write(PathBuf::from(&dir).join("run_agent.py"), "").unwrap();
-    fs::write(PathBuf::from(&dir).join(".venv/bin/python"), "").unwrap();
-    let _ = fs::set_permissions(
-        PathBuf::from(&dir).join(".venv/bin/python"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    );
-    PathBuf::from(dir)
+struct LlmStub {
+    base_url: String,
+    bodies: Arc<Mutex<Vec<Value>>>,
+    auth_headers: Arc<Mutex<Vec<Option<String>>>>,
 }
 
-struct HermeCall {
-    argv: Vec<String>,
-    cwd: Option<String>,
-    env: HashMap<String, String>,
-    timeout_ms: Option<u64>,
-    spec: serde_json::Value,
+impl LlmStub {
+    fn start(responses: Vec<(u16, Value)>) -> Self {
+        Self::start_with_handler({
+            let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
+            move |_idx, _body| {
+                queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| (500, serde_json::json!({ "error": { "message": "stub exhausted" } })))
+            }
+        })
+    }
+
+    fn start_with_handler<F>(handler: F) -> Self
+    where
+        F: Fn(usize, &Value) -> (u16, Value) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let auth_headers = Arc::new(Mutex::new(Vec::new()));
+        let bodies_c = bodies.clone();
+        let auth_c = auth_headers.clone();
+        let handler = Arc::new(handler);
+        thread::spawn(move || {
+            let mut idx = 0usize;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let len = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                let auth = headers.lines().find_map(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("authorization:") {
+                        Some(
+                            line.split_once(':')
+                                .map(|(_, v)| v.trim().to_string())
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        None
+                    }
+                });
+                while raw.len() < header_end + len {
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let body_text = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + len)]).to_string();
+                let body_val: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                bodies_c.lock().unwrap().push(body_val.clone());
+                auth_c.lock().unwrap().push(auth);
+                let (status, payload) = handler(idx, &body_val);
+                idx += 1;
+                let payload_str = payload.to_string();
+                let reason = if status == 200 { "OK" } else { "ERR" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload_str}",
+                    payload_str.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        Self {
+            base_url: format!("http://{addr}"),
+            bodies,
+            auth_headers,
+        }
+    }
+
+    fn bodies(&self) -> Vec<Value> {
+        self.bodies.lock().unwrap().clone()
+    }
+
+    fn auth_headers(&self) -> Vec<Option<String>> {
+        self.auth_headers.lock().unwrap().clone()
+    }
 }
 
-fn hermes_client(root: &Path, spawn: std::sync::Arc<app::worker::hermes_agent::Spawner>) -> AgentClient {
+fn tool_call_resp(id: &str, name: &str, args: &str) -> (u16, Value) {
+    (
+        200,
+        serde_json::json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": id,
+                        "type": "function",
+                        "function": { "name": name, "arguments": args }
+                    }]
+                }
+            }]
+        }),
+    )
+}
+
+fn final_resp(text: &str) -> (u16, Value) {
+    (
+        200,
+        serde_json::json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": text }
+            }]
+        }),
+    )
+}
+
+fn agent_client(stub: &LlmStub, terminal: Option<Arc<TerminalRunner>>) -> AgentClient {
     AgentClient::new(AgentClientOptions {
-        python: Some(
-            PathBuf::from(&root)
-                .join(".venv/bin/python")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        root: Some(root.to_string_lossy().to_string()),
-        driver: Some("/driver.py".to_string()),
-        spawn: Some(spawn),
-        is_root: Some(std::sync::Arc::new(|| false)),
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("test-key".to_string()),
+        terminal,
+        is_root: Some(Arc::new(|| false)),
+        request_retries: Some(0),
+        retry_backoff_base_ms: Some(1),
         ..Default::default()
     })
 }
 
+fn make_terminal<F>(f: F) -> Arc<TerminalRunner>
+where
+    F: Fn(TerminalRequest) -> TerminalOutput + Send + Sync + 'static,
+{
+    Arc::new(move |req| {
+        let out = f(req);
+        Box::pin(async move { out })
+    })
+}
+
 #[laravel::test]
-async fn hermes_agent_runs_driver_with_spec_path_in_workdir(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-run");
+async fn internal_agent_sends_only_terminal_tool_and_system_prompt(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![final_resp("DONE")]);
+    let client = agent_client(&stub, None);
+    let r = client.post("do the thing", PostOptions::default()).await;
+    assert!(r.ok, "unexpected error: {}", r.snippet);
+    assert_eq!(r.snippet, "DONE");
+
+    let bodies = stub.bodies();
+    assert_eq!(bodies.len(), 1);
+    let tools = bodies[0]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["function"]["name"], "terminal");
+    assert_eq!(bodies[0]["tool_choice"], "auto");
+    assert_eq!(bodies[0]["messages"][0]["content"], AGENT_SYSTEM_PROMPT);
+    assert!(AGENT_SYSTEM_PROMPT.contains("only one tool: terminal"));
+    assert!(AGENT_SYSTEM_PROMPT.contains("Do NOT push"));
+    assert_eq!(stub.auth_headers()[0].as_deref(), Some("Bearer test-key"));
+}
+
+#[laravel::test]
+async fn internal_agent_runs_multi_turn_terminal_loop_and_returns_tail(_app: laravel::Application) {
+    let base = tmp("agent-loop");
     let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
     fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: opts.timeout_ms,
-            spec: spec.clone(),
-        });
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        let _ = fs::write(result_file, serde_json::to_string(&serde_json::json!({"ok":true,"completed":true,"failed":false,"partial":false,"interrupted":false,"finalResponse":"DONE"})).unwrap());
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
+    let long_tail = format!("{}FINAL_MARKER", "x".repeat(500));
+    let stub = LlmStub::start(vec![
+        tool_call_resp("call_1", "terminal", r#"{"command":"pwd"}"#),
+        final_resp(&long_tail),
+    ]);
+    let seen_reqs: Arc<Mutex<Vec<TerminalRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_c = seen_reqs.clone();
+    let runner = make_terminal(move |req| {
+        let wd = req.workdir.clone();
+        seen_c.lock().unwrap().push(req);
+        TerminalOutput {
+            exit_code: 0,
+            stdout: format!("{wd}\n"),
+            ..Default::default()
         }
     });
-    set_env("PR_AGENT_HERMES_API_KEY", "test-key");
-    let client = hermes_client(&root, spawn);
+    let client = agent_client(&stub, Some(runner));
     let r = client
         .post(
-            "do the thing",
+            "inspect",
             PostOptions {
                 workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
                 ..Default::default()
             },
         )
         .await;
     assert!(r.ok);
-    let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].argv[0],
-        PathBuf::from(&root)
-            .join(".venv/bin/python")
-            .to_string_lossy()
-            .to_string()
+    assert_eq!(r.snippet.chars().count(), app::worker::agent::SNIPPET_TAIL);
+    assert!(r.snippet.ends_with("FINAL_MARKER"));
+
+    let reqs = seen_reqs.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].command, "pwd");
+    assert_eq!(reqs[0].workdir, workdir.to_string_lossy().to_string());
+
+    let turn2_msgs = stub.bodies()[1]["messages"].as_array().unwrap().clone();
+    let tool_msg = turn2_msgs.last().unwrap();
+    assert_eq!(tool_msg["role"], "tool");
+    assert_eq!(tool_msg["tool_call_id"], "call_1");
+    assert!(tool_msg["content"].as_str().unwrap().contains("exit_code: 0"));
+    assert!(
+        tool_msg["content"]
+            .as_str()
+            .unwrap()
+            .contains(&workdir.to_string_lossy().to_string())
     );
-    assert_eq!(calls[0].argv[1], "/driver.py");
-    assert_eq!(calls[0].argv[2].ends_with(".spec.json"), true);
-    assert_eq!(calls[0].cwd_field().unwrap(), workdir.to_string_lossy().to_string());
-    drop(calls);
-    remove_env("PR_AGENT_HERMES_API_KEY");
 }
 
 #[laravel::test]
-async fn hermes_agent_spec_carries_workdir_cap_model_base_url_toolsets(_app: laravel::Application) {
+async fn internal_agent_real_terminal_executes_in_workdir_and_isolates_secrets(_app: laravel::Application) {
     let _env_guard = env_guard();
-    let base = tmp("hermes-spec");
+    let base = tmp("agent-real-term");
     let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
     fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv, _opts| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: None,
-            env: HashMap::new(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "test-key");
-    let client = hermes_client(&root, spawn);
-    let _ = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    let spec = &calls.lock().unwrap()[0].spec;
-    assert_eq!(
-        spec.get("workdir").and_then(|v| v.as_str()),
-        Some(workdir.to_str().unwrap())
-    );
-    assert_eq!(spec.get("maxTurns").and_then(|v| v.as_u64()), Some(100));
-    assert_eq!(
-        spec.get("baseUrl").and_then(|v| v.as_str()),
-        Some("https://9router.asepharyana.my.id/v1")
-    );
-    assert_eq!(spec.get("model").and_then(|v| v.as_str()), Some("claude-sonnet-5-5"));
-    let toolsets: Vec<&str> = spec
-        .get("toolsets")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect())
-        .unwrap_or_default();
-    assert_eq!(toolsets, vec!["terminal", "file"]);
-    assert_eq!(
-        spec.get("installRoot").and_then(|v| v.as_str()),
-        Some(root.to_str().unwrap())
-    );
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
 
-#[laravel::test]
-async fn hermes_agent_credential_in_env_never_argv_or_spec(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-cred");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "«redacted:sk-…»");
-    let client = hermes_client(&root, spawn);
-    let _ = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    let call = &calls.lock().unwrap()[0];
-    assert!(!call.argv.join(" ").contains("«redacted:sk-…»"));
-    assert!(!serde_json::to_string(&call.spec).unwrap().contains("«redacted:sk-…»"));
-    assert_eq!(
-        call.env.get("PR_AGENT_HERMES_API_KEY"),
-        Some(&"«redacted:sk-…»".to_string())
-    );
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_notification_creds_removed_from_child_env(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-notify");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    set_env("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/live/secret");
-    let client = hermes_client(&root, spawn);
-    let _ = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    let env = &calls.lock().unwrap()[0].env;
-    for key in app::worker::hermes_agent::NOTIFY_ENV_VARS {
-        assert!(env.get(key).is_none(), "{key} should be removed");
+    set_env("PR_AGENT_AGENT_API_KEY", "secret-agent-key");
+    set_env("PR_AGENT_HERMES_API_KEY", "secret-hermes-key");
+    set_env("OMNIROUTE_API_KEY", "secret-omni");
+    set_env("OPENAI_API_KEY", "secret-openai");
+    set_env("GH_TOKEN", "ghp_secret");
+    set_env("GITHUB_WEBHOOK_SECRET", "wh_secret");
+    set_env("PR_AGENT_KEY_PATH", "/tmp/secret.pem");
+    for key in NOTIFY_ENV_VARS {
+        set_env(key, "https://discord.example/hook");
     }
-    remove_env("PR_AGENT_HERMES_API_KEY");
-    remove_env("DISCORD_WEBHOOK_URL");
-}
 
-#[laravel::test]
-async fn hermes_agent_child_gets_non_interactive_env(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-env");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    let _ = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    let env = &calls.lock().unwrap()[0].env;
-    assert_eq!(env.get("CI"), Some(&"1".to_string()));
-    assert_eq!(env.get("NO_COLOR"), Some(&"1".to_string()));
-    assert_eq!(env.get("TERM"), Some(&"dumb".to_string()));
-    assert_eq!(env.get("SHELL"), Some(&"/bin/sh".to_string()));
-    let home = env.get("HERMES_HOME").unwrap();
-    assert!(home.contains("hermes"));
-    assert!(!home.starts_with(workdir.to_str().unwrap()));
-    assert!(home.starts_with(base.as_str()));
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_refuses_to_run_as_root(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-root");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |_argv, _opts| {
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: vec![],
-            cwd: None,
-            env: HashMap::new(),
-            timeout_ms: None,
-            spec: serde_json::json!({}),
-        });
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
+    let stub = LlmStub::start(vec![
+        tool_call_resp("c1", "terminal", r#"{"command":"echo ok > out.txt && env"}"#),
+        final_resp("checked"),
+    ]);
     let client = AgentClient::new(AgentClientOptions {
-        spawn: Some(spawn),
-        root: Some(root.to_string_lossy().to_string()),
-        python: Some(
-            PathBuf::from(&root)
-                .join(".venv/bin/python")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        driver: Some("/driver.py".to_string()),
-        is_root: Some(std::sync::Arc::new(|| true)),
+        base_url: Some(stub.base_url.clone()),
+        is_root: Some(Arc::new(|| false)),
+        request_retries: Some(0),
         ..Default::default()
     });
     let r = client
         .post(
-            "p",
+            "run env",
             PostOptions {
                 workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
                 ..Default::default()
             },
         )
         .await;
+
+    remove_env("PR_AGENT_AGENT_API_KEY");
+    remove_env("PR_AGENT_HERMES_API_KEY");
+    remove_env("OMNIROUTE_API_KEY");
+    remove_env("OPENAI_API_KEY");
+    remove_env("GH_TOKEN");
+    remove_env("GITHUB_WEBHOOK_SECRET");
+    remove_env("PR_AGENT_KEY_PATH");
+    for key in NOTIFY_ENV_VARS {
+        remove_env(key);
+    }
+
+    assert!(r.ok, "unexpected failure: {}", r.snippet);
+    assert_eq!(fs::read_to_string(workdir.join("out.txt")).unwrap().trim(), "ok");
+    let tool_out = stub.bodies()[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(tool_out.contains("CI=1"));
+    assert!(tool_out.contains("NO_COLOR=1"));
+    assert!(tool_out.contains("TERM=dumb"));
+    assert!(tool_out.contains("SHELL=/bin/sh"));
+    for leaked in [
+        "secret-agent-key",
+        "secret-hermes-key",
+        "secret-omni",
+        "secret-openai",
+        "ghp_secret",
+        "wh_secret",
+        "/tmp/secret.pem",
+        "discord.example",
+    ] {
+        assert!(!tool_out.contains(leaked), "leaked secret {leaked} into child env");
+    }
+}
+
+#[laravel::test]
+async fn internal_agent_unknown_tool_and_bad_json_return_tool_error(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![
+        (
+            200,
+            serde_json::json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [
+                            { "id": "bad_tool", "type": "function", "function": { "name": "file", "arguments": "{}" } },
+                            { "id": "bad_json", "type": "function", "function": { "name": "terminal", "arguments": "{oops" } }
+                        ]
+                    }
+                }]
+            }),
+        ),
+        final_resp("recovered"),
+    ]);
+    let client = agent_client(&stub, None);
+    let r = client.post("test", PostOptions::default()).await;
+    assert!(r.ok);
+    assert_eq!(r.snippet, "recovered");
+    let msgs = stub.bodies()[1]["messages"].as_array().unwrap().clone();
+    let e1 = msgs[msgs.len() - 2]["content"].as_str().unwrap();
+    let e2 = msgs[msgs.len() - 1]["content"].as_str().unwrap();
+    assert!(e1.contains("unknown tool `file`"));
+    assert!(e2.contains("invalid JSON arguments"));
+}
+
+#[laravel::test]
+async fn internal_agent_refuses_to_run_as_root(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![final_resp("should not happen")]);
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("k".to_string()),
+        is_root: Some(Arc::new(|| true)),
+        ..Default::default()
+    });
+    let r = client.post("do it", PostOptions::default()).await;
     assert!(!r.ok);
-    assert!(r.snippet.contains("[INFRA]"));
+    assert!(is_infra(&r.snippet));
     assert!(r.snippet.contains("must not run as root"));
-    assert!(calls.lock().unwrap().is_empty());
-    remove_env("PR_AGENT_HERMES_API_KEY");
+    assert!(stub.bodies().is_empty());
 }
 
 #[laravel::test]
-async fn hermes_agent_bad_hermes_root_names_path(_app: laravel::Application) {
+async fn internal_agent_missing_credential_is_permanent_infra(_app: laravel::Application) {
     let _env_guard = env_guard();
-    let workdir = tmp("hermes-badroot-wd");
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    set_env("PR_AGENT_HERMES_ROOT", "/nonexistent/hermes");
+    remove_env("PR_AGENT_AGENT_API_KEY");
+    remove_env("PR_AGENT_HERMES_API_KEY");
+    let stub = LlmStub::start(vec![]);
     let client = AgentClient::new(AgentClientOptions {
-        is_root: Some(std::sync::Arc::new(|| false)),
+        base_url: Some(stub.base_url.clone()),
+        is_root: Some(Arc::new(|| false)),
         ..Default::default()
     });
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
+    let r = client.post("do it", PostOptions::default()).await;
     assert!(!r.ok);
-    assert!(r.snippet.contains("[INFRA]"));
-    assert!(r.snippet.contains("/nonexistent/hermes"));
-    assert!(r.snippet.contains("run_agent.py"));
-    remove_env("PR_AGENT_HERMES_ROOT");
-    remove_env("PR_AGENT_HERMES_API_KEY");
+    assert!(is_infra(&r.snippet));
+    assert!(!is_transient_infra(&r.snippet));
+    assert!(r.snippet.contains("no agent credential"));
 }
 
 #[laravel::test]
-async fn hermes_agent_missing_credential_is_infra(_app: laravel::Application) {
+async fn internal_agent_falls_back_to_legacy_hermes_api_key(_app: laravel::Application) {
     let _env_guard = env_guard();
-    let workdir = tmp("hermes-nokey-wd");
-    remove_env("PR_AGENT_HERMES_API_KEY");
+    remove_env("PR_AGENT_AGENT_API_KEY");
+    set_env("PR_AGENT_HERMES_API_KEY", "legacy-key");
+    let stub = LlmStub::start(vec![final_resp("ok")]);
     let client = AgentClient::new(AgentClientOptions {
-        root: Some(hermes_root().to_string_lossy().to_string()),
-        python: Some(hermes_root().join(".venv/bin/python").to_string_lossy().to_string()),
-        driver: Some("/driver.py".to_string()),
-        is_root: Some(std::sync::Arc::new(|| false)),
+        base_url: Some(stub.base_url.clone()),
+        is_root: Some(Arc::new(|| false)),
         ..Default::default()
     });
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert!(!r.ok);
-    assert!(r.snippet.contains("[INFRA]"));
-    assert!(r.snippet.contains("pr_agent_hermes_api_key"));
+    let r = client.post("do it", PostOptions::default()).await;
+    remove_env("PR_AGENT_HERMES_API_KEY");
+    assert!(r.ok);
+    assert_eq!(stub.auth_headers()[0].as_deref(), Some("Bearer legacy-key"));
 }
 
 #[laravel::test]
-async fn hermes_agent_rejected_credential_is_permanent_infra(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-auth");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    set_env("PR_AGENT_HERMES_API_KEY", "stale");
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn2 = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(
-                &serde_json::json!({"ok":true,"completed":false,"failed":true,"failureReason":"auth"}),
-            )
-            .unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
+async fn internal_agent_401_is_permanent_infra_without_retry(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![(
+        401,
+        serde_json::json!({ "error": { "message": "unauthorized" } }),
+    )]);
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("bad-key".to_string()),
+        is_root: Some(Arc::new(|| false)),
+        request_retries: Some(3),
+        retry_backoff_base_ms: Some(1),
+        ..Default::default()
     });
-    let client = hermes_client(&root, spawn2);
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
+    let r = client.post("do it", PostOptions::default()).await;
     assert!(!r.ok);
+    assert!(is_infra(&r.snippet));
+    assert!(!is_transient_infra(&r.snippet));
     assert!(r.snippet.contains("not authenticated"));
-    assert!(r.snippet.contains("pr_agent_hermes_api_key"));
-    remove_env("PR_AGENT_HERMES_API_KEY");
+    assert_eq!(stub.bodies().len(), 1);
 }
 
 #[laravel::test]
-async fn hermes_agent_capped_turn_is_failure_even_exit_zero(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-cap");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let spawn = make_spawner(move |argv, _opts| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        let _ = fs::write(result_file, serde_json::to_string(&serde_json::json!({"ok":true,"completed":false,"turnExitReason":"max_iterations_reached(100/100)","finalResponse":"I ran out of turns."})).unwrap());
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert!(!r.ok);
-    assert!(r.snippet.contains("[INFRA]"));
-    assert!(r.snippet.contains("turn budget"));
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_timeout_is_infra_naming_budget(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-timeout");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let spawn = make_spawner(move |_argv, opts| {
-        assert_eq!(opts.timeout_ms, Some(42 * 1000));
-        app::worker::proc::ProcResult {
-            code: 124,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: true,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
+async fn internal_agent_retries_transient_503_and_succeeds(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![
+        (503, serde_json::json!({ "error": { "message": "upstream busy" } })),
+        final_resp("after retry"),
+    ]);
     let client = AgentClient::new(AgentClientOptions {
-        spawn: Some(spawn),
-        root: Some(root.to_string_lossy().to_string()),
-        python: Some(
-            PathBuf::from(&root)
-                .join(".venv/bin/python")
-                .to_string_lossy()
-                .to_string(),
-        ),
-        driver: Some("/driver.py".to_string()),
-        timeout_sec: Some(42),
-        is_root: Some(std::sync::Arc::new(|| false)),
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("k".to_string()),
+        is_root: Some(Arc::new(|| false)),
+        request_retries: Some(2),
+        retry_backoff_base_ms: Some(1),
         ..Default::default()
     });
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert!(!r.ok);
-    assert!(r.snippet.contains("[INFRA]"));
-    assert!(r.snippet.contains("timed out after 42s"));
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_driver_wrote_no_result_is_infra(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-noresult");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let spawn = make_spawner(move |_argv, _opts| app::worker::proc::ProcResult {
-        code: 1,
-        stdout: String::new(),
-        stderr: "Traceback: ModuleNotFoundError: run_agent".to_string(),
-        exited_due_to_timeout: false,
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert!(!r.ok);
-    assert!(r.snippet.contains("[INFRA]"));
-    assert!(r.snippet.contains("ModuleNotFoundError"));
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_successful_turn_returns_closing_words(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-ok");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    // need spawn that writes result
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn2 = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(
-                &serde_json::json!({"ok":true,"completed":true,"finalResponse":"Rewrote the lockfile and committed."}),
-            )
-            .unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn2);
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
+    let r = client.post("do it", PostOptions::default()).await;
     assert!(r.ok);
-    assert!(r.snippet.contains("Rewrote the lockfile"));
-    remove_env("PR_AGENT_HERMES_API_KEY");
+    assert_eq!(r.snippet, "after retry");
+    assert_eq!(stub.bodies().len(), 2);
 }
 
 #[laravel::test]
-async fn hermes_agent_run_sync_uses_sync_timeout(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-sync");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: opts.timeout_ms,
-            spec: spec.clone(),
-        });
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    let _ = client
-        .run_sync(&workdir.to_string_lossy(), "p", "sync_1", "o/r", false)
-        .await;
-    assert_eq!(
-        calls.lock().unwrap()[0].timeout_ms,
-        Some(app::worker::hermes_agent::SYNC_AGENT_TIMEOUT * 1000)
-    );
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_venv_interpreter_discovered(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-venv");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv, _opts| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: None,
-            env: HashMap::new(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    // No explicit python -> client discovers .venv/bin/python in root.
-    let client = AgentClient::new(AgentClientOptions {
-        spawn: Some(spawn),
-        root: Some(root.to_string_lossy().to_string()),
-        driver: Some("/driver.py".to_string()),
-        is_root: Some(std::sync::Arc::new(|| false)),
+async fn internal_agent_max_turns_cap_is_budget_exhaustion(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![
+        tool_call_resp("c1", "terminal", r#"{"command":"echo 1"}"#),
+        tool_call_resp("c2", "terminal", r#"{"command":"echo 2"}"#),
+    ]);
+    let runner = make_terminal(|_| TerminalOutput {
+        exit_code: 0,
+        stdout: "ok".to_string(),
         ..Default::default()
     });
-    let _ = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert_eq!(
-        calls.lock().unwrap()[0].argv[0],
-        PathBuf::from(&root)
-            .join(".venv/bin/python")
-            .to_string_lossy()
-            .to_string()
-    );
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_hermes_home_removed_after_success(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-home");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        // provision the home like Hermes does
-        let home = opts.env.as_ref().unwrap().get("HERMES_HOME").unwrap();
-        fs::create_dir_all(std::path::Path::new(home).join("tools/python")).unwrap();
-        let _ = fs::write(std::path::Path::new(home).join("tools/python/marker"), "provisioned");
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("k".to_string()),
+        terminal: Some(runner),
+        is_root: Some(Arc::new(|| false)),
+        max_turns: Some(2),
+        request_retries: Some(0),
+        ..Default::default()
     });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert!(r.ok);
-    let binding = calls.lock().unwrap();
-    let home = binding[0].env.get("HERMES_HOME").unwrap();
-    assert!(!std::path::Path::new(home).exists());
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_hermes_home_removed_after_timeout(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-hometo");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let home = opts.env.as_ref().unwrap().get("HERMES_HOME").unwrap();
-        fs::create_dir_all(std::path::Path::new(home).join("cache")).unwrap();
-        app::worker::proc::ProcResult {
-            code: 124,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: true,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    let r = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
+    let r = client.post("loop", PostOptions::default()).await;
     assert!(!r.ok);
-    assert!(r.snippet.contains("timed out"));
-    let binding = calls.lock().unwrap();
-    let home = binding[0].env.get("HERMES_HOME").unwrap();
-    assert!(!std::path::Path::new(home).exists());
-    remove_env("PR_AGENT_HERMES_API_KEY");
+    assert!(is_budget_exhaustion(&r.snippet), "snippet: {}", r.snippet);
+    assert!(r.snippet.contains("reached its 2-turn budget"));
 }
 
 #[laravel::test]
-async fn hermes_agent_prompt_written_beside_workdir_never_inside(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    // post is async; use block_on via a small runtime
-    let base = tmp("hermes-prompt");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    // need spawn that writes result file for ok
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn2 = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
+async fn internal_agent_timeout_is_budget_exhaustion(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![tool_call_resp("c1", "terminal", r#"{"command":"sleep 5"}"#)]);
+    let runner: Arc<TerminalRunner> = Arc::new(|_req| {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            TerminalOutput::default()
+        })
+    });
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("k".to_string()),
+        terminal: Some(runner),
+        is_root: Some(Arc::new(|| false)),
+        timeout_sec: Some(1),
+        request_retries: Some(0),
+        ..Default::default()
+    });
+    let r = client.post("slow", PostOptions::default()).await;
+    assert!(!r.ok);
+    assert!(is_budget_exhaustion(&r.snippet), "snippet: {}", r.snippet);
+    assert!(r.snippet.contains("timed out after 1s"));
+}
+
+#[laravel::test]
+async fn internal_agent_truncates_large_output_and_redacts_credentials(_app: laravel::Application) {
+    let stub = LlmStub::start(vec![
+        tool_call_resp("c1", "terminal", r#"{"command":"dump"}"#),
+        final_resp("ok"),
+    ]);
+    let big = format!(
+        "HEAD https://x-access-token:ghp_secret@github.com/o/r.git {} TAIL",
+        "a".repeat(2048)
+    );
+    let runner = make_terminal(move |_| TerminalOutput {
+        exit_code: 0,
+        stdout: big.clone(),
+        ..Default::default()
+    });
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("k".to_string()),
+        terminal: Some(runner),
+        is_root: Some(Arc::new(|| false)),
+        max_output_bytes: Some(256),
+        request_retries: Some(0),
+        ..Default::default()
+    });
+    let r = client.post("dump", PostOptions::default()).await;
+    assert!(r.ok);
+    let content = stub.bodies()[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(content.contains("HEAD"));
+    assert!(content.contains("TAIL"));
+    assert!(content.contains("[truncated"));
+    assert!(content.contains("[REDACTED]@github.com"));
+    assert!(!content.contains("ghp_secret"));
+}
+
+#[laravel::test]
+async fn internal_agent_trims_old_tool_outputs_preserving_pairing(_app: laravel::Application) {
+    let stub = LlmStub::start_with_handler(|idx, _body| {
+        if idx < 11 {
+            tool_call_resp(&format!("c{idx}"), "terminal", r#"{"command":"big"}"#)
+        } else {
+            final_resp("trimmed ok")
         }
     });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn2);
-    client
+    let runner = make_terminal(|_| TerminalOutput {
+        exit_code: 0,
+        stdout: "z".repeat(400),
+        ..Default::default()
+    });
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(stub.base_url.clone()),
+        api_key: Some("k".to_string()),
+        terminal: Some(runner),
+        is_root: Some(Arc::new(|| false)),
+        max_context_bytes: Some(2500),
+        max_turns: Some(15),
+        request_retries: Some(0),
+        ..Default::default()
+    });
+    let r = client.post("many turns", PostOptions::default()).await;
+    assert!(r.ok, "unexpected failure: {}", r.snippet);
+    let final_msgs = stub.bodies().last().unwrap()["messages"].as_array().unwrap().clone();
+    let tool_msgs: Vec<&Value> = final_msgs.iter().filter(|m| m["role"] == "tool").collect();
+    assert!(
+        tool_msgs.iter().any(|m| m["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("[omitted earlier tool output:")),
+        "expected older tool outputs to be trimmed"
+    );
+    assert!(
+        !tool_msgs.last().unwrap()["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("[omitted earlier tool output:"),
+        "latest tool output must be preserved"
+    );
+    let ids: HashSet<&str> = tool_msgs.iter().filter_map(|m| m["tool_call_id"].as_str()).collect();
+    for m in &final_msgs {
+        if let Some(tcs) = m["tool_calls"].as_array() {
+            for tc in tcs {
+                assert!(ids.contains(tc["id"].as_str().unwrap()));
+            }
+        }
+    }
+}
+
+#[laravel::test]
+async fn internal_agent_prompt_audit_file_written_beside_workdir_and_skipped_without_label(_app: laravel::Application) {
+    let base = tmp("agent-audit");
+    let workdir = PathBuf::from(&base).join("wd");
+    fs::create_dir_all(&workdir).unwrap();
+    let stub = LlmStub::start(vec![final_resp("ok"), final_resp("ok"), final_resp("ok")]);
+    let client = agent_client(&stub, None);
+
+    let r1 = client
         .post(
-            "THE PROMPT",
+            "audit text",
             PostOptions {
                 workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("claude_pr_7".to_string()),
+                label: Some("agent_pr_7".to_string()),
                 ..Default::default()
             },
         )
         .await;
-    let audit = PathBuf::from(&base).join("claude_pr_7.prompt.txt");
-    assert!(audit.exists());
+    assert!(r1.ok);
+    let audit = PathBuf::from(&base).join("agent_pr_7.prompt.txt");
+    assert_eq!(fs::read_to_string(&audit).unwrap(), "audit text");
+    assert!(!workdir.join("agent_pr_7.prompt.txt").exists());
 
-    assert_eq!(fs::read_to_string(&audit).unwrap(), "THE PROMPT");
-    assert!(!PathBuf::from(&workdir).join("claude_pr_7.prompt.txt").exists());
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_trailing_separator_resolves_real_parent(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-trail");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    client
+    let r2 = client
         .post(
-            "P",
+            "trailing",
             PostOptions {
                 workdir: Some(format!("{}/", workdir.to_string_lossy())),
-                label: Some("claude_pr_8".to_string()),
+                label: Some("agent_pr_8".to_string()),
                 ..Default::default()
             },
         )
         .await;
-    assert!(PathBuf::from(&base).join("claude_pr_8.prompt.txt").exists());
+    assert!(r2.ok);
+    assert!(PathBuf::from(&base).join("agent_pr_8.prompt.txt").exists());
 
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_no_label_means_no_audit_file(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-nolabel");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn2 = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn2);
-    client
+    let r3 = client
         .post(
-            "P",
+            "no label",
             PostOptions {
                 workdir: Some(workdir.to_string_lossy().to_string()),
                 label: None,
@@ -3579,137 +3211,35 @@ async fn hermes_agent_no_label_means_no_audit_file(_app: laravel::Application) {
             },
         )
         .await;
-    assert!(!PathBuf::from(&base).join("undefined.prompt.txt").exists());
-
-    remove_env("PR_AGENT_HERMES_API_KEY");
+    assert!(r3.ok);
+    let prompt_files: Vec<_> = fs::read_dir(&base)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".prompt.txt"))
+        .collect();
+    assert_eq!(prompt_files.len(), 2);
 }
 
 #[laravel::test]
-async fn hermes_agent_system_prompt_is_no_push_boundary(_app: laravel::Application) {
-    assert_eq!(
-        app::worker::hermes_agent::AGENT_SYSTEM_PROMPT,
-        "You are an autonomous coding agent inside a git worktree. Use your terminal and file tools to complete the task. Work ONLY inside the current working directory. Do NOT push."
-    );
-}
-
-#[laravel::test]
-async fn hermes_agent_system_prompt_reaches_driver_through_spec(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-sysprompt");
+async fn internal_agent_run_sync_executes_against_workdir(_app: laravel::Application) {
+    let base = tmp("agent-sync");
     let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
     fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv, _opts| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: None,
-            env: HashMap::new(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    let client = hermes_client(&root, spawn);
-    let _ = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
+    let stub = LlmStub::start(vec![final_resp("synced")]);
+    let client = agent_client(&stub, None);
+    let r = client
+        .run_sync(
+            &workdir.to_string_lossy(),
+            "resolve conflicts",
+            "agent_sync_conflicts",
+            "owner/repo",
+            false,
         )
         .await;
-    assert_eq!(
-        calls.lock().unwrap()[0]
-            .spec
-            .get("systemMessage")
-            .and_then(|v| v.as_str()),
-        Some(app::worker::hermes_agent::AGENT_SYSTEM_PROMPT)
-    );
-    remove_env("PR_AGENT_HERMES_API_KEY");
-}
-
-#[laravel::test]
-async fn hermes_agent_search_covers_shared_install_locations(_app: laravel::Application) {
-    assert_eq!(
-        app::worker::hermes_agent::HERMES_ROOT_CANDIDATES[0],
-        "/opt/hermes/hermes-agent"
-    );
-    assert!(app::worker::hermes_agent::HERMES_ROOT_CANDIDATES.contains(&"/home/code/.hermes/hermes-agent"));
-}
-
-#[laravel::test]
-async fn hermes_agent_does_not_leak_gh_token_or_webhook_secret(_app: laravel::Application) {
-    let _env_guard = env_guard();
-    let base = tmp("hermes-leak");
-    let workdir = PathBuf::from(&base).join("wd");
-    let root = hermes_root();
-    fs::create_dir_all(&workdir).unwrap();
-    let calls: Arc<Mutex<Vec<HermeCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_c = calls.clone();
-    let spawn = make_spawner(move |argv: &[String], opts: &SpawnOptions| {
-        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
-        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
-        calls_c.lock().unwrap().push(HermeCall {
-            argv: argv.to_vec(),
-            cwd: opts.cwd.clone(),
-            env: opts.env.clone().unwrap_or_default(),
-            timeout_ms: None,
-            spec: spec.clone(),
-        });
-        let _ = fs::write(
-            result_file,
-            serde_json::to_string(&serde_json::json!({"ok":true,"completed":true})).unwrap(),
-        );
-        app::worker::proc::ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    });
-    set_env("PR_AGENT_HERMES_API_KEY", "k");
-    set_env("GH_TOKEN", "ghp-secret");
-    set_env("GITHUB_WEBHOOK_SECRET", "wh-secret");
-    let client = hermes_client(&root, spawn);
-    let _ = client
-        .post(
-            "p",
-            PostOptions {
-                workdir: Some(workdir.to_string_lossy().to_string()),
-                label: Some("pr_7".to_string()),
-                ..Default::default()
-            },
-        )
-        .await;
-    let env = &calls.lock().unwrap()[0].env;
-    assert!(env.get("GH_TOKEN").is_none());
-    assert!(env.get("GITHUB_WEBHOOK_SECRET").is_none());
-    remove_env("PR_AGENT_HERMES_API_KEY");
-    remove_env("GH_TOKEN");
-    remove_env("GITHUB_WEBHOOK_SECRET");
-}
-
-// Add cwd_field helper to HermeCall usage above — define it:
-impl HermeCall {
-    fn cwd_field(&self) -> Option<String> {
-        self.cwd.clone()
-    }
+    assert!(r.ok);
+    assert_eq!(r.snippet, "synced");
+    assert!(SYNC_AGENT_TIMEOUT == 3600);
+    assert!(PathBuf::from(&base).join("agent_sync_conflicts.prompt.txt").exists());
 }
 
 // ── Discord ─────────────────────────────────────────────────────────────────

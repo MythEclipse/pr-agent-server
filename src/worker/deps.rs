@@ -6,10 +6,100 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 
+use super::agent::{
+    AgentClient, AgentClientOptions, AgentTraceSink, TraceFinish, TraceProgress, TraceStart, TraceStep,
+};
+use crate::services::agent_history::{self, AgentProgress, FinishAgentRun, NewAgentStep, StartAgentRun};
+
+struct PostgresAgentTraceSink;
+
+impl AgentTraceSink for PostgresAgentTraceSink {
+    fn start(&self, info: TraceStart) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<i64>> + Send + '_>> {
+        Box::pin(async move {
+            agent_history::start_run(StartAgentRun {
+                label: &info.label,
+                kind: agent_history::kind_from_label(&info.label),
+                repo: info.repo.as_deref(),
+                pr: info.pr,
+                model: &info.model,
+                tool_name: super::agent::TOOL_NAME,
+                max_turns: info.max_turns as i32,
+                prompt: &info.prompt,
+            })
+            .await
+        })
+    }
+
+    fn record_step(
+        &self,
+        run_id: i64,
+        step: TraceStep,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            agent_history::append_step(NewAgentStep {
+                run_id,
+                seq: step.seq,
+                turn: step.turn,
+                step_type: &step.step_type,
+                tool_call_id: step.tool_call_id.as_deref(),
+                tool_name: step.tool_name.as_deref(),
+                command: step.command.as_deref(),
+                content: step.content.as_deref(),
+                exit_code: step.exit_code,
+                timed_out: step.timed_out,
+                truncated_bytes: step.truncated_bytes,
+                duration_ms: step.duration_ms,
+                prompt_tokens: step.prompt_tokens,
+                completion_tokens: step.completion_tokens,
+            })
+            .await;
+        })
+    }
+
+    fn update_progress(
+        &self,
+        run_id: i64,
+        progress: TraceProgress,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            agent_history::update_progress(AgentProgress {
+                run_id,
+                turns_used: progress.turns_used,
+                tool_calls_count: progress.tool_calls_count,
+                served_model: progress.served_model.as_deref(),
+                prompt_tokens: progress.prompt_tokens,
+                completion_tokens: progress.completion_tokens,
+                total_tokens: progress.total_tokens,
+            })
+            .await;
+        })
+    }
+
+    fn finish(
+        &self,
+        run_id: i64,
+        finish: TraceFinish,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            agent_history::finish_run(FinishAgentRun {
+                run_id,
+                status: &finish.status,
+                turns_used: finish.turns_used,
+                tool_calls_count: finish.tool_calls_count,
+                served_model: finish.served_model.as_deref(),
+                prompt_tokens: finish.prompt_tokens,
+                completion_tokens: finish.completion_tokens,
+                total_tokens: finish.total_tokens,
+                final_response: finish.final_response.as_deref(),
+                error: finish.error.as_deref(),
+            })
+            .await;
+        })
+    }
+}
 use super::discord;
 use super::git::{self, GitResult};
 use super::github::GitHubApi;
-use super::hermes_agent::AgentClient;
 use super::lock::{self, WorkerLock};
 use super::proc::{SpawnOptions, spawn_sync_compat};
 use super::report::Report;
@@ -256,7 +346,10 @@ impl WorkerDeps {
         let api = Arc::new(GitHubApi::new(&app_id, &private_key_pem));
         Ok(Self {
             api,
-            agent: Arc::new(AgentClient::default()),
+            agent: Arc::new(AgentClient::new(AgentClientOptions {
+                trace: Some(Arc::new(PostgresAgentTraceSink)),
+                ..Default::default()
+            })),
             report,
             dry,
             webhook_secret,

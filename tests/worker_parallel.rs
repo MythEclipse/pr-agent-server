@@ -1,14 +1,15 @@
 use std::fs;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::worker::hermes_agent::{AgentClient, AgentClientOptions, PostOptions};
-use app::worker::proc::{ProcResult, SpawnOptions};
+use app::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
 use app::worker::report::Report;
 use app::worker::state::{load_fix_state, save_fix_state_entry};
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn unique_temp_dir(name: &str) -> std::path::PathBuf {
     let stamp = SystemTime::now()
@@ -58,14 +59,9 @@ async fn fix_state_entry_merges_concurrent_prs_without_lost_updates() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
-async fn hermes_client_runs_concurrently_and_enforces_max_concurrency() {
-    // Only set if absent so we don't fight other tests in this binary.
-    if std::env::var("PR_AGENT_HERMES_API_KEY").unwrap_or_default().is_empty() {
-        unsafe { std::env::set_var("PR_AGENT_HERMES_API_KEY", "test-key") };
-    }
-
-    let dir = unique_temp_dir("hermes");
+#[laravel::test]
+async fn agent_client_runs_concurrently_and_enforces_max_concurrency(_app: laravel::Application) {
+    let dir = unique_temp_dir("agent");
     let workdir = dir.join("work");
     fs::create_dir_all(&workdir).expect("create workdir");
     let workdir_str = workdir.to_string_lossy().to_string();
@@ -75,40 +71,67 @@ async fn hermes_client_runs_concurrently_and_enforces_max_concurrency() {
     let in_flight_c = in_flight.clone();
     let peak_c = peak.clone();
 
-    let spawn: Arc<dyn Fn(&[String], &SpawnOptions) -> ProcResult + Send + Sync> =
-        Arc::new(move |argv: &[String], _opts: &SpawnOptions| {
-            let now = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
-            peak_c.fetch_max(now, Ordering::SeqCst);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
+    let addr = listener.local_addr().expect("local addr");
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let in_flight = in_flight_c.clone();
+            let peak = peak_c.clone();
+            thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let len = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + len {
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                }
 
-            let spec_path = Path::new(argv.get(2).map(String::as_str).unwrap_or(""));
-            let result_path = fs::read_to_string(spec_path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .and_then(|v| v.get("resultFile").and_then(|r| r.as_str()).map(str::to_string))
-                .expect("resultFile in spec");
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(80));
+                in_flight.fetch_sub(1, Ordering::SeqCst);
 
-            std::thread::sleep(Duration::from_millis(80));
-
-            let body = json!({
-                "ok": true,
-                "completed": true,
-                "finalResponse": "ok"
+                let payload = json!({
+                    "choices": [{ "finish_reason": "stop", "message": { "role": "assistant", "content": "ok" } }]
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
             });
-            fs::write(&result_path, body.to_string()).expect("write result file");
-
-            in_flight_c.fetch_sub(1, Ordering::SeqCst);
-            ProcResult {
-                code: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-                exited_due_to_timeout: false,
-            }
-        });
+        }
+    });
 
     let client = Arc::new(AgentClient::new(AgentClientOptions {
-        python: Some("/bin/true".to_string()),
-        root: Some(dir.to_string_lossy().to_string()),
-        spawn: Some(spawn),
+        base_url: Some(format!("http://{addr}")),
+        api_key: Some("test-key".to_string()),
         is_root: Some(Arc::new(|| false)),
         max_concurrency: Some(2),
         ..Default::default()
@@ -118,7 +141,7 @@ async fn hermes_client_runs_concurrently_and_enforces_max_concurrency() {
     for _ in 0..4 {
         let client = client.clone();
         let workdir_str = workdir_str.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(laravel::task::spawn(async move {
             client
                 .post(
                     "fix it",
@@ -126,7 +149,7 @@ async fn hermes_client_runs_concurrently_and_enforces_max_concurrency() {
                         workdir: Some(workdir_str),
                         label: Some("same_label".to_string()),
                         timeout_sec: Some(10),
-                        session_id: None,
+                        ..Default::default()
                     },
                 )
                 .await
@@ -134,12 +157,12 @@ async fn hermes_client_runs_concurrently_and_enforces_max_concurrency() {
     }
 
     for handle in handles {
-        let res = handle.await.expect("join hermes call");
+        let res = handle.await.expect("join agent call");
         assert!(res.ok, "unexpected failure: {}", res.snippet);
     }
 
     let observed_peak = peak.load(Ordering::SeqCst);
-    assert_eq!(observed_peak, 2, "must run 2 Hermes calls concurrently and cap at 2");
+    assert_eq!(observed_peak, 2, "must run 2 agent calls concurrently and cap at 2");
 
     let _ = fs::remove_dir_all(&dir);
 }

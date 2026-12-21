@@ -1,0 +1,1195 @@
+use std::collections::HashMap;
+use std::fs;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use laravel::http::client::Client as HttpClient;
+use laravel::process::{OutputKind, Process, ProcessTimedOut};
+use regex::Regex;
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+
+use crate::services::llm::{ToolCall, ToolChatError, ToolChatRequest, chat_completion_with_tools};
+use crate::worker::git::redact_credentials;
+
+pub const DEFAULT_AGENT_BASE_URL: &str = "https://9router.asepharyana.my.id/v1";
+pub const DEFAULT_AGENT_MODEL: &str = "claude-sonnet-5-5";
+pub const AI_FIX_MAX_TURNS: u64 = 100;
+pub const SYNC_AGENT_TIMEOUT: u64 = 3600;
+pub const AI_FIX_TIMEOUT: u64 = 1800;
+pub const DEFAULT_AGENT_CONCURRENCY: usize = 4;
+pub const DEFAULT_CMD_TIMEOUT_SEC: u64 = 180;
+pub const MAX_CMD_TIMEOUT_SEC: u64 = 600;
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 400 * 1024;
+pub const DEFAULT_REQUEST_RETRIES: usize = 2;
+pub const DEFAULT_RETRY_BACKOFF_MS: u64 = 1000;
+pub const SNIPPET_TAIL: usize = 400;
+pub const TOOL_NAME: &str = "terminal";
+
+const DETAIL_HEAD: usize = 300;
+const CMD_PREVIEW_CHARS: usize = 160;
+const KEEP_RECENT_TOOL_MESSAGES: usize = 8;
+const PER_REQUEST_TIMEOUT_SEC: u64 = 300;
+
+pub const NOTIFY_ENV_VARS: [&str; 3] = [
+    "DISCORD_WEBHOOK_URL",
+    "DISCORD_ALERT_WEBHOOK_URL",
+    "PR_AGENT_NOTIFY_URL",
+];
+
+const SECRET_ENV_VARS: [&str; 12] = [
+    "PR_AGENT_AGENT_API_KEY",
+    "PR_AGENT_HERMES_API_KEY",
+    "OMNIROUTE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GITHUB_WEBHOOK_SECRET",
+    "PR_AGENT_WEBHOOK_SECRET",
+    "PR_AGENT_KEY_PATH",
+    "PRIVATE_KEY_PATH",
+    "DATABASE_URL",
+];
+
+/// System boundary telling the agent it only has a stateless `terminal` tool and must not push.
+pub const AGENT_SYSTEM_PROMPT: &str = "You are an autonomous coding agent inside a git worktree. You have only one tool: terminal (a stateless /bin/sh -c command starting in the worktree root on every call). Use it to inspect files, make minimal edits (e.g. heredocs), run git commands and checks, and commit your work. Work ONLY inside the current working directory. Do NOT push.";
+
+const ALLOWED_INHERITED_ENV: [&str; 16] = [
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "NVM_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct PostOptions {
+    pub workdir: Option<String>,
+    pub label: Option<String>,
+    pub repo: Option<String>,
+    pub pr: Option<i32>,
+    pub timeout_sec: Option<u64>,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AgentRuntimeSummary {
+    pub mode: &'static str,
+    pub tools: Vec<&'static str>,
+    pub model: String,
+    pub base_url: String,
+    pub max_turns: u64,
+    pub ai_fix_timeout_sec: u64,
+    pub sync_timeout_sec: u64,
+    pub cmd_timeout_sec: u64,
+    pub max_output_bytes: usize,
+    pub max_context_bytes: usize,
+    pub max_concurrency: usize,
+    pub credential_configured: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraceStart {
+    pub label: String,
+    pub repo: Option<String>,
+    pub pr: Option<i32>,
+    pub model: String,
+    pub max_turns: u64,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraceStep {
+    pub seq: i32,
+    pub turn: i32,
+    pub step_type: String,
+    pub tool_call_id: Option<String>,
+    pub tool_name: Option<String>,
+    pub command: Option<String>,
+    pub content: Option<String>,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub truncated_bytes: i32,
+    pub duration_ms: Option<i32>,
+    pub prompt_tokens: Option<i32>,
+    pub completion_tokens: Option<i32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraceProgress {
+    pub turns_used: i32,
+    pub tool_calls_count: i32,
+    pub served_model: Option<String>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraceFinish {
+    pub status: String,
+    pub turns_used: i32,
+    pub tool_calls_count: i32,
+    pub served_model: Option<String>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+    pub final_response: Option<String>,
+    pub error: Option<String>,
+}
+
+pub trait AgentTraceSink: Send + Sync {
+    fn start(&self, info: TraceStart) -> Pin<Box<dyn Future<Output = Option<i64>> + Send + '_>>;
+    fn record_step(&self, run_id: i64, step: TraceStep) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    fn update_progress(&self, run_id: i64, progress: TraceProgress) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    fn finish(&self, run_id: i64, finish: TraceFinish) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct PostResult {
+    pub ok: bool,
+    pub snippet: String,
+}
+
+impl PostResult {
+    fn err(snippet: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            snippet: snippet.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TerminalRequest {
+    pub command: String,
+    pub workdir: String,
+    pub env: HashMap<String, String>,
+    pub timeout_sec: u64,
+    pub max_output_bytes: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TerminalOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub truncated_bytes: usize,
+}
+
+pub type TerminalRunner = dyn Fn(TerminalRequest) -> Pin<Box<dyn Future<Output = TerminalOutput> + Send>> + Send + Sync;
+pub type RootCheck = dyn Fn() -> bool + Send + Sync;
+
+#[derive(Default)]
+pub struct AgentClientOptions {
+    pub terminal: Option<Arc<TerminalRunner>>,
+    pub timeout_sec: Option<u64>,
+    pub cmd_timeout_sec: Option<u64>,
+    pub max_output_bytes: Option<usize>,
+    pub max_context_bytes: Option<usize>,
+    pub max_turns: Option<u64>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub is_root: Option<Arc<RootCheck>>,
+    pub max_concurrency: Option<usize>,
+    pub request_retries: Option<usize>,
+    pub retry_backoff_base_ms: Option<u64>,
+    pub trace: Option<Arc<dyn AgentTraceSink>>,
+}
+
+pub struct AgentClient {
+    http: HttpClient,
+    terminal: Option<Arc<TerminalRunner>>,
+    timeout_sec: u64,
+    cmd_timeout_sec: u64,
+    max_output_bytes: usize,
+    max_context_bytes: usize,
+    max_turns: u64,
+    model: String,
+    base_url: String,
+    api_key: Option<String>,
+    is_root: Arc<RootCheck>,
+    semaphore: Arc<Semaphore>,
+    request_retries: usize,
+    retry_backoff_base_ms: u64,
+    trace: Option<Arc<dyn AgentTraceSink>>,
+}
+
+impl Default for AgentClient {
+    fn default() -> Self {
+        Self::new(AgentClientOptions::default())
+    }
+}
+
+pub fn terminal_tool_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": TOOL_NAME,
+            "description": "Execute a shell command in the repository worktree using /bin/sh -c. Stdin is closed. Each call starts fresh in the worktree root (working directory does not persist across calls). Use this single tool to inspect files, edit files, run git commands, and run tests/builds.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command to execute via /bin/sh -c."
+                    },
+                    "timeout_sec": {
+                        "type": "integer",
+                        "description": "Optional timeout in seconds for this command (clamped to server limit and remaining turn budget)."
+                    }
+                },
+                "required": ["command"]
+            }
+        }
+    })
+}
+
+fn env_nonempty(keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
+}
+
+fn env_usize(keys: &[&str], default: usize) -> usize {
+    keys.iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+        })
+        .unwrap_or(default)
+}
+
+fn env_u64(keys: &[&str], default: u64) -> u64 {
+    keys.iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|&n| n > 0)
+        })
+        .unwrap_or(default)
+}
+
+pub fn runtime_summary() -> AgentRuntimeSummary {
+    let base_url = env_nonempty(&["PR_AGENT_AGENT_BASE_URL", "PR_AGENT_HERMES_BASE_URL", "OPENAI_API_BASE"])
+        .unwrap_or_else(|| DEFAULT_AGENT_BASE_URL.to_string());
+    let model = env_nonempty(&["PR_AGENT_AGENT_MODEL", "PR_AGENT_HERMES_MODEL", "PR_AGENT_MODEL"])
+        .unwrap_or_else(|| DEFAULT_AGENT_MODEL.to_string());
+    let max_concurrency = env_usize(
+        &["PR_AGENT_AGENT_CONCURRENCY", "PR_AGENT_HERMES_CONCURRENCY"],
+        DEFAULT_AGENT_CONCURRENCY,
+    );
+    let cmd_timeout_sec =
+        env_u64(&["PR_AGENT_AGENT_CMD_TIMEOUT_SEC"], DEFAULT_CMD_TIMEOUT_SEC).min(MAX_CMD_TIMEOUT_SEC);
+    AgentRuntimeSummary {
+        mode: "internal",
+        tools: vec![TOOL_NAME],
+        model,
+        base_url: redact_credentials(&base_url),
+        max_turns: AI_FIX_MAX_TURNS,
+        ai_fix_timeout_sec: AI_FIX_TIMEOUT,
+        sync_timeout_sec: SYNC_AGENT_TIMEOUT,
+        cmd_timeout_sec,
+        max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+        max_context_bytes: DEFAULT_MAX_CONTEXT_BYTES,
+        max_concurrency,
+        credential_configured: env_nonempty(&["PR_AGENT_AGENT_API_KEY", "PR_AGENT_HERMES_API_KEY"]).is_some(),
+    }
+}
+
+impl AgentClient {
+    pub fn new(opts: AgentClientOptions) -> Self {
+        let max_concurrency = opts.max_concurrency.filter(|&n| n > 0).unwrap_or_else(|| {
+            env_usize(
+                &["PR_AGENT_AGENT_CONCURRENCY", "PR_AGENT_HERMES_CONCURRENCY"],
+                DEFAULT_AGENT_CONCURRENCY,
+            )
+        });
+        let cmd_timeout_sec = opts
+            .cmd_timeout_sec
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| env_u64(&["PR_AGENT_AGENT_CMD_TIMEOUT_SEC"], DEFAULT_CMD_TIMEOUT_SEC))
+            .min(MAX_CMD_TIMEOUT_SEC);
+        Self {
+            http: HttpClient::new(),
+            terminal: opts.terminal,
+            timeout_sec: opts.timeout_sec.unwrap_or(SYNC_AGENT_TIMEOUT),
+            cmd_timeout_sec,
+            max_output_bytes: opts
+                .max_output_bytes
+                .filter(|&n| n > 0)
+                .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES),
+            max_context_bytes: opts
+                .max_context_bytes
+                .filter(|&n| n > 0)
+                .unwrap_or(DEFAULT_MAX_CONTEXT_BYTES),
+            max_turns: opts.max_turns.unwrap_or(AI_FIX_MAX_TURNS),
+            model: opts
+                .model
+                .or_else(|| env_nonempty(&["PR_AGENT_AGENT_MODEL", "PR_AGENT_HERMES_MODEL", "PR_AGENT_MODEL"]))
+                .unwrap_or_else(|| DEFAULT_AGENT_MODEL.to_string()),
+            base_url: opts
+                .base_url
+                .or_else(|| env_nonempty(&["PR_AGENT_AGENT_BASE_URL", "PR_AGENT_HERMES_BASE_URL", "OPENAI_API_BASE"]))
+                .unwrap_or_else(|| DEFAULT_AGENT_BASE_URL.to_string()),
+            api_key: opts.api_key,
+            is_root: opts.is_root.unwrap_or_else(|| Arc::new(default_is_root)),
+            semaphore: Arc::new(Semaphore::new(max_concurrency)),
+            request_retries: opts.request_retries.unwrap_or(DEFAULT_REQUEST_RETRIES),
+            retry_backoff_base_ms: opts.retry_backoff_base_ms.unwrap_or(DEFAULT_RETRY_BACKOFF_MS),
+            trace: opts.trace,
+        }
+    }
+
+    /// Upstream-sync entry point: the same agent loop run with the sync budget.
+    pub async fn run_sync(&self, workdir: &str, prompt: &str, label: &str, fork: &str, _dry: bool) -> PostResult {
+        self.post(
+            prompt,
+            PostOptions {
+                workdir: Some(workdir.to_string()),
+                label: Some(label.to_string()),
+                repo: (!fork.is_empty()).then(|| fork.to_string()),
+                pr: None,
+                timeout_sec: Some(SYNC_AGENT_TIMEOUT),
+                session_id: None,
+            },
+        )
+        .await
+    }
+
+    /// Run one autonomous agent turn to completion. Never throws: every caller branches on `ok`.
+    pub async fn post(&self, prompt: &str, opts: PostOptions) -> PostResult {
+        let workdir = opts.workdir.clone().unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+        let timeout_sec = opts.timeout_sec.unwrap_or(self.timeout_sec);
+        let label = opts.label.as_deref().unwrap_or("agent");
+
+        if opts.workdir.is_some()
+            && let Some(label) = &opts.label
+        {
+            let parent = Path::new(&workdir)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let _ = fs::write(format!("{parent}/{label}.prompt.txt"), prompt);
+        }
+
+        if (self.is_root)() {
+            return PostResult::err(
+                "[INFRA] Internal agent must not run as root: the turn is unattended with no approval prompts. Run the worker as a non-root user (the unit is User=pr-agent); do not work around this by running as root.",
+            );
+        }
+
+        let api_key = self
+            .api_key
+            .clone()
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| env_nonempty(&["PR_AGENT_AGENT_API_KEY", "PR_AGENT_HERMES_API_KEY"]))
+            .unwrap_or_default();
+        if api_key.is_empty() {
+            return PostResult::err(
+                "[INFRA] no agent credential in the worker environment. Expected PR_AGENT_AGENT_API_KEY or PR_AGENT_HERMES_API_KEY from Bitwarden (pr_agent_hermes_api_key).",
+            );
+        }
+
+        let _permit = match self.semaphore.clone().acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => return PostResult::err("[INFRA] Internal agent concurrency limiter closed"),
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+        let tools = [terminal_tool_definition()];
+        let mut messages = vec![
+            json!({ "role": "system", "content": AGENT_SYSTEM_PROMPT }),
+            json!({ "role": "user", "content": prompt }),
+        ];
+        let mut last_text = String::new();
+        let mut trace_seq: i32 = 0;
+        let mut turns_used: i32 = 0;
+        let mut tool_calls_count: i32 = 0;
+        let mut prompt_tokens_total: i64 = 0;
+        let mut completion_tokens_total: i64 = 0;
+        let mut total_tokens_total: i64 = 0;
+        let mut served_model_last: Option<String> = None;
+
+        let run_id = match &self.trace {
+            Some(sink) => {
+                sink.start(TraceStart {
+                    label: label.to_string(),
+                    repo: opts.repo.clone(),
+                    pr: opts.pr,
+                    model: self.model.clone(),
+                    max_turns: self.max_turns,
+                    prompt: prompt.to_string(),
+                })
+                .await
+            }
+            None => None,
+        };
+
+        for turn in 1..=self.max_turns {
+            if Instant::now() >= deadline {
+                let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
+                self.trace_finish(
+                    run_id,
+                    "timed_out",
+                    turns_used,
+                    tool_calls_count,
+                    served_model_last.as_deref(),
+                    prompt_tokens_total,
+                    completion_tokens_total,
+                    total_tokens_total,
+                    None,
+                    Some(&msg),
+                )
+                .await;
+                return PostResult::err(msg);
+            }
+
+            trim_context_messages(&mut messages, self.max_context_bytes);
+
+            let response = match self.request_turn(&api_key, &messages, &tools, deadline).await {
+                Ok(Some(res)) => res,
+                Ok(None) => {
+                    let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
+                    self.trace_finish(
+                        run_id,
+                        "timed_out",
+                        turns_used,
+                        tool_calls_count,
+                        served_model_last.as_deref(),
+                        prompt_tokens_total,
+                        completion_tokens_total,
+                        total_tokens_total,
+                        None,
+                        Some(&msg),
+                    )
+                    .await;
+                    return PostResult::err(msg);
+                }
+                Err(err) if err.is_auth() => {
+                    let msg = "[INFRA] Internal agent is not authenticated (the provider rejected PR_AGENT_AGENT_API_KEY / PR_AGENT_HERMES_API_KEY). Set pr_agent_hermes_api_key in Bitwarden.";
+                    self.trace_finish(
+                        run_id,
+                        "failed",
+                        turns_used,
+                        tool_calls_count,
+                        served_model_last.as_deref(),
+                        prompt_tokens_total,
+                        completion_tokens_total,
+                        total_tokens_total,
+                        None,
+                        Some(msg),
+                    )
+                    .await;
+                    return PostResult::err(msg);
+                }
+                Err(err) => {
+                    let detail = truncate_chars(&collapse_ws(&redact_credentials(&err.message)), DETAIL_HEAD);
+                    let msg = format!("[INFRA] Internal agent turn failed: {detail}");
+                    self.trace_finish(
+                        run_id,
+                        "failed",
+                        turns_used,
+                        tool_calls_count,
+                        served_model_last.as_deref(),
+                        prompt_tokens_total,
+                        completion_tokens_total,
+                        total_tokens_total,
+                        None,
+                        Some(&msg),
+                    )
+                    .await;
+                    return PostResult::err(msg);
+                }
+            };
+
+            turns_used = turn as i32;
+            prompt_tokens_total += response.usage.prompt_tokens as i64;
+            completion_tokens_total += response.usage.completion_tokens as i64;
+            total_tokens_total += response.usage.total_tokens as i64;
+            if response.served_model.is_some() {
+                served_model_last = response.served_model.clone();
+            }
+
+            tracing::debug!(
+                label,
+                turn,
+                model = %self.model,
+                served_model = response.served_model.as_deref().unwrap_or(""),
+                tool_calls = response.tool_calls.len(),
+                finish_reason = %response.finish_reason,
+                prompt_tokens = response.usage.prompt_tokens,
+                completion_tokens = response.usage.completion_tokens,
+                "agent turn completed"
+            );
+
+            if !response.content.is_empty() {
+                last_text = response.content.clone();
+            }
+
+            if let Some(sink) = &self.trace
+                && let Some(id) = run_id
+            {
+                if !response.content.trim().is_empty() || !response.tool_calls.is_empty() {
+                    trace_seq += 1;
+                    let note = if response.content.trim().is_empty() {
+                        Some(format!("Requested {} tool call(s).", response.tool_calls.len()))
+                    } else {
+                        Some(response.content.clone())
+                    };
+                    sink.record_step(
+                        id,
+                        TraceStep {
+                            seq: trace_seq,
+                            turn: turns_used,
+                            step_type: "assistant".to_string(),
+                            tool_call_id: None,
+                            tool_name: None,
+                            command: None,
+                            content: note,
+                            exit_code: None,
+                            timed_out: false,
+                            truncated_bytes: 0,
+                            duration_ms: None,
+                            prompt_tokens: Some(response.usage.prompt_tokens as i32),
+                            completion_tokens: Some(response.usage.completion_tokens as i32),
+                        },
+                    )
+                    .await;
+                }
+                sink.update_progress(
+                    id,
+                    TraceProgress {
+                        turns_used,
+                        tool_calls_count,
+                        served_model: served_model_last.clone(),
+                        prompt_tokens: prompt_tokens_total,
+                        completion_tokens: completion_tokens_total,
+                        total_tokens: total_tokens_total,
+                    },
+                )
+                .await;
+            }
+
+            if response.tool_calls.is_empty() {
+                if response.finish_reason == "length" && response.content.trim().is_empty() {
+                    let msg = "[INFRA] Internal agent turn failed: truncated response";
+                    self.trace_finish(
+                        run_id,
+                        "failed",
+                        turns_used,
+                        tool_calls_count,
+                        served_model_last.as_deref(),
+                        prompt_tokens_total,
+                        completion_tokens_total,
+                        total_tokens_total,
+                        None,
+                        Some(msg),
+                    )
+                    .await;
+                    return PostResult::err(msg);
+                }
+                let tail = tail_chars(&response.content, SNIPPET_TAIL);
+                self.trace_finish(
+                    run_id,
+                    "success",
+                    turns_used,
+                    tool_calls_count,
+                    served_model_last.as_deref(),
+                    prompt_tokens_total,
+                    completion_tokens_total,
+                    total_tokens_total,
+                    Some(&response.content),
+                    None,
+                )
+                .await;
+                return PostResult {
+                    ok: true,
+                    snippet: collapse_ws(&tail),
+                };
+            }
+
+            messages.push(response.message);
+
+            for call in response.tool_calls {
+                let remaining = match deadline.checked_duration_since(Instant::now()) {
+                    Some(rem) if !rem.is_zero() => rem,
+                    _ => {
+                        let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
+                        self.trace_finish(
+                            run_id,
+                            "timed_out",
+                            turns_used,
+                            tool_calls_count,
+                            served_model_last.as_deref(),
+                            prompt_tokens_total,
+                            completion_tokens_total,
+                            total_tokens_total,
+                            None,
+                            Some(&msg),
+                        )
+                        .await;
+                        return PostResult::err(msg);
+                    }
+                };
+                let Some(exec) = self.execute_tool_call(&call, &workdir, label, turn, remaining).await else {
+                    let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
+                    self.trace_finish(
+                        run_id,
+                        "timed_out",
+                        turns_used,
+                        tool_calls_count,
+                        served_model_last.as_deref(),
+                        prompt_tokens_total,
+                        completion_tokens_total,
+                        total_tokens_total,
+                        None,
+                        Some(&msg),
+                    )
+                    .await;
+                    return PostResult::err(msg);
+                };
+                tool_calls_count += 1;
+                if let Some(sink) = &self.trace
+                    && let Some(id) = run_id
+                {
+                    trace_seq += 1;
+                    sink.record_step(
+                        id,
+                        TraceStep {
+                            seq: trace_seq,
+                            turn: turns_used,
+                            step_type: exec.step_type.to_string(),
+                            tool_call_id: Some(call.id.clone()),
+                            tool_name: Some(call.name.clone()),
+                            command: exec.command.clone(),
+                            content: Some(exec.content.clone()),
+                            exit_code: exec.exit_code,
+                            timed_out: exec.timed_out,
+                            truncated_bytes: exec.truncated_bytes as i32,
+                            duration_ms: exec.duration_ms.map(|ms| ms as i32),
+                            prompt_tokens: None,
+                            completion_tokens: None,
+                        },
+                    )
+                    .await;
+                    sink.update_progress(
+                        id,
+                        TraceProgress {
+                            turns_used,
+                            tool_calls_count,
+                            served_model: served_model_last.clone(),
+                            prompt_tokens: prompt_tokens_total,
+                            completion_tokens: completion_tokens_total,
+                            total_tokens: total_tokens_total,
+                        },
+                    )
+                    .await;
+                }
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": exec.content,
+                }));
+            }
+        }
+
+        let detail = truncate_chars(&collapse_ws(&last_text), DETAIL_HEAD);
+        let msg = format!(
+            "[INFRA] Internal agent reached its {}-turn budget: {detail}",
+            self.max_turns
+        );
+        self.trace_finish(
+            run_id,
+            "budget_exhausted",
+            turns_used,
+            tool_calls_count,
+            served_model_last.as_deref(),
+            prompt_tokens_total,
+            completion_tokens_total,
+            total_tokens_total,
+            (!last_text.is_empty()).then_some(last_text.as_str()),
+            Some(&msg),
+        )
+        .await;
+        PostResult::err(msg)
+    }
+
+    async fn trace_finish(
+        &self,
+        run_id: Option<i64>,
+        status: &str,
+        turns_used: i32,
+        tool_calls_count: i32,
+        served_model: Option<&str>,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+        total_tokens: i64,
+        final_response: Option<&str>,
+        error: Option<&str>,
+    ) {
+        if let Some(sink) = &self.trace
+            && let Some(id) = run_id
+        {
+            sink.finish(
+                id,
+                TraceFinish {
+                    status: status.to_string(),
+                    turns_used,
+                    tool_calls_count,
+                    served_model: served_model.map(str::to_string),
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                    final_response: final_response.map(str::to_string),
+                    error: error.map(str::to_string),
+                },
+            )
+            .await;
+        }
+    }
+
+    async fn request_turn(
+        &self,
+        api_key: &str,
+        messages: &[Value],
+        tools: &[Value],
+        deadline: Instant,
+    ) -> Result<Option<crate::services::llm::ToolChatResult>, ToolChatError> {
+        let mut last_err = ToolChatError {
+            status: None,
+            message: "unknown".to_string(),
+        };
+        for attempt in 0..=self.request_retries {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(None);
+            };
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            let req_timeout = remaining.min(Duration::from_secs(PER_REQUEST_TIMEOUT_SEC));
+            let call = chat_completion_with_tools(
+                &self.http,
+                ToolChatRequest {
+                    base_url: &self.base_url,
+                    api_key,
+                    model: &self.model,
+                    messages,
+                    tools,
+                    temperature: Some(0.2),
+                    max_tokens: None,
+                    timeout: req_timeout,
+                },
+            );
+            match tokio::time::timeout(remaining, call).await {
+                Err(_) => return Ok(None),
+                Ok(Ok(res)) => return Ok(Some(res)),
+                Ok(Err(err)) => {
+                    if !err.is_transient() || attempt == self.request_retries {
+                        return Err(err);
+                    }
+                    last_err = err;
+                    let delay = Duration::from_millis(self.retry_backoff_base_ms.saturating_mul(1u64 << attempt));
+                    let Some(rem_after) = deadline.checked_duration_since(Instant::now()) else {
+                        return Ok(None);
+                    };
+                    if delay >= rem_after {
+                        return Ok(None);
+                    }
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    async fn execute_tool_call(
+        &self,
+        call: &ToolCall,
+        workdir: &str,
+        label: &str,
+        turn: u64,
+        remaining: Duration,
+    ) -> Option<ToolExecution> {
+        if call.name != TOOL_NAME {
+            return Some(ToolExecution {
+                step_type: "error",
+                command: None,
+                content: format!(
+                    "error: unknown tool `{}`. Only the `{TOOL_NAME}` tool is available.",
+                    call.name
+                ),
+                exit_code: None,
+                timed_out: false,
+                truncated_bytes: 0,
+                duration_ms: None,
+            });
+        }
+
+        let args: Value = match serde_json::from_str(&call.arguments) {
+            Ok(v) => v,
+            Err(err) => {
+                return Some(ToolExecution {
+                    step_type: "error",
+                    command: None,
+                    content: format!(
+                        "error: invalid JSON arguments for `{TOOL_NAME}`: {err}. Pass {{\"command\": \"...\"}}."
+                    ),
+                    exit_code: None,
+                    timed_out: false,
+                    truncated_bytes: 0,
+                    duration_ms: None,
+                });
+            }
+        };
+        let Some(command) = args.get("command").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            return Some(ToolExecution {
+                step_type: "error",
+                command: None,
+                content: format!("error: missing required string field `command` for `{TOOL_NAME}`."),
+                exit_code: None,
+                timed_out: false,
+                truncated_bytes: 0,
+                duration_ms: None,
+            });
+        };
+
+        let requested = args.get("timeout_sec").and_then(|v| v.as_u64()).filter(|&n| n > 0);
+        let remaining_secs = remaining.as_secs().max(1);
+        let effective_timeout = requested
+            .unwrap_or(self.cmd_timeout_sec)
+            .min(MAX_CMD_TIMEOUT_SEC)
+            .min(remaining_secs);
+
+        let req = TerminalRequest {
+            command: command.to_string(),
+            workdir: workdir.to_string(),
+            env: build_env(),
+            timeout_sec: effective_timeout,
+            max_output_bytes: self.max_output_bytes,
+        };
+
+        let started = Instant::now();
+        let output = match &self.terminal {
+            Some(runner) => tokio::time::timeout(remaining, runner(req)).await.ok()?,
+            None => tokio::time::timeout(remaining, default_run_terminal(req)).await.ok()?,
+        };
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        tracing::debug!(
+            label,
+            turn,
+            cmd = %truncate_chars(&redact_credentials(&collapse_ws(command)), CMD_PREVIEW_CHARS),
+            exit_code = output.exit_code,
+            timed_out = output.timed_out,
+            truncated_bytes = output.truncated_bytes,
+            duration_ms,
+            "terminal tool executed"
+        );
+
+        Some(ToolExecution {
+            step_type: "tool",
+            command: Some(command.to_string()),
+            content: format_tool_output(&output, self.max_output_bytes),
+            exit_code: Some(output.exit_code),
+            timed_out: output.timed_out,
+            truncated_bytes: output.truncated_bytes,
+            duration_ms: Some(duration_ms),
+        })
+    }
+}
+
+struct ToolExecution {
+    step_type: &'static str,
+    command: Option<String>,
+    content: String,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    truncated_bytes: usize,
+    duration_ms: Option<u64>,
+}
+
+async fn default_run_terminal(req: TerminalRequest) -> TerminalOutput {
+    let stdout_buf = Arc::new(Mutex::new(HeadTailBuffer::new(req.max_output_bytes)));
+    let stderr_buf = Arc::new(Mutex::new(HeadTailBuffer::new(req.max_output_bytes)));
+    let stdout_cb = stdout_buf.clone();
+    let stderr_cb = stderr_buf.clone();
+
+    let result = Process::new(["/bin/sh", "-c", &req.command])
+        .path(&req.workdir)
+        .without_inheriting_env()
+        .envs(req.env)
+        .timeout(Duration::from_secs(req.timeout_sec.max(1)))
+        .quietly()
+        .on_output(move |chunk| match chunk.kind() {
+            OutputKind::Stdout => {
+                if let Ok(mut buf) = stdout_cb.lock() {
+                    buf.push(chunk.bytes());
+                }
+            }
+            OutputKind::Stderr => {
+                if let Ok(mut buf) = stderr_cb.lock() {
+                    buf.push(chunk.bytes());
+                }
+            }
+        })
+        .run()
+        .await;
+
+    let (stdout, out_trunc) = stdout_buf
+        .lock()
+        .map(|buf| buf.finish())
+        .unwrap_or_else(|_| (String::new(), 0));
+    let (stderr, err_trunc) = stderr_buf
+        .lock()
+        .map(|buf| buf.finish())
+        .unwrap_or_else(|_| (String::new(), 0));
+
+    match result {
+        Ok(res) => TerminalOutput {
+            exit_code: res.exit_code().unwrap_or(-1),
+            stdout,
+            stderr,
+            timed_out: false,
+            truncated_bytes: out_trunc + err_trunc,
+        },
+        Err(err) if err.downcast_ref::<ProcessTimedOut>().is_some() => TerminalOutput {
+            exit_code: 124,
+            stdout,
+            stderr,
+            timed_out: true,
+            truncated_bytes: out_trunc + err_trunc,
+        },
+        Err(err) => TerminalOutput {
+            exit_code: 127,
+            stdout,
+            stderr: if stderr.is_empty() { err.to_string() } else { stderr },
+            timed_out: false,
+            truncated_bytes: out_trunc + err_trunc,
+        },
+    }
+}
+
+struct HeadTailBuffer {
+    head_cap: usize,
+    tail_cap: usize,
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    total_bytes: usize,
+}
+
+impl HeadTailBuffer {
+    fn new(max_bytes: usize) -> Self {
+        let head_cap = max_bytes / 2;
+        let tail_cap = max_bytes - head_cap;
+        Self {
+            head_cap,
+            tail_cap,
+            head: Vec::new(),
+            tail: Vec::new(),
+            total_bytes: 0,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.total_bytes += bytes.len();
+
+        let head_room = self.head_cap.saturating_sub(self.head.len());
+        let to_head = head_room.min(bytes.len());
+        if to_head > 0 {
+            self.head.extend_from_slice(&bytes[..to_head]);
+        }
+
+        let rest = &bytes[to_head..];
+        if rest.is_empty() || self.tail_cap == 0 {
+            return;
+        }
+        if rest.len() >= self.tail_cap {
+            self.tail.clear();
+            self.tail.extend_from_slice(&rest[rest.len() - self.tail_cap..]);
+        } else {
+            let overflow = (self.tail.len() + rest.len()).saturating_sub(self.tail_cap);
+            if overflow > 0 {
+                self.tail.drain(..overflow);
+            }
+            self.tail.extend_from_slice(rest);
+        }
+    }
+
+    fn finish(&self) -> (String, usize) {
+        let kept = self.head.len() + self.tail.len();
+        let omitted = self.total_bytes.saturating_sub(kept);
+        let head = String::from_utf8_lossy(&self.head);
+        if omitted == 0 {
+            let tail = String::from_utf8_lossy(&self.tail);
+            return (format!("{head}{tail}"), 0);
+        }
+        let tail = String::from_utf8_lossy(&self.tail);
+        (format!("{head}\n... [truncated {omitted} bytes] ...\n{tail}"), omitted)
+    }
+}
+
+fn cap_text_head_tail(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut buf = HeadTailBuffer::new(max_bytes);
+    buf.push(text.as_bytes());
+    buf.finish().0
+}
+
+fn format_tool_output(output: &TerminalOutput, max_output_bytes: usize) -> String {
+    let stdout = redact_credentials(&output.stdout);
+    let stderr = redact_credentials(&output.stderr);
+    let mut stdout_capped = stdout;
+    let mut stderr_capped = stderr;
+
+    if stdout_capped.len() + stderr_capped.len() > max_output_bytes {
+        let half = max_output_bytes / 2;
+        if stdout_capped.len() > half && stderr_capped.len() > max_output_bytes - half {
+            stdout_capped = cap_text_head_tail(&stdout_capped, half);
+            stderr_capped = cap_text_head_tail(&stderr_capped, max_output_bytes - half);
+        } else if stdout_capped.len() > stderr_capped.len() {
+            let budget = max_output_bytes.saturating_sub(stderr_capped.len());
+            stdout_capped = cap_text_head_tail(&stdout_capped, budget);
+        } else {
+            let budget = max_output_bytes.saturating_sub(stdout_capped.len());
+            stderr_capped = cap_text_head_tail(&stderr_capped, budget);
+        }
+    }
+
+    let mut out = format!("exit_code: {}\ntimed_out: {}", output.exit_code, output.timed_out);
+    if !stdout_capped.is_empty() {
+        out.push_str("\nstdout:\n");
+        out.push_str(&stdout_capped);
+    }
+    if !stderr_capped.is_empty() {
+        out.push_str("\nstderr:\n");
+        out.push_str(&stderr_capped);
+    }
+    if stdout_capped.is_empty() && stderr_capped.is_empty() {
+        out.push_str("\n(no output)");
+    }
+    out
+}
+
+fn trim_context_messages(messages: &mut [Value], max_bytes: usize) {
+    let total_bytes = |msgs: &[Value]| -> usize { msgs.iter().map(|m| m.to_string().len()).sum() };
+    if total_bytes(messages) <= max_bytes {
+        return;
+    }
+
+    let tool_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .skip(2)
+        .filter(|(_, m)| m.get("role").and_then(|v| v.as_str()) == Some("tool"))
+        .map(|(i, _)| i)
+        .collect();
+    let trim_limit = tool_indices.len().saturating_sub(KEEP_RECENT_TOOL_MESSAGES);
+
+    for idx in tool_indices.into_iter().take(trim_limit) {
+        if total_bytes(messages) <= max_bytes {
+            break;
+        }
+        let Some(obj) = messages[idx].as_object_mut() else {
+            continue;
+        };
+        let Some(content) = obj.get("content").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if content.starts_with("[omitted earlier tool output:") {
+            continue;
+        }
+        let old_len = content.len();
+        obj.insert(
+            "content".to_string(),
+            Value::String(format!("[omitted earlier tool output: {old_len} bytes]")),
+        );
+    }
+}
+
+fn build_env() -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = HashMap::new();
+    for key in ALLOWED_INHERITED_ENV {
+        if let Ok(value) = std::env::var(key) {
+            env.insert(key.to_string(), value);
+        }
+    }
+    env.insert(
+        "PATH".to_string(),
+        "/opt/node/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin".to_string(),
+    );
+    env.insert(
+        "HOME".to_string(),
+        std::env::var("HOME").unwrap_or_else(|_| "/var/lib/pr-agent-server".to_string()),
+    );
+    env.insert("SHELL".to_string(), "/bin/sh".to_string());
+    env.insert("CI".to_string(), "1".to_string());
+    env.insert("NO_COLOR".to_string(), "1".to_string());
+    env.insert("TERM".to_string(), "dumb".to_string());
+    for key in NOTIFY_ENV_VARS {
+        env.remove(key);
+    }
+    for key in SECRET_ENV_VARS {
+        env.remove(key);
+    }
+    env
+}
+
+fn default_is_root() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                line.strip_prefix("Uid:")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(|uid| uid == "0")
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn collapse_ws(text: &str) -> String {
+    Regex::new(r"\s+").unwrap().replace_all(text, " ").to_string()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() > max_chars {
+        chars[chars.len() - max_chars..].iter().collect()
+    } else {
+        text.to_string()
+    }
+}

@@ -1,3 +1,4 @@
+pub mod agent_runs;
 pub mod auth;
 pub mod docs;
 pub mod health;

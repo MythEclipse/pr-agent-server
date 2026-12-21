@@ -44,7 +44,7 @@ const TITLE_CAP: usize = 60;
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /** Python line 2100, the `else` arm of a failed conflict fix — a contract string. */
-pub const UNRESOLVABLE_CONFLICT: &str = "Unresolvable merge conflict (Hermes Agent made no push)";
+pub const UNRESOLVABLE_CONFLICT: &str = "Unresolvable merge conflict (AI repair made no push)";
 
 /** Python line 2026, `summary.replace("[INFRA] ", "")` — replaces ALL occurrences. */
 pub fn strip_infra(s: &str) -> String {
@@ -74,7 +74,7 @@ pub fn is_transient_infra(s: &str) -> bool {
     }
     // A missing binary or an unusable credential is a property of the INSTALL — permanent.
     if regex::Regex::new(
-        r"(?i)binary not found|install not found|no Anthropic credential|no Hermes credential|not authenticated",
+        r"(?i)binary not found|install not found|no Anthropic credential|no Hermes credential|no agent credential|not authenticated",
     )
     .unwrap()
     .is_match(s)

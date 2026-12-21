@@ -310,8 +310,8 @@ fn templates_are_embedded() {
 }
 
 #[tokio::test]
-async fn hermes_agent_refuses_to_run_as_root_before_doing_anything() {
-    use app::worker::hermes_agent::{AgentClient, AgentClientOptions, PostOptions};
+async fn internal_agent_refuses_to_run_as_root_before_doing_anything() {
+    use app::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
     let client = AgentClient::new(AgentClientOptions {
         is_root: Some(std::sync::Arc::new(|| true)),
         ..Default::default()

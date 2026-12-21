@@ -283,8 +283,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
             }
             return;
         }
-        deps.report
-            .push("   🤖 Asking Hermes Agent to resolve merge conflicts…");
+        deps.report.push("   🤖 Running AI repair to resolve merge conflicts…");
         autofix::kill_orphaned_agent(deps, &c.repo, c.pr_num);
         let result = autofix::run_ai_fix(
             deps,

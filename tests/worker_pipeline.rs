@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use app::worker::agent::{AgentClient, AgentClientOptions, PostResult};
 use app::worker::github::GitHubApi;
-use app::worker::hermes_agent::{AgentClient, AgentClientOptions, PostResult};
 use app::worker::pr::context::{self};
 use app::worker::pr::pipeline::{process_pr, run_tick};
 use app::worker::pr::scan::OpenPr;
@@ -227,7 +227,7 @@ impl Drop for GitPathGuard {
     }
 }
 
-// ── Agent fake spawner ─────────────────────────────────────────────────────
+// ── Agent fake LLM stub ────────────────────────────────────────────────────
 
 struct AgentHarness {
     posts: Arc<Mutex<Vec<String>>>,
@@ -241,37 +241,92 @@ impl AgentHarness {
         let replies = Arc::new(Mutex::new(Vec::new()));
         let posts_c = posts.clone();
         let replies_c = replies.clone();
-        let spawn: Arc<dyn Fn(&[String], &SpawnOptions) -> ProcResult + Send + Sync> =
-            Arc::new(move |argv: &[String], _opts: &SpawnOptions| -> ProcResult {
-                let spec_path = Path::new(argv.get(2).map(String::as_str).unwrap_or("spec.json"));
-                let prompt = fs::read_to_string(spec_path)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind agent stub");
+        let addr = listener.local_addr().expect("agent stub addr");
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let len = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + len {
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let body_str = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + len)]).to_string();
+                let prompt = serde_json::from_str::<Value>(&body_str)
                     .ok()
-                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                    .and_then(|v| v.get("prompt").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .and_then(|v| {
+                        v.get("messages")
+                            .and_then(|m| m.as_array())
+                            .and_then(|arr| arr.iter().find(|m| m.get("role") == Some(&json!("user"))))
+                            .and_then(|m| m.get("content").and_then(|c| c.as_str()).map(str::to_string))
+                    })
                     .unwrap_or_default();
                 posts_c.lock().unwrap().push(prompt);
-                let reply = replies_c.lock().unwrap().remove(0);
-                let stem = spec_path.file_stem().and_then(|s| s.to_str()).unwrap_or("spec");
-                let result_path = spec_path.with_file_name(format!("{stem}.result.json"));
-                let body = match &reply {
-                    PostResult { ok: true, snippet } => {
-                        json!({ "ok": true, "completed": true, "finalResponse": snippet })
+                let reply = {
+                    let mut guard = replies_c.lock().unwrap();
+                    if guard.is_empty() {
+                        PostResult {
+                            ok: true,
+                            snippet: "ok".to_string(),
+                        }
+                    } else {
+                        guard.remove(0)
                     }
-                    PostResult { ok: false, snippet } => json!({ "ok": false, "error": snippet }),
                 };
-                let _ = fs::write(&result_path, serde_json::to_string(&body).unwrap());
-                ProcResult {
-                    code: 0,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    exited_due_to_timeout: false,
-                }
-            });
+                let (status, reason, payload) = if reply.ok {
+                    (
+                        200,
+                        "OK",
+                        json!({
+                            "choices": [{
+                                "finish_reason": "stop",
+                                "message": { "role": "assistant", "content": reply.snippet }
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (500, "ERR", json!({ "error": { "message": reply.snippet } }).to_string())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
         let agent_opts = AgentClientOptions {
-            spawn: Some(spawn),
+            base_url: Some(format!("http://{addr}")),
+            api_key: Some("test-key".to_string()),
             is_root: Some(Arc::new(|| false)),
-            root: Some("/tmp/pr-agent-pipeline-agent-root".to_string()),
-            python: Some("/bin/true".to_string()),
+            request_retries: Some(0),
             ..Default::default()
         };
         let client = Arc::new(AgentClient::new(agent_opts));
@@ -627,7 +682,7 @@ struct EnvGuard {
 impl EnvGuard {
     fn apply() -> Self {
         let vars = [
-            ("PR_AGENT_HERMES_API_KEY", Some("test-key")),
+            ("PR_AGENT_AGENT_API_KEY", Some("test-key")),
             ("PR_AGENT_WEBHOOK_SECRET", Some("test-secret")),
             ("PR_AGENT_UPSTREAM_SYNC", Some("0")),
         ];
@@ -1005,7 +1060,7 @@ async fn run_runtick_framing(stage: &Stage, agent: &Arc<AgentClient>) -> Scenari
         "runtick found".to_string(),
     )?;
     ok_if(
-        lines.get(3) == Some(&"   ✨ AI repair enabled (Hermes Agent)".to_string()),
+        lines.get(3) == Some(&"   ✨ AI repair enabled".to_string()),
         "runtick ai enabled".to_string(),
     )?;
     let tail: Vec<&String> = lines.iter().rev().take(7).rev().collect();

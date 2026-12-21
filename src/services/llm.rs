@@ -29,6 +29,61 @@ pub struct FallbackResult {
     pub usage: ChatUsage,
 }
 
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolChatResult {
+    /// Assistant message object preserved verbatim so `content`, `tool_calls`,
+    /// and optional provider fields (e.g. `reasoning_content`) survive replay.
+    pub message: Value,
+    pub content: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub finish_reason: String,
+    pub served_model: Option<String>,
+    pub usage: ChatUsage,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolChatError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl ToolChatError {
+    pub fn is_auth(&self) -> bool {
+        self.status == Some(401)
+            || Regex::new(r"(?i)rejected your API key|API key required|invalid.?api.?key|incorrect api key")
+                .unwrap()
+                .is_match(&self.message)
+    }
+
+    pub fn is_transient(&self) -> bool {
+        !self.is_auth() && is_transient(&self.message)
+    }
+}
+
+impl std::fmt::Display for ToolChatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+pub struct ToolChatRequest<'a> {
+    pub base_url: &'a str,
+    pub api_key: &'a str,
+    pub model: &'a str,
+    pub messages: &'a [Value],
+    pub tools: &'a [Value],
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<usize>,
+    pub timeout: Duration,
+}
+
 fn warn_on_model_substitution(requested: &str, served: Option<&str>) {
     if let Some(served) = served
         && served != requested
@@ -193,25 +248,11 @@ pub async fn chat_completion(
 
     if !response.successful() {
         let status = response.status().as_u16();
-        let raw = response.text().to_string();
-        let detail = serde_json::from_str::<Value>(&raw)
-            .ok()
-            .and_then(|v| {
-                v.get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(|m| m.as_str())
-                    .map(str::to_string)
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| raw.clone());
-        return Err(format!(
-            "LLM request failed ({status}): {}",
-            if detail.is_empty() {
-                response.status().canonical_reason().unwrap_or("").to_string()
-            } else {
-                detail
-            }
-        ));
+        let detail = parse_error_detail(
+            response.text().as_ref(),
+            response.status().canonical_reason().unwrap_or(""),
+        );
+        return Err(format!("LLM request failed ({status}): {detail}"));
     }
 
     let data: Value = response
@@ -230,8 +271,129 @@ pub async fn chat_completion(
             .unwrap_or("?");
         return Err(format!("Empty content in model response (finish_reason: {finish})"));
     }
-    let usage = data.get("usage");
-    let usage = ChatUsage {
+    let usage = parse_usage(data.get("usage"));
+    Ok(ChatResult {
+        content: content.to_string(),
+        finish_reason: choice
+            .and_then(|c| c.get("finish_reason"))
+            .and_then(|f| f.as_str())
+            .unwrap_or("stop")
+            .to_string(),
+        served_model: data.get("model").and_then(|m| m.as_str()).map(str::to_string),
+        usage,
+    })
+}
+
+/// OpenAI-compatible chat completion with function tools enabled (`tool_choice: "auto"`).
+/// Uses a dedicated `laravel::http::client::Client` when supplied so callers can pool
+/// connections across agent turns and still run outside an `Application` handle.
+pub async fn chat_completion_with_tools(
+    client: &laravel::http::client::Client,
+    req: ToolChatRequest<'_>,
+) -> Result<ToolChatResult, ToolChatError> {
+    let mut body = Map::new();
+    body.insert("model".to_string(), json!(req.model));
+    body.insert("messages".to_string(), Value::Array(req.messages.to_vec()));
+    body.insert("tools".to_string(), Value::Array(req.tools.to_vec()));
+    body.insert("tool_choice".to_string(), json!("auto"));
+    body.insert("stream".to_string(), json!(false));
+    if let Some(temp) = req.temperature
+        && !no_temperature_model(req.model)
+    {
+        body.insert("temperature".to_string(), json!(temp));
+    }
+    if let Some(max_tokens) = req.max_tokens {
+        body.insert("max_tokens".to_string(), json!(max_tokens));
+    }
+
+    let url = format!("{}/chat/completions", req.base_url.trim_end_matches('/'));
+    let response = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {}", req.api_key))
+        .timeout(req.timeout.max(Duration::from_millis(1)))
+        .json(Value::Object(body))
+        .await
+        .map_err(|err| ToolChatError {
+            status: None,
+            message: format!("fetch failed: {err}"),
+        })?;
+
+    if !response.successful() {
+        let status = response.status().as_u16();
+        let detail = parse_error_detail(
+            response.text().as_ref(),
+            response.status().canonical_reason().unwrap_or(""),
+        );
+        return Err(ToolChatError {
+            status: Some(status),
+            message: format!("LLM request failed ({status}): {detail}"),
+        });
+    }
+
+    let data: Value = response.json().map_err(|err| ToolChatError {
+        status: Some(200),
+        message: format!("Invalid JSON in model response: {err}"),
+    })?;
+    let Some(choice) = data.get("choices").and_then(|c| c.get(0)) else {
+        return Err(ToolChatError {
+            status: Some(200),
+            message: "Empty content in model response (no choices)".to_string(),
+        });
+    };
+    let finish_reason = choice
+        .get("finish_reason")
+        .and_then(|f| f.as_str())
+        .unwrap_or("stop")
+        .to_string();
+    let mut message = choice.get("message").cloned().unwrap_or_else(|| json!({}));
+    if let Some(obj) = message.as_object_mut() {
+        obj.entry("role".to_string()).or_insert_with(|| json!("assistant"));
+    } else {
+        message = json!({ "role": "assistant", "content": "" });
+    }
+    let content = message
+        .get("content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+    let tool_calls = parse_tool_calls(message.get("tool_calls"));
+    if tool_calls.is_empty() && content.is_empty() && finish_reason != "length" {
+        return Err(ToolChatError {
+            status: Some(200),
+            message: format!("Empty content in model response (finish_reason: {finish_reason})"),
+        });
+    }
+
+    let served_model = data.get("model").and_then(|m| m.as_str()).map(str::to_string);
+    warn_on_model_substitution(req.model, served_model.as_deref());
+
+    Ok(ToolChatResult {
+        message,
+        content,
+        tool_calls,
+        finish_reason,
+        served_model,
+        usage: parse_usage(data.get("usage")),
+    })
+}
+
+fn parse_error_detail(raw: &str, canonical_reason: &str) -> String {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!raw.is_empty()).then(|| raw.to_string()))
+        .unwrap_or_else(|| canonical_reason.to_string())
+}
+
+fn parse_usage(usage: Option<&Value>) -> ChatUsage {
+    ChatUsage {
         prompt_tokens: usage
             .and_then(|u| u.get("prompt_tokens"))
             .and_then(|v| v.as_u64())
@@ -249,15 +411,35 @@ pub async fn chat_completion(
             .and_then(|d| d.get("cached_tokens"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize,
+    }
+}
+
+fn parse_tool_calls(raw: Option<&Value>) -> Vec<ToolCall> {
+    let Some(items) = raw.and_then(|v| v.as_array()) else {
+        return Vec::new();
     };
-    Ok(ChatResult {
-        content: content.to_string(),
-        finish_reason: choice
-            .and_then(|c| c.get("finish_reason"))
-            .and_then(|f| f.as_str())
-            .unwrap_or("stop")
-            .to_string(),
-        served_model: data.get("model").and_then(|m| m.as_str()).map(str::to_string),
-        usage,
-    })
+    items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("call_{idx}"));
+            let func = item.get("function");
+            let name = func
+                .and_then(|f| f.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let arguments = match func.and_then(|f| f.get("arguments")) {
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+                None => "{}".to_string(),
+            };
+            ToolCall { id, name, arguments }
+        })
+        .collect()
 }

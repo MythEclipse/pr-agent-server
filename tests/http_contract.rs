@@ -46,12 +46,17 @@ async fn docs_spec_inventory_matches_the_mounted_routes_once(app: Application) {
     let paths = spec["paths"].as_object().unwrap();
     let expected: Vec<&str> = vec![
         "/",
+        "/agent",
+        "/agent/{id}",
         "/api/analytics",
         "/api/auth/callback/{provider}",
         "/api/docs",
         "/api/docs/spec",
         "/api/docs/{*path}",
         "/api/metrics",
+        "/api/v1/agent/runs",
+        "/api/v1/agent/runs/counts",
+        "/api/v1/agent/runs/{id}",
         "/api/v1/github_webhooks",
         "/api/v1/me",
         "/api/v1/notify_review",

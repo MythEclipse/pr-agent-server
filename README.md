@@ -104,7 +104,7 @@ pr-agent-server/
 │   ├── models/              # User, Review, ReviewQueueJob
 │   ├── services/            # github, llm, queue, review_history, analytics, notify, setup
 │   ├── review/              # diff, prompts, template, token, yaml, markdown, tools (review/describe/improve)
-│   ├── worker/              # pr pipeline, ops, sync, cli, hermes_agent, git, github, state, lock
+│   ├── worker/              # pr pipeline, ops, sync, cli, agent, git, github, state, lock
 │   ├── console/             # admin:create, review, worker commands
 │   └── support/             # crypto (RS256 JWT), process helpers
 ├── database/migrations/     # forward-only migrations (adopts legacy review tables idempotently)

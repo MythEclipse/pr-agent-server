@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use app::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
 use app::worker::deps::WorkerDeps;
 use app::worker::git::{GitResult, credential_url};
 use app::worker::github::{GitHubApi, RequestOpts};
-use app::worker::hermes_agent::{AgentClient, AgentClientOptions, PostOptions};
 use app::worker::lock::WorkerLock;
 use app::worker::pr::autofix::{
     AiFixResult, PrStillValid, check_pr_still_valid, kill_orphaned_agent, pid_file_for, run_ai_fix,
@@ -55,12 +55,8 @@ fn api_for(stub: &HttpStub) -> GitHubApi {
 }
 
 /// Create WorkerDeps with a GitHubApi pointed at the stub, an AgentClient with
-/// an injected fake spawner, and a temp work_base.
-fn deps_for(
-    stub_url: &str,
-    work_base: &str,
-    spawn: Option<Arc<dyn Fn(&[String], &SpawnOptions) -> ProcResult + Send + Sync>>,
-) -> WorkerDeps {
+/// a stubbed base URL, and a temp work_base.
+fn deps_for(stub_url: &str, work_base: &str) -> WorkerDeps {
     let api = GitHubApi::with_options(
         "4319749",
         "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n",
@@ -70,9 +66,8 @@ fn deps_for(
         HashMap::new(),
     );
     let agent = AgentClient::new(AgentClientOptions {
-        python: Some("/bin/true".to_string()),
-        root: Some("/fake/hermes".to_string()),
-        spawn,
+        base_url: Some(stub_url.to_string()),
+        api_key: Some("test-key".to_string()),
         is_root: Some(Arc::new(|| false)),
         ..Default::default()
     });
@@ -88,34 +83,6 @@ fn deps_for(
         fix_state_file: "/tmp/pr-agent-test-fix-state.json".to_string(),
         sync_state_file: "/tmp/pr-agent-test-sync-state.json".to_string(),
     }
-}
-
-fn fake_agent_spawner(
-    captured_prompt: Arc<Mutex<Option<String>>>,
-) -> Arc<dyn Fn(&[String], &SpawnOptions) -> ProcResult + Send + Sync> {
-    Arc::new(move |args: &[String], _options: &SpawnOptions| -> ProcResult {
-        if args.len() >= 3 {
-            if let Ok(spec_text) = std::fs::read_to_string(&args[2]) {
-                if let Ok(spec) = serde_json::from_str::<Value>(&spec_text) {
-                    if let Some(prompt) = spec.get("prompt").and_then(|v| v.as_str()) {
-                        *captured_prompt.lock().unwrap() = Some(prompt.to_string());
-                    }
-                    if let Some(result_file) = spec.get("resultFile").and_then(|v| v.as_str()) {
-                        let _ = std::fs::write(
-                            result_file,
-                            r#"{"ok": true, "completed": true, "finalResponse": "fake agent"}"#,
-                        );
-                    }
-                }
-            }
-        }
-        ProcResult {
-            code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-            exited_due_to_timeout: false,
-        }
-    })
 }
 
 // ── Temp dir helper ─────────────────────────────────────────────────────────

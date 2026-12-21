@@ -311,14 +311,14 @@ pub fn set_sync_identity(run: &GitRunner, workdir: &str) {
 /// `RESOLVING_LINE` — the conflict pass report line (Python line 1570).
 pub fn resolving_line(n: usize) -> String {
     format!(
-        "      🤖 resolving {} conflict(s) with Hermes (up to {}s)...",
+        "      🤖 resolving {} conflict(s) with AI repair (up to {}s)...",
         n, SYNC_AGENT_TIMEOUT
     )
 }
 
 /// `QUALITY_LINE` — the quality pass report line (Python line 1612).
 pub fn quality_line(n: usize) -> String {
-    format!("      🤖 Hermes quality pass on {} merged file(s)...", n)
+    format!("      🤖 AI repair quality pass on {} merged file(s)...", n)
 }
 
 /// `SALVAGE_LINE` — the salvage report line (Python line 1583).

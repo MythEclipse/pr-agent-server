@@ -224,7 +224,7 @@ pub async fn process_pr(deps: &WorkerDeps, open: &scan::OpenPr) -> PrResult {
     if dependabot_status.state == "red" {
         already = false;
         deps.report
-            .push("   🔧 Dependabot CI failed — checking repair options with Hermes Agent");
+            .push("   🔧 Dependabot CI failed — checking AI repair options");
     }
     let skip_reason = state::get_skip_reason(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
     if let Some(reason) = skip_reason {
@@ -357,7 +357,7 @@ pub async fn run_tick(deps: &WorkerDeps) -> Vec<String> {
     if !all_prs.is_empty() {
         report.push(&format!("📋 Found {} open PR(s) to process", all_prs.len()));
         if context::AI_FIX_ENABLED {
-            report.push("   ✨ AI repair enabled (Hermes Agent)");
+            report.push("   ✨ AI repair enabled");
         }
     }
 

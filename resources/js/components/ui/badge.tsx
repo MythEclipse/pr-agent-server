@@ -62,3 +62,26 @@ export const KIND_LABEL: Record<string, string> = {
     describe: 'Describe',
     improve: 'Improve',
 };
+
+export const AGENT_STATUS_TONE: Record<string, TBadgeTone> = {
+    running: 'info',
+    success: 'success',
+    failed: 'danger',
+    timed_out: 'warning',
+    budget_exhausted: 'warning',
+};
+
+export const AGENT_STATUS_LABEL: Record<string, string> = {
+    running: 'Running',
+    success: 'Completed',
+    failed: 'Failed',
+    timed_out: 'Timed out',
+    budget_exhausted: 'Turn limit',
+};
+
+export const AGENT_KIND_LABEL: Record<string, string> = {
+    autofix: 'PR fix',
+    sync_conflicts: 'Sync conflict',
+    sync_quality: 'Sync quality',
+    other: 'Agent task',
+};

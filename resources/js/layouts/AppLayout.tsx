@@ -25,14 +25,35 @@ function ReviewsIcon() {
     );
 }
 
-export default function AppLayout({ children, active = 'reviews' }: { children: ReactNode; active?: 'reviews' }) {
+function TerminalIcon() {
+    return (
+        <svg viewBox="0 0 24 24" fill="none" className="size-4" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2.5" stroke="currentColor" strokeWidth="2" />
+            <path
+                d="m7 9 3 3-3 3M13 15h4"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
+}
+
+export default function AppLayout({
+    children,
+    active = 'reviews',
+}: {
+    children: ReactNode;
+    active?: 'reviews' | 'agent';
+}) {
     const user = useAuthUser();
     const identity = user?.email ?? user?.name ?? 'Signed in';
-    const activeNav = active === 'reviews';
-    const navClass = cn(
-        'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-        activeNav ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-    );
+    const navClass = (isActive: boolean) =>
+        cn(
+            'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+            isActive ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+        );
 
     return (
         <div className="min-h-screen">
@@ -51,9 +72,13 @@ export default function AppLayout({ children, active = 'reviews' }: { children: 
                     <p className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                         Workspace
                     </p>
-                    <Link href="/reviews" className={navClass}>
+                    <Link href="/reviews" className={navClass(active === 'reviews')}>
                         <ReviewsIcon />
                         Reviews
+                    </Link>
+                    <Link href="/agent" className={navClass(active === 'agent')}>
+                        <TerminalIcon />
+                        Agent runs
                     </Link>
                 </nav>
 
@@ -83,10 +108,19 @@ export default function AppLayout({ children, active = 'reviews' }: { children: 
                         href="/reviews"
                         className={cn(
                             'rounded-lg px-2.5 py-1.5 text-sm font-medium',
-                            activeNav ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100',
+                            active === 'reviews' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100',
                         )}
                     >
                         Reviews
+                    </Link>
+                    <Link
+                        href="/agent"
+                        className={cn(
+                            'rounded-lg px-2.5 py-1.5 text-sm font-medium',
+                            active === 'agent' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100',
+                        )}
+                    >
+                        Agent
                     </Link>
                     <SignOutButton />
                 </nav>

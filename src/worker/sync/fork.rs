@@ -42,7 +42,7 @@ fn cred_detail(stderr: &str, n: usize) -> String {
 }
 
 /// `sync_fork_repo(...)` — one sync attempt for one fork: clone → merge upstream
-/// → Hermes Agent when needed → push (or open a PR when the branch is protected).
+/// → internal agent when needed → push (or open a PR when the branch is protected).
 ///
 /// Never throws: every exit returns a `SyncResult`. The workdir is removed on
 /// every non-dry exit (mirroring the Python `finally`).

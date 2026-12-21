@@ -86,7 +86,7 @@ pub async fn resolve_merge(
                     &ctx.local_branch,
                     conflicted,
                 ),
-                "hermes_sync_conflicts",
+                "agent_sync_conflicts",
                 fork,
                 dry,
             )
@@ -96,7 +96,7 @@ pub async fn resolve_merge(
             if salvaged.ok {
                 report.push(SALVAGE_LINE.to_string());
                 format!(
-                    "Hermes resolved {} conflict(s); agent call ended early ({}) — merge salvaged",
+                    "AI repair resolved {} conflict(s); agent call ended early ({}) — merge salvaged",
                     conflicted.len(),
                     head(&reportable(agent_run.snippet.as_str()), SALVAGE_SNIPPET),
                 )
@@ -141,7 +141,7 @@ pub async fn resolve_merge(
                     ),
                 };
             }
-            format!("Hermes resolved {} conflict(s)", conflicted.len())
+            format!("AI repair resolved {} conflict(s)", conflicted.len())
         }
     } else {
         let mut resolution = "clean merge".to_string();
@@ -167,7 +167,7 @@ pub async fn resolve_merge(
                     .run_sync(
                         workdir,
                         &quality_prompt(&ctx.fork, &ctx.parent, &ctx.upstream_branch, &merged_files),
-                        "hermes_sync_quality",
+                        "agent_sync_quality",
                         fork,
                         dry,
                     )
@@ -175,7 +175,7 @@ pub async fn resolve_merge(
                 if quality.ok {
                     let committed = sync_commit_if_dirty(run, workdir, "fix: auto-fix code quality [skip ci]");
                     resolution.push_str(if committed {
-                        " + Hermes quality pass committed"
+                        " + AI repair quality pass committed"
                     } else {
                         " + quality pass made no changes"
                     });

@@ -1,5 +1,6 @@
 //! External integrations and shared application state.
 
+pub mod agent_history;
 pub mod analytics;
 pub mod github;
 pub mod llm;

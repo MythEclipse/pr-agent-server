@@ -6,7 +6,7 @@
  * `AI_FIX_TIMEOUT` constant from line 76.
  *
  * THE SHAPE OF THE FLOW: clone the PR branch, work out which files it touches,
- * ask Hermes Agent to improve them, then decide whether it actually did
+ * ask the internal agent to improve them, then decide whether it actually did
  * anything, and if so push for it. Three properties of that are contracts:
  *
  * 1. THE AGENT NEVER PUSHES. The prompt says so, and is transcribed byte-exact
@@ -58,7 +58,7 @@ const SNIPPET: usize = 300; // `snippet[:300]` — line 961
 const PUSH_DETAIL: usize = 200; // `(stderr or stdout or "")[:200]` — line 951
 
 /** The `agent.post` seam. `AgentClient` satisfies it structurally. */
-pub use crate::worker::hermes_agent::PostOptions;
+pub use crate::worker::agent::PostOptions;
 
 /** The `run_ai_fix` verdict. */
 #[derive(Clone, Debug)]
@@ -397,10 +397,9 @@ pub async fn run_ai_fix(
             }),
     );
 
-    deps.report.push(format!(
-        "   🤖 Running Hermes Agent AI fix (max {AI_FIX_MAX_TURNS} turns)..."
-    ));
-    let label = format!("claude_pr_{pr}");
+    deps.report
+        .push(format!("   🤖 Running AI repair (max {AI_FIX_MAX_TURNS} turns)..."));
+    let label = format!("agent_pr_{pr}");
     deps.run(
         &[
             "remote".to_string(),
@@ -419,6 +418,8 @@ pub async fn run_ai_fix(
                 workdir: Some(workdir.clone()),
                 timeout_sec: Some(AI_FIX_TIMEOUT),
                 label: Some(label),
+                repo: Some(repo.to_string()),
+                pr: Some(pr as i32),
                 session_id: None,
             },
         )
@@ -531,7 +532,7 @@ pub async fn run_ai_fix(
             ok: true,
             commits: new_commits,
             tip_sha,
-            summary: format!("Hermes Agent pushed {new_commits} improvement commit(s)"),
+            summary: format!("AI repair pushed {new_commits} improvement commit(s)"),
         };
     }
     let said = reportable(&result.snippet);
@@ -541,14 +542,11 @@ pub async fn run_ai_fix(
         tip_sha: String::new(),
         summary: if clean_tree {
             format!(
-                "Hermes Agent found nothing to improve — no changes needed ({})",
+                "AI repair found nothing to improve — no changes needed ({})",
                 head(&said, SNIPPET)
             )
         } else {
-            format!(
-                "Hermes Agent ran but left uncommitted changes ({})",
-                head(&said, SNIPPET)
-            )
+            format!("AI repair ran but left uncommitted changes ({})", head(&said, SNIPPET))
         },
     }
 }

@@ -361,3 +361,61 @@ async fn tool_choice_none_is_sent_and_no_tools_are_offered(_app: Application) {
     assert_eq!(seen["stream"], false);
     assert!(seen.get("tools").is_none());
 }
+
+#[laravel::test]
+async fn chat_completion_with_tools_sends_single_tool_and_parses_tool_calls(_app: Application) {
+    let reply = serde_json::json!({
+        "model": "claude-sonnet-5-5",
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "checking repo",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "terminal",
+                        "arguments": "{\"command\":\"git status\"}"
+                    }
+                }]
+            }
+        }],
+        "usage": { "prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20 }
+    })
+    .to_string();
+    let stub = Stub::start(vec![(200, reply)]);
+    let client = laravel::http::client::Client::new();
+    let tools = [app::worker::agent::terminal_tool_definition()];
+    let messages = [serde_json::json!({ "role": "user", "content": "hi" })];
+    let res = app::services::llm::chat_completion_with_tools(
+        &client,
+        app::services::llm::ToolChatRequest {
+            base_url: &stub.base_url,
+            api_key: "test-key",
+            model: "claude-sonnet-5-5",
+            messages: &messages,
+            tools: &tools,
+            temperature: Some(0.2),
+            max_tokens: None,
+            timeout: std::time::Duration::from_secs(5),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.finish_reason, "tool_calls");
+    assert_eq!(res.tool_calls.len(), 1);
+    assert_eq!(res.tool_calls[0].id, "call_1");
+    assert_eq!(res.tool_calls[0].name, "terminal");
+    assert_eq!(res.tool_calls[0].arguments, "{\"command\":\"git status\"}");
+    assert_eq!(res.message["reasoning_content"], "checking repo");
+    assert_eq!(res.usage.total_tokens, 20);
+
+    let seen: Value = serde_json::from_str(&stub.bodies()[0]).unwrap();
+    assert_eq!(seen["tool_choice"], "auto");
+    assert_eq!(seen["stream"], false);
+    assert_eq!(seen["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(seen["tools"][0]["function"]["name"], "terminal");
+    assert!(seen.get("temperature").is_none());
+}

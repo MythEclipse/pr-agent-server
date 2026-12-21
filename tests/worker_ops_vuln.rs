@@ -286,6 +286,7 @@ struct EnvSnapshot {
     discord_webhook: Option<String>,
     discord_alert: Option<String>,
     notify: Option<String>,
+    agent_api_key: Option<String>,
     hermes_api_key: Option<String>,
 }
 
@@ -297,6 +298,7 @@ fn snapshot_env() -> EnvSnapshot {
         discord_webhook: env::var("DISCORD_WEBHOOK_URL").ok(),
         discord_alert: env::var("DISCORD_ALERT_WEBHOOK_URL").ok(),
         notify: env::var("PR_AGENT_NOTIFY_URL").ok(),
+        agent_api_key: env::var("PR_AGENT_AGENT_API_KEY").ok(),
         hermes_api_key: env::var("PR_AGENT_HERMES_API_KEY").ok(),
     }
 }
@@ -325,6 +327,10 @@ fn restore_env(saved: &EnvSnapshot) {
     match &saved.notify {
         Some(v) => unsafe { env::set_var("PR_AGENT_NOTIFY_URL", v) },
         None => unsafe { env::remove_var("PR_AGENT_NOTIFY_URL") },
+    }
+    match &saved.agent_api_key {
+        Some(v) => unsafe { env::set_var("PR_AGENT_AGENT_API_KEY", v) },
+        None => unsafe { env::remove_var("PR_AGENT_AGENT_API_KEY") },
     }
     match &saved.hermes_api_key {
         Some(v) => unsafe { env::set_var("PR_AGENT_HERMES_API_KEY", v) },
@@ -362,6 +368,7 @@ fn without_notify_urls<F: FnOnce() -> R, R>(f: F) -> R {
         "DISCORD_WEBHOOK_URL",
         "DISCORD_ALERT_WEBHOOK_URL",
         "PR_AGENT_NOTIFY_URL",
+        "PR_AGENT_AGENT_API_KEY",
         "PR_AGENT_HERMES_API_KEY",
     ] {
         unsafe { env::remove_var(key) };

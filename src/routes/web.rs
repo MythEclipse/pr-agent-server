@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::http::handlers::{auth, metrics, reviews, social};
+use crate::http::handlers::{agent_runs, auth, metrics, reviews, social};
 use crate::http::middleware::{ensure_allowed_email, require_admin};
 
 pub fn routes(route: &mut Router) {
@@ -23,10 +23,15 @@ pub fn routes(route: &mut Router) {
         route.middleware(require_admin).group(|route| {
             route.get("/reviews", reviews::index);
             route.get("/reviews/{id}", reviews::show);
+            route.get("/agent", agent_runs::index);
+            route.get("/agent/{id}", agent_runs::show);
             route.get("/api/v1/reviews", reviews::list_json);
             route.get("/api/v1/reviews/counts", reviews::counts_json);
             route.get("/api/v1/reviews/{id}", reviews::get_json);
             route.get("/api/v1/queue/stats", reviews::queue_stats_json);
+            route.get("/api/v1/agent/runs", agent_runs::list_json);
+            route.get("/api/v1/agent/runs/counts", agent_runs::counts_json);
+            route.get("/api/v1/agent/runs/{id}", agent_runs::get_json);
         });
     });
 

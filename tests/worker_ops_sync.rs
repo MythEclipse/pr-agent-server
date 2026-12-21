@@ -23,11 +23,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use app::worker::agent::{AgentClient, AgentClientOptions};
 use app::worker::cli::{run_cli, sync_hooks_exit_code};
 use app::worker::deps::{DEFAULT_WEBHOOK_URL, Workdirs, WorkerDeps};
 use app::worker::git::{GitResult, GitRunner, is_protected_push_error, is_workflow_push_error};
 use app::worker::github::{GitHubApi, RequestOpts};
-use app::worker::hermes_agent::{AgentClient, AgentClientOptions};
 use app::worker::ops::repo_list::to_owned_repo;
 use app::worker::ops::sync_hooks::{
     AUTO_MERGE_FILE, AUTO_MERGE_OPTOUT_LABEL, CODEQL_FILE, DEPENDABOT_FILE, GMW_DEPENDABOT_FILE, OWNER_DEFAULT,
@@ -125,6 +125,7 @@ fn hermetic_notify_env() -> HermeticNotifyEnvGuard {
         "DISCORD_WEBHOOK_URL",
         "DISCORD_ALERT_WEBHOOK_URL",
         "PR_AGENT_NOTIFY_URL",
+        "PR_AGENT_AGENT_API_KEY",
         "PR_AGENT_HERMES_API_KEY",
     ];
     let saved: HashMap<&'static str, Option<String>> = keys.iter().map(|k| (*k, env::var(k).ok())).collect();

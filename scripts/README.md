@@ -3,9 +3,6 @@
 Helper scripts that are not part of the application binary.
 
 - `release-notes-writer.cjs` — semantic-release generator template used by `.releaserc.json`.
-- `install-hermes-runtime.sh` — provisions the Hermes Agent runtime the worker's AI-fix
-  mode drives (`PR_AGENT_HERMES_ROOT`).
-- `smoke_hermes_api_server.py` — checks the 9router/Hermes API endpoint the worker uses.
 
 ## Worker
 
