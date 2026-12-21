@@ -111,7 +111,10 @@ async fn the_reviews_dashboard_lists_history_and_counts(app: Application) -> lar
         .equals("counts.queued", 1)
         .equals("total", 1);
 
-    app.get("/reviews/7").acting_as(&admin).await.assert_not_found();
+    app.get(format!("/reviews/{}", id + 1_000_000))
+        .acting_as(&admin)
+        .await
+        .assert_not_found();
 
     app.get(format!("/reviews/{id}"))
         .acting_as(&admin)

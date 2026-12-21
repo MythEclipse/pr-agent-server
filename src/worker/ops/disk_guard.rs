@@ -25,6 +25,8 @@ pub fn node_disk_deps(
 pub struct DiskGuardOptions {
     pub base: String,
     pub reap_at_pct: Option<u8>,
+    /// Filesystem checked alongside `base`; defaults to `/`.
+    pub system_path: Option<String>,
 }
 
 impl Default for DiskGuardOptions {
@@ -32,6 +34,7 @@ impl Default for DiskGuardOptions {
         Self {
             base: TMP_BASE.to_string(),
             reap_at_pct: Some(85),
+            system_path: None,
         }
     }
 }
@@ -241,7 +244,7 @@ pub fn guard_disk(deps: &DiskGuardDeps, opts: &DiskGuardOptions) -> DiskGuardRes
         .ok()
         .or_else(|| env::home_dir().map(|p| p.to_string_lossy().to_string()))
         .unwrap_or_default();
-    let system_path = "/";
+    let system_path = opts.system_path.as_deref().unwrap_or("/");
     let base = &opts.base;
 
     let base_before = space_of(base);
