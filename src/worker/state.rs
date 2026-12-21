@@ -1,7 +1,16 @@
 use std::collections::HashSet;
 use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Map, Value};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn fix_state_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 /// Per-PR record (`skip_reason` absent, not null, when there is no skip).
 pub type PrEntry = Map<String, Value>;
@@ -71,7 +80,8 @@ fn read_json_tolerant(file: &str) -> Map<String, Value> {
 }
 
 fn write_json_atomic(file: &str, payload: &str) -> std::io::Result<()> {
-    let tmp = format!("{file}.{}.tmp", std::process::id());
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = format!("{file}.{}.{seq}.tmp", std::process::id());
     fs::write(&tmp, payload)?;
     match fs::rename(&tmp, file) {
         Ok(()) => Ok(()),
@@ -88,9 +98,50 @@ pub fn load_fix_state(file: Option<&str>) -> FixState {
 
 /// Compact, no indent.
 pub fn save_fix_state(file: &str, state: &FixState) {
+    let _guard = fix_state_lock().lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(payload) = serde_json::to_string(state) {
         let _ = write_json_atomic(file, &payload);
     }
+}
+
+/// Merge a single `(repo, pr)` entry onto the latest on-disk fix state under a
+/// process lock so concurrent PR tasks never overwrite each other's updates.
+pub fn save_fix_state_entry(file: &str, repo: &str, pr: &str, entry: Option<&Value>) {
+    let _guard = fix_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut disk = read_json_tolerant(file);
+    if let Some(entry) = entry {
+        let repo_obj = disk
+            .entry(repo.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !repo_obj.is_object() {
+            *repo_obj = Value::Object(Map::new());
+        }
+        if let Some(map) = repo_obj.as_object_mut() {
+            map.insert(pr.to_string(), entry.clone());
+        }
+    } else if let Some(Value::Object(map)) = disk.get_mut(repo) {
+        map.remove(pr);
+        if map.is_empty() {
+            disk.remove(repo);
+        }
+    }
+    if let Ok(payload) = serde_json::to_string(&disk) {
+        let _ = write_json_atomic(file, &payload);
+    }
+}
+
+/// Prune closed/merged PR entries from the latest on-disk fix state under the
+/// same lock used by per-PR merges, returning the number of removed entries.
+pub fn prune_closed_fix_state_file(file: &str, open_prs: &HashSet<String>, threshold: Option<usize>) -> usize {
+    let _guard = fix_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut disk = read_json_tolerant(file);
+    let removed = prune_closed_fix_state(&mut disk, open_prs, threshold);
+    if removed > 0 {
+        if let Ok(payload) = serde_json::to_string(&disk) {
+            let _ = write_json_atomic(file, &payload);
+        }
+    }
+    removed
 }
 
 pub fn load_sync_state(file: Option<&str>) -> SyncState {

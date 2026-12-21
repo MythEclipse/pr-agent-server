@@ -17,7 +17,15 @@ use crate::services::review_history::{self, FinishInput};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
-const QUEUE_CONCURRENCY: usize = 2;
+const DEFAULT_QUEUE_CONCURRENCY: usize = 2;
+
+fn queue_concurrency() -> usize {
+    std::env::var("PR_AGENT_QUEUE_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_QUEUE_CONCURRENCY)
+}
 
 /// Process-local accounting for review jobs this server has in flight.
 #[derive(Clone)]
@@ -146,11 +154,12 @@ pub fn create() -> Application {
 }
 
 async fn tick_queue_pump(state: Inject<QueuePumpState>) -> laravel::Result<()> {
+    let limit = queue_concurrency();
     let in_flight = state.in_flight.load(Ordering::SeqCst);
-    if in_flight >= QUEUE_CONCURRENCY {
+    if in_flight >= limit {
         return Ok(());
     }
-    let slots = QUEUE_CONCURRENCY - in_flight;
+    let slots = limit - in_flight;
     let jobs = match queue::claim_due(slots as i64).await {
         Ok(jobs) => jobs,
         Err(err) => {

@@ -10,10 +10,13 @@
 //! The types here are structural: `GitHubApi` satisfies `GhClient` so production
 //! wiring is unchanged while the fan-out rules stay testable.
 
+use futures::stream::{self, StreamExt};
 use serde_json::Value;
 
 use crate::worker::deps::WorkerDeps;
 use crate::worker::github::{GitHubApi, RequestOpts};
+
+const SCAN_REPO_CONCURRENCY: usize = 8;
 
 /// `GhClient` plus the token minting `gather_open_prs` needs.
 #[allow(async_fn_in_trait)]
@@ -187,15 +190,27 @@ pub async fn gather_open_prs(deps: &WorkerDeps) -> Vec<OpenPr> {
             continue; // Python lines 308-309
         }
         let list = list_installation_repos(&deps.api, &token).await;
-        for repo in list {
-            let full_name = repo
-                .as_object()
-                .and_then(|o| o.get("full_name").and_then(|v| v.as_str()))
-                .map(str::to_string);
-            let Some(full_name) = full_name else {
-                continue;
-            };
-            let prs = list_open_prs(&deps.api, &token, &full_name).await;
+        let repo_names: Vec<String> = list
+            .into_iter()
+            .filter_map(|repo| {
+                repo.as_object()
+                    .and_then(|o| o.get("full_name").and_then(|v| v.as_str()))
+                    .map(str::to_string)
+            })
+            .collect();
+        let per_repo: Vec<(String, Vec<Value>)> = stream::iter(repo_names)
+            .map(|full_name| {
+                let api = deps.api.clone();
+                let token = token.clone();
+                async move {
+                    let prs = list_open_prs(&api, &token, &full_name).await;
+                    (full_name, prs)
+                }
+            })
+            .buffer_unordered(SCAN_REPO_CONCURRENCY)
+            .collect()
+            .await;
+        for (full_name, prs) in per_repo {
             for pr in prs {
                 results.push(OpenPr {
                     token: token.clone(),

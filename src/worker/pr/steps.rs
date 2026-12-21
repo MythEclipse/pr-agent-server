@@ -213,7 +213,7 @@ pub async fn step_bump_guard(deps: &WorkerDeps, c: &mut context::Ctx) -> bool {
         &bad.reason,
         None,
     );
-    context::persist(deps, &c.fix_state);
+    context::persist_pr(deps, c);
     if deps.dry {
         deps.report
             .push(format!("   🧪 dry run: would comment the evidence on #{}", c.pr_num));
@@ -375,7 +375,7 @@ pub async fn step_ai_fix(deps: &WorkerDeps, c: &mut context::Ctx, already: bool,
                 Value::from((deps.now_secs() + 30.0 * 60.0) as i64),
             );
         }
-        context::persist(deps, &c.fix_state);
+        context::persist_pr(deps, c);
         autofix::kill_orphaned_agent(deps, &c.repo, c.pr_num);
         let result = autofix::run_ai_fix(
             deps,
@@ -416,7 +416,7 @@ pub async fn step_ai_fix(deps: &WorkerDeps, c: &mut context::Ctx, already: bool,
             result.commits,
             None,
         );
-        context::persist(deps, &c.fix_state);
+        context::persist_pr(deps, c);
         if result.commits > 0 {
             c.out.fixed = true;
         }
@@ -558,7 +558,7 @@ async fn report_ai_fix_failure(deps: &WorkerDeps, c: &mut context::Ctx, summary:
     // A run cut off by its own turn/time allowance is counted FIRST.
     if context::is_budget_exhaustion(summary) {
         let runs = state::bump_budget_run(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
-        context::persist(deps, &c.fix_state);
+        context::persist_pr(deps, c);
         let left = AI_FIX_BUDGET_CEILING - runs;
         deps.report.push(if left > 0 {
             format!(
@@ -582,14 +582,14 @@ async fn report_ai_fix_failure(deps: &WorkerDeps, c: &mut context::Ctx, summary:
             &why,
             None,
         );
-        context::persist(deps, &c.fix_state);
+        context::persist_pr(deps, c);
         context::report_skip_notice(deps, c, &why).await;
         return;
     }
     if context::is_transient_infra(summary) {
         // A TRANSIENT infra failure — deliberately NOT recorded as a skip.
         let attempts = state::bump_attempt(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
-        context::persist(deps, &c.fix_state);
+        context::persist_pr(deps, c);
         deps.report.push(format!(
             "   🔁 Transient infra failure — will retry next tick (attempt {attempts})"
         ));

@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use super::proc::{ProcResult, SpawnOptions, spawn_sync_compat};
+
+static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Where the Hermes install root is expected, in priority order.
 pub const HERMES_ROOT_CANDIDATES: [&str; 3] = [
@@ -21,6 +25,7 @@ pub const DEFAULT_HERMES_MODEL: &str = "claude-sonnet-5-5";
 pub const AI_FIX_MAX_TURNS: u64 = 100;
 pub const SYNC_AGENT_TIMEOUT: u64 = 3600;
 pub const AI_FIX_TIMEOUT: u64 = 1800;
+pub const DEFAULT_HERMES_CONCURRENCY: usize = 4;
 pub const SNIPPET_TAIL: usize = 400;
 const DETAIL_HEAD: usize = 300;
 
@@ -93,6 +98,7 @@ pub struct AgentClientOptions {
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub is_root: Option<std::sync::Arc<RootCheck>>,
+    pub max_concurrency: Option<usize>,
 }
 
 pub struct AgentClient {
@@ -105,6 +111,7 @@ pub struct AgentClient {
     model: String,
     base_url: String,
     is_root: std::sync::Arc<RootCheck>,
+    semaphore: std::sync::Arc<Semaphore>,
 }
 
 impl Default for AgentClient {
@@ -113,8 +120,20 @@ impl Default for AgentClient {
     }
 }
 
+fn env_concurrency(var: &str, default: usize) -> usize {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
+}
+
 impl AgentClient {
     pub fn new(opts: AgentClientOptions) -> Self {
+        let max_concurrency = opts
+            .max_concurrency
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| env_concurrency("PR_AGENT_HERMES_CONCURRENCY", DEFAULT_HERMES_CONCURRENCY));
         Self {
             python: opts.python,
             root: opts.root,
@@ -131,6 +150,7 @@ impl AgentClient {
                 .or_else(|| std::env::var("PR_AGENT_HERMES_BASE_URL").ok().filter(|v| !v.is_empty()))
                 .unwrap_or_else(|| DEFAULT_HERMES_BASE_URL.to_string()),
             is_root: opts.is_root.unwrap_or_else(|| std::sync::Arc::new(default_is_root)),
+            semaphore: std::sync::Arc::new(Semaphore::new(max_concurrency)),
         }
     }
 
@@ -204,11 +224,13 @@ impl AgentClient {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
+        let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
         let stem = format!(
-            "{}-{}-{}",
+            "{}-{}-{}-{}",
             opts.label.as_deref().unwrap_or("agent"),
             std::process::id(),
-            stamp
+            stamp,
+            seq
         );
         let scratch = Path::new(&workdir)
             .parent()
@@ -252,6 +274,14 @@ impl AgentClient {
             return PostResult::err(format!("[INFRA] cannot write the agent spec: {err}"));
         }
 
+        let _permit = match self.semaphore.clone().acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => {
+                cleanup(&[spec_path, result_path, hermes_home, PathBuf::from(&driver_path)]);
+                return PostResult::err("[INFRA] Hermes Agent concurrency limiter closed");
+            }
+        };
+
         let argv = vec![
             python.clone(),
             driver_path.clone(),
@@ -263,20 +293,32 @@ impl AgentClient {
             timeout_ms: Some(timeout * 1000),
             env: Some(env),
         };
-        let result = match &self.spawn {
-            Some(spawn) => spawn(&argv, &spawn_options),
-            None => match spawn_sync_compat(&argv, &spawn_options) {
-                Ok(result) => result,
-                Err(err) => {
-                    cleanup(&[
-                        spec_path.clone(),
-                        result_path.clone(),
-                        hermes_home.clone(),
-                        PathBuf::from(&driver_path),
-                    ]);
-                    return PostResult::err(format!("[INFRA] failed to launch {python}: {err}"));
-                }
-            },
+        let spawner = self.spawn.clone();
+        let spawn_outcome = tokio::task::spawn_blocking(move || match spawner {
+            Some(spawn) => Ok(spawn(&argv, &spawn_options)),
+            None => spawn_sync_compat(&argv, &spawn_options),
+        })
+        .await;
+        let result = match spawn_outcome {
+            Ok(Ok(result)) => result,
+            Ok(Err(err)) => {
+                cleanup(&[
+                    spec_path.clone(),
+                    result_path.clone(),
+                    hermes_home.clone(),
+                    PathBuf::from(&driver_path),
+                ]);
+                return PostResult::err(format!("[INFRA] failed to launch {python}: {err}"));
+            }
+            Err(err) => {
+                cleanup(&[
+                    spec_path.clone(),
+                    result_path.clone(),
+                    hermes_home.clone(),
+                    PathBuf::from(&driver_path),
+                ]);
+                return PostResult::err(format!("[INFRA] failed to join {python} task: {err}"));
+            }
         };
 
         let output = format!("{}{}", result.stdout, result.stderr).trim().to_string();

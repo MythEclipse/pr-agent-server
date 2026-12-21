@@ -28,6 +28,14 @@ impl Report {
         }
     }
 
+    /// Drain all buffered lines in order (used to merge per-PR reports without interleaving).
+    pub fn take_lines(&self) -> Vec<String> {
+        match self.buffer.lock() {
+            Ok(mut buffer) => std::mem::take(&mut *buffer),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Emit and clear the buffer. Never fails.
     pub async fn flush(&self) {
         let report = {

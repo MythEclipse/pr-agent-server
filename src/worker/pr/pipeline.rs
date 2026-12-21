@@ -20,7 +20,9 @@
  */
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use futures::stream::{self, StreamExt};
 use serde_json::Value;
 
 use crate::worker::pr::context::{self, ctime, head_ci_cached, notify_skip_once};
@@ -28,10 +30,21 @@ use crate::worker::pr::gates::{resolve_conflict, step_merge, step_safety_and_ci}
 use crate::worker::pr::safety;
 use crate::worker::pr::scan;
 use crate::worker::pr::steps::{step_ai_fix, step_bump_guard, step_pin_guard, step_review};
+use crate::worker::report::Report;
 use crate::worker::state::{self, already_fixed};
 
 pub use crate::worker::deps::WorkerDeps;
 pub use crate::worker::pr::context::{Ctx, PrResult};
+
+pub const DEFAULT_PR_CONCURRENCY: usize = 4;
+
+fn pr_concurrency() -> usize {
+    std::env::var("PR_AGENT_PR_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_PR_CONCURRENCY)
+}
 
 /** Python's four counters (1859-1862), summed across the tick's PRs. */
 #[derive(Default)]
@@ -340,6 +353,7 @@ pub async fn run_tick(deps: &WorkerDeps) -> Vec<String> {
     for line in &sync_lines {
         report.push(line);
     }
+    let concurrency = pr_concurrency();
     if !all_prs.is_empty() {
         report.push(&format!("📋 Found {} open PR(s) to process", all_prs.len()));
         if context::AI_FIX_ENABLED {
@@ -347,9 +361,24 @@ pub async fn run_tick(deps: &WorkerDeps) -> Vec<String> {
         }
     }
 
+    let outcomes: Vec<(PrResult, Vec<String>)> = stream::iter(all_prs.iter().cloned())
+        .map(|open| {
+            let pr_report = Arc::new(Report::new());
+            let pr_deps = deps.with_report(pr_report.clone());
+            async move {
+                let res = process_pr(&pr_deps, &open).await;
+                (res, pr_report.take_lines())
+            }
+        })
+        .buffer_unordered(concurrency)
+        .collect()
+        .await;
+
     let mut counts = PrCounts::default();
-    for open in &all_prs {
-        let r = process_pr(deps, open).await;
+    for (r, pr_lines) in outcomes {
+        for line in pr_lines {
+            report.push(&line);
+        }
         if r.merged {
             counts.merged += 1;
         }
@@ -366,7 +395,6 @@ pub async fn run_tick(deps: &WorkerDeps) -> Vec<String> {
 
     // Prune AFTER the PRs are processed, so this tick's own entries survive.
     if !deps.dry {
-        let mut fix_state = deps.load_fix_state();
         let open_keys: HashSet<String> = all_prs
             .iter()
             .filter_map(|o| {
@@ -375,9 +403,8 @@ pub async fn run_tick(deps: &WorkerDeps) -> Vec<String> {
                     .map(|n| format!("{}/{n}", o.repo))
             })
             .collect();
-        let removed = state::prune_closed_fix_state(&mut fix_state, &open_keys, None);
+        let removed = state::prune_closed_fix_state_file(&deps.fix_state_file, &open_keys, None);
         if removed > 0 {
-            deps.save_fix_state(&fix_state);
             report.push(&format!(
                 "   🧹 Pruned {removed} fix-state entr(ies) for closed/merged PRs"
             ));

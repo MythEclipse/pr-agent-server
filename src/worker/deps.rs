@@ -284,6 +284,16 @@ impl WorkerDeps {
         state::save_fix_state(&self.fix_state_file, fix_state);
     }
 
+    pub fn save_fix_state_entry(&self, repo: &str, pr: &str, entry: Option<&serde_json::Value>) {
+        state::save_fix_state_entry(&self.fix_state_file, repo, pr, entry);
+    }
+
+    pub fn with_report(&self, report: Arc<Report>) -> Self {
+        let mut copy = self.clone();
+        copy.report = report;
+        copy
+    }
+
     pub fn load_sync_state(&self) -> SyncState {
         state::load_sync_state(Some(&self.sync_state_file))
     }

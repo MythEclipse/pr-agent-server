@@ -152,7 +152,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                     None,
                     Some(deps.now_secs() as i64),
                 );
-                context::persist(deps, &c.fix_state);
+                context::persist_pr(deps, c);
                 deps.report
                     .push("   ✅ Closed — Dependabot will open a fresh bump from the current config");
                 return;
@@ -171,7 +171,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                     None,
                     Some((deps.now_secs() - REBASE_WAIT_SECONDS as f64) as i64),
                 );
-                context::persist(deps, &c.fix_state);
+                context::persist_pr(deps, c);
                 deps.report.push(format!(
                     "   ⏭️  Close refused {failures}× at this SHA — manual review needed"
                 ));
@@ -195,7 +195,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                 None,
                 Some(deps.now_secs() as i64),
             );
-            context::persist(deps, &c.fix_state);
+            context::persist_pr(deps, c);
             deps.report.push(
                 if via == rebase::RebaseVia::Pat {
                     if step == rebase::RebaseStep::Rebase {
@@ -230,7 +230,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                 None,
                 Some((deps.now_secs() - REBASE_WAIT_SECONDS as f64) as i64),
             );
-            context::persist(deps, &c.fix_state);
+            context::persist_pr(deps, c);
             deps.report.push(if step == rebase::RebaseStep::Rebase {
                 format!("   ⏭️  Rebase request refused {failures}× at this SHA — escalating to recreate next tick")
             } else {
@@ -328,7 +328,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                 result.commits,
                 None,
             );
-            context::persist(deps, &c.fix_state);
+            context::persist_pr(deps, c);
             c.out.fixed = true;
             if recheck {
                 if let Some(fresh) = context::refetch_head(deps, c).await {
@@ -358,7 +358,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
                             "conflict_runs".to_string(),
                             serde_json::Value::from(prev_conflict_runs + 1),
                         );
-                        context::persist(deps, &c.fix_state);
+                        context::persist_pr(deps, c);
                     }
                 }
             } else {
@@ -368,7 +368,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
         }
         if result.ok {
             let runs = bump_conflict_run(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
-            context::persist(deps, &c.fix_state);
+            context::persist_pr(deps, c);
             deps.report
                 .push(format!("   ⏭️  No conflict repair was pushed: {}", result.summary));
             let left = CONFLICT_ATTEMPT_CEILING - runs;
@@ -394,7 +394,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
             .push(format!("   ⚠️  Conflict repair failed: {}", result.summary));
         if context::is_budget_exhaustion(&result.summary) {
             let runs = bump_budget_run(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
-            context::persist(deps, &c.fix_state);
+            context::persist_pr(deps, c);
             deps.report.push(if runs < AI_FIX_BUDGET_CEILING {
                 format!(
                     "   🔁 Agent exhausted its budget ({runs}/{AI_FIX_BUDGET_CEILING} at this SHA — retrying next tick)"
@@ -406,7 +406,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
         }
         if context::is_transient_infra(&result.summary) {
             let attempts = bump_attempt(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
-            context::persist(deps, &c.fix_state);
+            context::persist_pr(deps, c);
             deps.report.push(format!(
                 "   🔁 Transient infra failure — will retry next tick (attempt {attempts})"
             ));
@@ -425,7 +425,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
             &why,
             None,
         );
-        context::persist(deps, &c.fix_state);
+        context::persist_pr(deps, c);
         context::report_skip_notice(deps, c, &why).await;
         return;
     }
@@ -713,7 +713,7 @@ pub async fn step_merge(deps: &WorkerDeps, c: &mut context::Ctx) -> bool {
             &format!("gone: merge returned 404 ({msg})"),
             None,
         );
-        context::persist(deps, &c.fix_state);
+        context::persist_pr(deps, c);
         deps.report
             .push("   ⏭️  Tracking stopped — repo or PR is gone; no further merge attempts".to_string());
         return false;

@@ -212,6 +212,19 @@ pub fn persist(deps: &WorkerDeps, state: &FixState) {
     }
 }
 
+/** Merge only this PR's entry onto disk so parallel PR tasks do not clobber each other. */
+pub fn persist_pr(deps: &WorkerDeps, c: &Ctx) {
+    if !deps.dry {
+        let pr_key = c.pr_num.to_string();
+        let entry = c
+            .fix_state
+            .get(&c.repo)
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get(&pr_key));
+        deps.save_fix_state_entry(&c.repo, &pr_key, entry);
+    }
+}
+
 /**
  * `notify_skip_once` (485-495): the alert fires ONCE per PR+head_sha+reason.
  * The send comes BEFORE the flag is written (the Python's order).
@@ -232,7 +245,7 @@ pub async fn notify_skip_once(deps: &WorkerDeps, c: &mut Ctx, reason: &str) -> b
         .await;
     }
     mark_skip_notified(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), Some(&c.head_sha));
-    persist(deps, &c.fix_state);
+    persist_pr(deps, c);
     true
 }
 
@@ -242,7 +255,7 @@ pub async fn notify_skip_once(deps: &WorkerDeps, c: &mut Ctx, reason: &str) -> b
  */
 pub async fn note_failure(deps: &WorkerDeps, c: &mut Ctx, label: &str) -> i64 {
     let attempts = bump_attempt(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
-    persist(deps, &c.fix_state);
+    persist_pr(deps, c);
     deps.report.push(format!(
         "   🔁 {label} (attempt {attempts} at this SHA — retrying next tick)"
     ));
