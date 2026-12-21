@@ -1,3 +1,10 @@
+## [1.20.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.20.0...v1.20.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **worker:** sync pull_request_target Actions policy for auto-merge workflow ([f19a8f0](https://github.com/MythEclipse/pr-agent-server/commit/f19a8f0b2573d7db429b5a128fe0ebecd07ab33f))
+
 # [1.20.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.19.7...v1.20.0) (2026-12-21)
 
 
