@@ -2769,7 +2769,12 @@ async fn internal_agent_sends_only_terminal_tool_and_system_prompt(_app: laravel
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["function"]["name"], "terminal");
     assert_eq!(bodies[0]["tool_choice"], "auto");
-    assert_eq!(bodies[0]["messages"][0]["content"], AGENT_SYSTEM_PROMPT);
+    let sys_prompt = bodies[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(sys_prompt.starts_with(AGENT_SYSTEM_PROMPT));
+    assert!(sys_prompt.contains("Current working directory:"));
+    assert!(sys_prompt.contains("Batch independent read-only checks"));
+    assert!(sys_prompt.contains("POSIX /bin/sh"));
+    assert!(sys_prompt.contains("PIPESTATUS"));
     assert!(AGENT_SYSTEM_PROMPT.contains("only one tool: terminal"));
     assert!(AGENT_SYSTEM_PROMPT.contains("Do NOT push"));
     assert_eq!(stub.auth_headers()[0].as_deref(), Some("Bearer test-key"));
@@ -2887,6 +2892,8 @@ async fn internal_agent_real_terminal_executes_in_workdir_and_isolates_secrets(_
     assert!(tool_out.contains("NO_COLOR=1"));
     assert!(tool_out.contains("TERM=dumb"));
     assert!(tool_out.contains("SHELL=/bin/sh"));
+    assert!(tool_out.contains("/opt/rust/cargo/bin"));
+    assert!(tool_out.contains("/.cargo/bin"));
     for leaked in [
         "secret-agent-key",
         "secret-hermes-key",
@@ -3240,6 +3247,26 @@ async fn internal_agent_run_sync_executes_against_workdir(_app: laravel::Applica
     assert_eq!(r.snippet, "synced");
     assert!(SYNC_AGENT_TIMEOUT == 3600);
     assert!(PathBuf::from(&base).join("agent_sync_conflicts.prompt.txt").exists());
+}
+
+#[test]
+fn ai_fix_prompt_has_real_newlines_and_guards_shallow_merge() {
+    let findings = app::worker::pr::autofix::format_review_findings_section("- Fix null check");
+    assert!(
+        !findings.contains("\\n"),
+        "review findings must not contain literal escaped \\\\n"
+    );
+    let prompt = app::worker::pr::autofix::build_ai_fix_prompt(
+        17,
+        "acme/widgets",
+        "Bump deps",
+        "main",
+        &["package.json".to_string()],
+        &format!("CI failed on check.\n\n{findings}"),
+    );
+    assert!(!prompt.contains("\\n"), "prompt must not contain literal escaped \\\\n");
+    assert!(prompt.contains("git merge-base HEAD origin/main"));
+    assert!(prompt.contains("4. Do NOT push"));
 }
 
 // ── Discord ─────────────────────────────────────────────────────────────────

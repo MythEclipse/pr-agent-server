@@ -23,8 +23,8 @@ pub const AI_FIX_TIMEOUT: u64 = 1800;
 pub const DEFAULT_AGENT_CONCURRENCY: usize = 4;
 pub const DEFAULT_CMD_TIMEOUT_SEC: u64 = 180;
 pub const MAX_CMD_TIMEOUT_SEC: u64 = 600;
-pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
-pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 400 * 1024;
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 20 * 1024;
+pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 120 * 1024;
 pub const DEFAULT_REQUEST_RETRIES: usize = 5;
 pub const DEFAULT_RETRY_BACKOFF_MS: u64 = 1000;
 pub const MAX_RETRY_BACKOFF_MS: u64 = 30_000;
@@ -34,7 +34,7 @@ pub const TOOL_NAME: &str = "terminal";
 
 const DETAIL_HEAD: usize = 300;
 const CMD_PREVIEW_CHARS: usize = 160;
-const KEEP_RECENT_TOOL_MESSAGES: usize = 8;
+const KEEP_RECENT_TOOL_MESSAGES: usize = 6;
 
 pub const NOTIFY_ENV_VARS: [&str; 3] = [
     "DISCORD_WEBHOOK_URL",
@@ -249,7 +249,7 @@ pub fn terminal_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": TOOL_NAME,
-            "description": "Execute a shell command in the repository worktree using /bin/sh -c. Stdin is closed. Each call starts fresh in the worktree root (working directory does not persist across calls). Use this single tool to inspect files, edit files, run git commands, and run tests/builds.",
+            "description": "Execute a shell command in the repository worktree using POSIX /bin/sh -c (NOT bash — no PIPESTATUS, [[ ]], or source). Stdin is closed. Each call starts fresh in the worktree root (cd does not persist). Chain related commands with && or ; to minimize turns.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -308,6 +308,8 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
         env_u64(&["PR_AGENT_AGENT_CMD_TIMEOUT_SEC"], DEFAULT_CMD_TIMEOUT_SEC).min(MAX_CMD_TIMEOUT_SEC);
     let request_retries = env_usize(&["PR_AGENT_AGENT_REQUEST_RETRIES"], DEFAULT_REQUEST_RETRIES);
     let per_request_timeout_sec = env_u64(&["PR_AGENT_AGENT_REQUEST_TIMEOUT_SEC"], DEFAULT_PER_REQUEST_TIMEOUT_SEC);
+    let max_output_bytes = env_usize(&["PR_AGENT_AGENT_MAX_OUTPUT_BYTES"], DEFAULT_MAX_OUTPUT_BYTES);
+    let max_context_bytes = env_usize(&["PR_AGENT_AGENT_MAX_CONTEXT_BYTES"], DEFAULT_MAX_CONTEXT_BYTES);
     AgentRuntimeSummary {
         mode: "internal",
         tools: vec![TOOL_NAME],
@@ -317,8 +319,8 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
         ai_fix_timeout_sec: AI_FIX_TIMEOUT,
         sync_timeout_sec: SYNC_AGENT_TIMEOUT,
         cmd_timeout_sec,
-        max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-        max_context_bytes: DEFAULT_MAX_CONTEXT_BYTES,
+        max_output_bytes,
+        max_context_bytes,
         max_concurrency,
         request_retries,
         per_request_timeout_sec,
@@ -355,11 +357,11 @@ impl AgentClient {
             max_output_bytes: opts
                 .max_output_bytes
                 .filter(|&n| n > 0)
-                .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES),
+                .unwrap_or_else(|| env_usize(&["PR_AGENT_AGENT_MAX_OUTPUT_BYTES"], DEFAULT_MAX_OUTPUT_BYTES)),
             max_context_bytes: opts
                 .max_context_bytes
                 .filter(|&n| n > 0)
-                .unwrap_or(DEFAULT_MAX_CONTEXT_BYTES),
+                .unwrap_or_else(|| env_usize(&["PR_AGENT_AGENT_MAX_CONTEXT_BYTES"], DEFAULT_MAX_CONTEXT_BYTES)),
             max_turns: opts.max_turns.unwrap_or(AI_FIX_MAX_TURNS),
             model: opts
                 .model
@@ -439,8 +441,9 @@ impl AgentClient {
 
         let deadline = Instant::now() + Duration::from_secs(timeout_sec);
         let tools = [terminal_tool_definition()];
+        let system_message = build_system_message(&workdir);
         let mut messages = vec![
-            json!({ "role": "system", "content": AGENT_SYSTEM_PROMPT }),
+            json!({ "role": "system", "content": system_message }),
             json!({ "role": "user", "content": prompt }),
         ];
         let mut last_text = String::new();
@@ -1213,11 +1216,34 @@ fn trim_context_messages(messages: &mut [Value], max_bytes: usize) {
             continue;
         }
         let old_len = content.len();
-        obj.insert(
-            "content".to_string(),
-            Value::String(format!("[omitted earlier tool output: {old_len} bytes]")),
-        );
+        let header = content
+            .lines()
+            .take(2)
+            .filter(|l| l.starts_with("exit_code:") || l.starts_with("timed_out:"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let placeholder = if header.is_empty() {
+            format!("[omitted earlier tool output: {old_len} bytes]")
+        } else {
+            format!("[omitted earlier tool output: {old_len} bytes; {header}]")
+        };
+        obj.insert("content".to_string(), Value::String(placeholder));
     }
+}
+
+fn build_system_message(workdir: &str) -> String {
+    format!(
+        "{AGENT_SYSTEM_PROMPT}\n\
+         Current working directory: {workdir}\n\
+         Efficiency rules (minimize turns without hurting fix quality):\n\
+         - Shell is POSIX /bin/sh (NOT bash): never use `${{PIPESTATUS[0]}}`, `[[ ... ]]`, or `source`; use `; rc=$?; ...` or `. file`.\n\
+         - Do not guess paths like /home/user/repo or spend a turn only checking pwd/ls.\n\
+         - Batch independent read-only checks into a single terminal command (or emit parallel terminal calls in the same turn) instead of one file per turn.\n\
+         - Prefer concise output (`--stat`, `head`, `tail`, `-q`).\n\
+         - Once your fix is written, run all relevant checks (format/lint/typecheck/tests) together in one command; once green, review `git diff --stat` and commit in the same turn.\n\
+         - Never run `find /`; installed toolchains (cargo, node, npm, bun, python3, git) are already on PATH.\n\
+         - Skip verbose narration between tool calls; execute directly and summarize only at the end."
+    )
 }
 
 fn build_env() -> HashMap<String, String> {
@@ -1227,14 +1253,12 @@ fn build_env() -> HashMap<String, String> {
             env.insert(key.to_string(), value);
         }
     }
-    env.insert(
-        "PATH".to_string(),
-        "/opt/node/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin".to_string(),
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/var/lib/pr-agent-server".to_string());
+    let path = format!(
+        "/opt/rust/cargo/bin:{home}/.cargo/bin:{home}/.local/bin:{home}/.bun/bin:/opt/node/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
     );
-    env.insert(
-        "HOME".to_string(),
-        std::env::var("HOME").unwrap_or_else(|_| "/var/lib/pr-agent-server".to_string()),
-    );
+    env.insert("PATH".to_string(), path);
+    env.insert("HOME".to_string(), home);
     env.insert("SHELL".to_string(), "/bin/sh".to_string());
     env.insert("CI".to_string(), "1".to_string());
     env.insert("NO_COLOR".to_string(), "1".to_string());
