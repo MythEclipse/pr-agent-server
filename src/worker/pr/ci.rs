@@ -176,7 +176,7 @@ pub async fn check_ci_passed(api: &GitHubApi, token: &str, repo: &str, sha: &str
         return blocked;
     }
     if checks.is_empty() && legacy.count == 0 {
-        let msg = if all.is_empty() {
+        let msg = if !all.is_empty() {
             "✅ No test CI configured (only this worker's own merge job) — skipping CI gate"
         } else {
             "✅ No CI configured — skipping CI gate"

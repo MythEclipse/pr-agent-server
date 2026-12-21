@@ -23,7 +23,7 @@
 use regex::Regex;
 
 /// Python's `(safe, reasons, score)` triple, as an object.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SafetyResult {
     pub safe: bool,
     pub reasons: Vec<String>,

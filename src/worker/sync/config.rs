@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 /// One fork's resolved sync config. Every field has the Python's default from
 /// lines 994-1003; a per-repo override may replace any of them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SyncConfig {
     /// `cfg.get("enabled", True)` — a per-repo opt-out.
     pub enabled: bool,
@@ -30,7 +30,7 @@ pub struct SyncConfig {
 }
 
 /// `Pin the local/upstream branch pair instead of deriving it`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Branches {
     pub local: Option<String>,
     pub upstream: Option<String>,
@@ -38,7 +38,7 @@ pub struct Branches {
 
 /// A per-repo override. `repos` cannot appear here, and `max_per_tick` is
 /// worker-wide (excluded to keep a single budget per tick).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RepoOverride {
     pub enabled: Option<bool>,
     pub interval_h: Option<f64>,
@@ -70,7 +70,7 @@ pub const UPSTREAM_SYNC_DEFAULTS: SyncConfig = SyncConfig {
 };
 
 /// `pending_verify` as written by a successful push (Python lines 1647-1650).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingVerify {
     /// The merge commit we pushed.
     pub sha: String,
