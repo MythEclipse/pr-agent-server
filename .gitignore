@@ -1,6 +1,5 @@
 # Secrets — never commit
 *.pem
-!tests/fixtures/*.pem
 *credentials*.json
 webhook_secret.txt
 whsec*.txt

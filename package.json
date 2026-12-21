@@ -27,17 +27,17 @@
         "tailwind-merge": "^3.7.3",
         "tailwindcss": "^4.3.5",
         "typescript": "^7.1.2",
-        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000"
     },
     "devDependencies": {
-        "@types/node": "^22.13.5",
-        "concurrently": "^10.0.6",
-        "laravel-vite-plugin": "^3.2.0",
-        "nodemon": "3.1.11",
-        "vite-plus": "1.8.0"
+        "@types/node": "^26.6.12",
+        "concurrently": "^10.1.0",
+        "laravel-vite-plugin": "^3.2.1",
+        "nodemon": "3.1.14",
+        "vite-plus": "1.11.0"
     },
     "overrides": {
-        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000"
     },
     "engines": {
         "node": "^22.18.0 || ^24.11.0 || >=26.0.0"

@@ -1,15 +1,43 @@
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use app::config::PrAgentConfig;
 use app::services::github::GitHubProvider;
-use base64::Engine;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use common::{HttpStub, StubRequest, StubResponse, query_param};
 use laravel::config::Env;
+use rand::rng;
+use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey};
 use serde_json::{Value, json};
 
-const KEY: &str = include_str!("fixtures/github-app-pkcs1.pem");
+static FIXTURE: OnceLock<String> = OnceLock::new();
+
+/// Throwaway RSA private key generated at test time: no real secret is committed
+/// to the repository (the `tests/fixtures/*.pem` files were removed for this
+/// reason). Mirrors the key generation already used by `tests/github_key.rs`.
+fn fixture() -> &'static str {
+    FIXTURE.get_or_init(|| fixture_pem())
+}
+
+fn fixture_pem() -> String {
+    let mut rng = rng();
+    let key = PrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
+    let der = key
+        .to_pkcs1_der()
+        .expect("failed to serialize PKCS#1 key")
+        .as_bytes()
+        .to_vec();
+    let encoded = STANDARD.encode(&der);
+    let mut pem = String::new();
+    pem.push_str("-----BEGIN RSA PRIVATE KEY-----\n");
+    for chunk in encoded.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(chunk).expect("base64 is ASCII"));
+        pem.push('\n');
+    }
+    pem.push_str("-----END RSA PRIVATE KEY-----\n");
+    pem
+}
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HEADER: &str = "## PR Reviewer Guide 🔍";
 const COMMIT_URL: &str = "https://github.com/o/r/commit/abc123";
@@ -94,7 +122,7 @@ async fn get_diff_files_walks_past_100_files_instead_of_truncating(_app: laravel
         StubResponse::json(404, json!({ "message": "not found" }))
     });
     let cfg = cfg_for(&stub.base_url);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     let files = provider.get_diff_files().await.unwrap();
     assert_eq!(files.len(), 102);
     assert_eq!(files.last().unwrap().filename, "src/file-102.ts");
@@ -123,7 +151,7 @@ async fn get_diff_files_stops_after_a_short_page(_app: laravel::Application) {
         StubResponse::json(404, json!({ "message": "not found" }))
     });
     let cfg = cfg_for(&stub.base_url);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     let files = provider.get_diff_files().await.unwrap();
     assert_eq!(files.len(), 3);
     assert_eq!(*pages.lock().unwrap(), vec![1]);
@@ -156,7 +184,7 @@ async fn get_diff_files_ends_walk_on_full_page_then_empty_page(_app: laravel::Ap
         StubResponse::json(404, json!({ "message": "not found" }))
     });
     let cfg = cfg_for(&stub.base_url);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     let files = provider.get_diff_files().await.unwrap();
     assert_eq!(files.len(), 100);
     assert_eq!(*pages.lock().unwrap(), vec![1, 2]);
@@ -192,7 +220,7 @@ async fn list_issue_comments_reads_every_page(_app: laravel::Application) {
         StubResponse::json(404, json!({ "message": "not found" }))
     });
     let cfg = cfg_for(&stub.base_url);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     let comments = provider.list_issue_comments().await.unwrap();
     assert_eq!(comments.len(), 101);
     assert_eq!(comments.last().unwrap().id, 101);
@@ -221,7 +249,7 @@ async fn get_labels_reads_every_page(_app: laravel::Application) {
         StubResponse::json(404, json!({ "message": "not found" }))
     });
     let cfg = cfg_for(&stub.base_url);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     let labels = provider.get_labels().await.unwrap();
     assert_eq!(labels.len(), 101);
     assert!(labels.iter().any(|l| l == "pr-agent: skip"));
@@ -257,7 +285,7 @@ async fn renamed_file_loads_old_path_at_merge_base(_app: laravel::Application) {
             StubResponse::json(404, json!({ "message": "not found" }))
         });
         let cfg = cfg_for(&stub.base_url);
-        let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+        let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
         let files = provider.get_diff_files().await.unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].base_file, "old");
@@ -356,7 +384,7 @@ async fn persistent_comment_adds_updated_header_when_missing(_app: laravel::Appl
         "created_at": ""
     })]);
     let (cfg, _) = persistent_provider(&setup);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider
         .publish_persistent_comment("a review body with no header at all", HEADER, "review", false)
         .await
@@ -383,7 +411,7 @@ async fn persistent_comment_replaces_header_in_place(_app: laravel::Application)
         "created_at": ""
     })]);
     let (cfg, _) = persistent_provider(&setup);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider
         .publish_persistent_comment(&format!("{HEADER}\n\nfresh review body"), HEADER, "review", false)
         .await
@@ -406,7 +434,7 @@ async fn persistent_comment_matches_dependency_facts_before_header(_app: laravel
         "created_at": ""
     })]);
     let (cfg, _) = persistent_provider(&setup);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     let content = format!("### Dependency changes\n\n| Package | From | To | Change |\n\n{HEADER}\n\nfresh review");
     provider
         .publish_persistent_comment(&content, HEADER, "review", false)
@@ -423,7 +451,7 @@ async fn persistent_comment_matches_dependency_facts_before_header(_app: laravel
 async fn persistent_comment_stamps_commit_on_first_publish(_app: laravel::Application) {
     let setup = persistent_stub(vec![]);
     let (cfg, _) = persistent_provider(&setup);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider
         .publish_persistent_comment(&format!("{HEADER}\n\nfresh review body"), HEADER, "review", false)
         .await
@@ -453,7 +481,7 @@ async fn persistent_comment_cleans_duplicates_and_updates_latest(_app: laravel::
         }),
     ]);
     let (cfg, _) = persistent_provider(&setup);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider
         .publish_persistent_comment(&format!("{HEADER}\n\nfresh unified review"), HEADER, "review", false)
         .await
@@ -487,7 +515,7 @@ async fn persistent_comment_ignores_human_and_other_app_copies(_app: laravel::Ap
         comment(4, None),
     ]);
     let (cfg, _) = persistent_provider(&setup);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider
         .publish_persistent_comment("Fresh review", HEADER, "review", false)
         .await
@@ -506,7 +534,7 @@ async fn persistent_comment_publishes_new_when_only_human_copies_exist(_app: lar
         "created_at": ""
     })]);
     let (cfg, _) = persistent_provider(&setup);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider
         .publish_persistent_comment("Fresh review", HEADER, "review", false)
         .await
@@ -528,7 +556,7 @@ async fn installation_token_is_cached_while_more_than_60s_remain(_app: laravel::
         StubResponse::json(404, json!({ "message": "not found" }))
     });
     let cfg = cfg_for(&stub.base_url);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider.get_labels().await.unwrap();
     provider.get_labels().await.unwrap();
     let mints = stub
@@ -563,7 +591,7 @@ async fn installation_token_refreshes_when_less_than_60s_remain(_app: laravel::A
         StubResponse::json(404, json!({ "message": "not found" }))
     });
     let cfg = cfg_for(&stub.base_url);
-    let provider = GitHubProvider::new(&cfg, "o", "r", 7, KEY);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
     provider.get_labels().await.unwrap();
     provider.get_labels().await.unwrap();
     assert_eq!(*minted.lock().unwrap(), 2);
