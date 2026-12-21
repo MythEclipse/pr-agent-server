@@ -30,8 +30,9 @@ use app::worker::git::{GitResult, GitRunner, is_protected_push_error, is_workflo
 use app::worker::github::{GitHubApi, RequestOpts};
 use app::worker::ops::repo_list::to_owned_repo;
 use app::worker::ops::sync_hooks::{
-    AUTO_MERGE_FILE, AUTO_MERGE_OPTOUT_LABEL, CODEQL_FILE, DEPENDABOT_FILE, GMW_DEPENDABOT_FILE, OWNER_DEFAULT,
-    PR_AGENT_WEBHOOK_URL, SyncHooksDeps, SyncSummary, WEBHOOK_EVENTS, dependabot_template_body, run_sync_hooks,
+    AUTO_MERGE_FILE, AUTO_MERGE_OPTOUT_LABEL, AUTO_MERGE_POLICY_NAME, CODEQL_FILE, DEPENDABOT_FILE,
+    GMW_DEPENDABOT_FILE, OWNER_DEFAULT, PR_AGENT_WEBHOOK_URL, SyncHooksDeps, SyncSummary, WEBHOOK_EVENTS,
+    dependabot_template_body, run_sync_hooks,
 };
 use app::worker::ops::vuln_fixer::{
     Lane as VulnLane, PatchedVersion, VulnAlert, VulnDependency, VulnPackage, VulnSecurityAdvisory,
@@ -309,6 +310,7 @@ struct HooksFixture {
     hooks: Option<Vec<Value>>,
     files: Option<Map<String, Value>>,
     labels: Option<Vec<String>>,
+    policies: Option<Vec<Value>>,
     alerts: Option<Vec<Value>>,
     private: Option<bool>,
     root: Option<Vec<String>>,
@@ -499,9 +501,37 @@ fn hooks_stub(repos: Vec<String>, fixtures: HashMap<String, HooksFixture>) -> Ht
             return StubResponse::json(200, json!({ "content": { "sha": "new-sha" } }));
         }
 
-        // 9. Unrouted.
+        // 9. Actions policies: GET list / POST create.
+        if let Some((method4, repo)) = policies_route(&full) {
+            let held = st
+                .fixtures
+                .get(&repo)
+                .and_then(|f| f.policies.as_ref())
+                .cloned()
+                .unwrap_or_default();
+            if method4 == "GET" {
+                return StubResponse::json(200, json!({ "total_count": held.len(), "policies": held }));
+            }
+            if method4 == "POST" {
+                return StubResponse::json(201, json!({ "id": 1 }));
+            }
+        }
+
+        // 10. Unrouted.
         StubResponse::json(404, json!({ "message": format!("unrouted {method} {path}") }))
     })
+}
+
+/// Extract (method, repo) from `/repos/{repo}/actions/policies`.
+fn policies_route(full: &str) -> Option<(&str, String)> {
+    let (method, path) = full.split_once(' ')?;
+    let rest = path.strip_prefix("/repos/")?;
+    let (repo, tail) = rest.split_once("/actions/policies")?;
+    if tail.is_empty() {
+        Some((method, repo.to_string()))
+    } else {
+        None
+    }
 }
 
 /// Extract `owner/repo` from `GET /repos/{repo}/dependabot/alerts?...`.
@@ -1894,7 +1924,7 @@ async fn sync_hooks_posts_hook_with_brief_url_secret_events(_app: laravel::Appli
     assert_eq!(config.get("url").and_then(|v| v.as_str()), Some(PR_AGENT_URL));
     assert_eq!(config.get("content_type").and_then(|v| v.as_str()), Some("json"));
     assert_eq!(config.get("secret").and_then(|v| v.as_str()), Some("s3cr3t-value"));
-    assert_eq!(res.ok, 4);
+    assert_eq!(res.ok, 5);
     assert_eq!(res.skip, 1);
 }
 
@@ -1967,7 +1997,7 @@ async fn sync_hooks_does_not_post_when_repo_already_has_hook(_app: laravel::Appl
     let calls = stub.requests_calls();
     assert!(hook_posts(&calls).is_empty());
     assert_eq!(of(&calls, "GET", "/repos/asepharyana/GMW/hooks").len(), 1);
-    assert_eq!(res.ok, 3);
+    assert_eq!(res.ok, 4);
     assert_eq!(res.skip, 2);
 }
 
@@ -2161,6 +2191,170 @@ async fn sync_hooks_does_not_recreate_existing_label(_app: laravel::Application)
 }
 
 #[laravel::test]
+async fn sync_hooks_creates_auto_merge_policy_on_every_repo(_app: laravel::Application) {
+    let stub = hooks_stub(
+        vec!["asepharyana/GMW".into(), "asepharyana/Other".into()],
+        HashMap::new(),
+    );
+    let (deps, _arc) = hooks_deps(&stub, "pat", false, false, false);
+    let _ = run_sync_hooks(SyncHooksDeps {
+        api: deps.api.clone(),
+        gh_token: "pat".into(),
+        webhook_secret: "s".into(),
+        sync_security: false,
+        derive_vuln_lanes: false,
+        dry: false,
+    })
+    .await;
+    let calls = stub.requests_calls();
+    let posts: Vec<&Call> = calls
+        .iter()
+        .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/actions/policies"))
+        .collect();
+    let mut paths: Vec<&String> = posts.iter().map(|(_, p, _, _)| p).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            "/repos/asepharyana/GMW/actions/policies",
+            "/repos/asepharyana/Other/actions/policies"
+        ]
+    );
+    let body = call_json(posts[0]).unwrap();
+    assert_eq!(body.get("name").and_then(|v| v.as_str()), Some(AUTO_MERGE_POLICY_NAME));
+    assert_eq!(body.get("enforcement").and_then(|v| v.as_str()), Some("active"));
+    assert_eq!(
+        body.pointer("/conditions/workflow_path/include")
+            .and_then(|v| v.as_array()),
+        Some(&vec![json!(".github/workflows/dependabot-auto-merge.yml")])
+    );
+    assert_eq!(
+        body.pointer("/conditions/workflow_path/exclude")
+            .and_then(|v| v.as_array()),
+        Some(&vec![])
+    );
+    assert_eq!(
+        body.pointer("/rules/0/type").and_then(|v| v.as_str()),
+        Some("restrict_action_events")
+    );
+    assert_eq!(
+        body.pointer("/rules/0/parameters/allowed_events")
+            .and_then(|v| v.as_array()),
+        Some(&vec![json!("pull_request_target")])
+    );
+}
+
+#[laravel::test]
+async fn sync_hooks_does_not_recreate_existing_policy(_app: laravel::Application) {
+    let mut fixtures: HashMap<String, HooksFixture> = HashMap::new();
+    fixtures.insert(
+        "asepharyana/Other".into(),
+        HooksFixture {
+            policies: Some(vec![json!({ "id": 7, "name": AUTO_MERGE_POLICY_NAME })]),
+            ..Default::default()
+        },
+    );
+    let stub = hooks_stub(vec!["asepharyana/Other".into()], fixtures);
+    let (deps, _arc) = hooks_deps(&stub, "pat", false, false, false);
+    let res = run_sync_hooks(SyncHooksDeps {
+        api: deps.api.clone(),
+        gh_token: "pat".into(),
+        webhook_secret: "s".into(),
+        sync_security: false,
+        derive_vuln_lanes: false,
+        dry: false,
+    })
+    .await;
+    let calls = stub.requests_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/actions/policies"))
+            .count(),
+        0
+    );
+    assert!(
+        res.lines
+            .iter()
+            .any(|l| l.contains("auto-merge Actions policy already present"))
+    );
+}
+
+#[laravel::test]
+async fn sync_hooks_dry_mode_does_not_create_policy(_app: laravel::Application) {
+    let stub = hooks_stub(vec!["owner/repo".into()], HashMap::new());
+    let (deps, _arc) = hooks_deps(&stub, "s", true, false, false);
+    let res = run_sync_hooks(SyncHooksDeps {
+        api: deps.api.clone(),
+        gh_token: "t".into(),
+        webhook_secret: "s".into(),
+        sync_security: false,
+        derive_vuln_lanes: false,
+        dry: true,
+    })
+    .await;
+    let calls = stub.requests_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/actions/policies"))
+            .count(),
+        0
+    );
+    assert!(
+        res.lines
+            .iter()
+            .any(|l| l == "DRY owner/repo: auto-merge Actions policy would be created")
+    );
+}
+
+#[laravel::test]
+async fn sync_hooks_leaves_policy_alone_when_unreadable(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        let path = req.path.clone();
+        if path.starts_with("/user/repos?affiliation=owner&per_page=100") {
+            return StubResponse::json(200, json!([{ "full_name": "asepharyana/Other" }]));
+        }
+        if path == "/repos/asepharyana/Other/hooks" {
+            return StubResponse::json(200, json!([]));
+        }
+        if path.ends_with("/actions/policies") {
+            return StubResponse::json(403, json!({ "message": "Forbidden" }));
+        }
+        if path == "/repos/asepharyana/Other/labels/dependabot-no-auto-merge" {
+            return StubResponse::json(200, json!({ "name": AUTO_MERGE_OPTOUT_LABEL }));
+        }
+        if path.starts_with("/repos/asepharyana/Other/contents/") {
+            return StubResponse::json(404, json!({ "message": "Not Found" }));
+        }
+        StubResponse::json(404, json!({}))
+    });
+    let (deps, _arc) = hooks_deps(&stub, "s", false, false, false);
+    let res = run_sync_hooks(SyncHooksDeps {
+        api: deps.api.clone(),
+        gh_token: "pat".into(),
+        webhook_secret: "s".into(),
+        sync_security: false,
+        derive_vuln_lanes: false,
+        dry: false,
+    })
+    .await;
+    let calls = stub.requests_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/actions/policies"))
+            .count(),
+        0
+    );
+    assert!(
+        res.lines
+            .iter()
+            .any(|l| l.contains("Actions policies unreadable (HTTP 403)"))
+    );
+}
+
+#[laravel::test]
 async fn sync_hooks_deletes_legacy_auto_merge_copy(_app: laravel::Application) {
     let mut fixtures: HashMap<String, HooksFixture> = HashMap::new();
     fixtures.insert(
@@ -2311,7 +2505,7 @@ async fn sync_hooks_no_secret_makes_no_hook_request(_app: laravel::Application) 
     assert!(hook_posts(&calls).is_empty());
     assert_eq!(calls.iter().filter(|(_, p, _, _)| p.ends_with("/hooks")).count(), 0);
     assert_eq!(content_puts(&calls).len(), 4);
-    assert_eq!(res.ok, 6);
+    assert_eq!(res.ok, 8);
     assert_eq!(res.skip, 2);
 }
 
@@ -2382,11 +2576,11 @@ async fn sync_hooks_summary_counts_every_action_once(_app: laravel::Application)
         dry: false,
     })
     .await;
-    assert_eq!(res.ok, 5);
+    assert_eq!(res.ok, 7);
     assert_eq!(res.skip, 5);
-    assert_eq!(res.lines.len(), 10);
-    assert_eq!(res.lines.iter().filter(|l| l.contains("asepharyana/GMW")).count(), 5);
-    assert_eq!(res.lines.iter().filter(|l| l.contains("asepharyana/Other")).count(), 5);
+    assert_eq!(res.lines.len(), 12);
+    assert_eq!(res.lines.iter().filter(|l| l.contains("asepharyana/GMW")).count(), 6);
+    assert_eq!(res.lines.iter().filter(|l| l.contains("asepharyana/Other")).count(), 6);
 }
 
 #[laravel::test]
@@ -2426,7 +2620,7 @@ async fn sync_hooks_skips_file_that_already_matches(_app: laravel::Application) 
         .len(),
         1
     );
-    assert_eq!(res.ok, 1);
+    assert_eq!(res.ok, 2);
     assert_eq!(res.skip, 3);
 }
 
@@ -2553,7 +2747,7 @@ async fn sync_hooks_counts_failed_write_as_neither_ok_nor_skip(_app: laravel::Ap
     .await;
     let calls = stub.requests_calls();
     assert_eq!(res.ok, 1);
-    assert_eq!(res.skip, 3);
+    assert_eq!(res.skip, 4);
     let report = res.lines.join("\n");
     assert!(report.contains("asepharyana/Other"));
     assert!(report.contains("405"));
@@ -2608,7 +2802,7 @@ async fn sync_hooks_leaves_file_alone_when_unreadable(_app: laravel::Application
     let calls = stub.requests_calls();
     assert_eq!(content_puts(&calls).len(), 0);
     assert_eq!(res.ok, 1);
-    assert_eq!(res.skip, 3);
+    assert_eq!(res.skip, 4);
     let report = res.lines.join("\n");
     assert!(report.contains("403"));
 }
@@ -2674,7 +2868,7 @@ async fn sync_hooks_lists_callers_own_when_no_list_injected(_app: laravel::Appli
         .collect();
     assert_eq!(listing.len(), 1);
     assert!(listing[0].1.contains("page=1"));
-    assert_eq!(res.ok, 3);
+    assert_eq!(res.ok, 4);
 }
 
 #[laravel::test]

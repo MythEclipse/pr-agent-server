@@ -26,6 +26,7 @@ pub const GMW_DEPENDABOT_FILE: &str = "dependabot-gmw.yml";
 pub const AUTO_MERGE_FILE: &str = "dependabot-auto-merge.yml";
 pub const CODEQL_FILE: &str = "codeql.yml";
 pub const AUTO_MERGE_OPTOUT_LABEL: &str = "dependabot-no-auto-merge";
+pub const AUTO_MERGE_POLICY_NAME: &str = "Allow pull_request_target for Dependabot auto-merge";
 
 const GITHUB_DIR: &str = ".github";
 const WORKFLOWS_DIR: &str = ".github/workflows";
@@ -170,6 +171,91 @@ async fn sync_hook(api: &GitHubApi, repo: &str, token: &str, secret: &str, dry: 
         Step {
             ok: false,
             line: format!("⏭️  {repo}: pr-agent webhook not created (HTTP {})", created.status),
+        }
+    }
+}
+
+/// Step — make sure the repo's Actions policy allows `pull_request_target`
+/// for the auto-merge workflow.
+///
+/// GitHub blocks `pull_request_target` on public repositories by default: the
+/// run ends in `startup_failure` with zero jobs and no logs. The auto-merge
+/// workflow deliberately runs from the base branch with a write token, so the
+/// repository opts back in with an explicit policy scoped to that one workflow
+/// file. The policy is idempotent by name — a repo that already has it is left
+/// alone.
+async fn sync_auto_merge_policy(api: &GitHubApi, repo: &str, token: &str, dry: bool) -> Step {
+    let listed = api
+        .request("GET", &format!("/repos/{repo}/actions/policies"), token_opts(token))
+        .await;
+    if listed.status != 200 {
+        return Step {
+            ok: false,
+            line: format!(
+                "⏭️  {repo}: Actions policies unreadable (HTTP {}) — auto-merge policy left alone",
+                listed.status
+            ),
+        };
+    }
+    let exists = listed
+        .data
+        .get("policies")
+        .and_then(|v| v.as_array())
+        .map(|policies| {
+            policies
+                .iter()
+                .any(|p| p.get("name").and_then(|n| n.as_str()) == Some(AUTO_MERGE_POLICY_NAME))
+        })
+        .unwrap_or(false);
+    if exists {
+        return Step {
+            ok: false,
+            line: format!("⏭️  {repo}: auto-merge Actions policy already present"),
+        };
+    }
+
+    if dry {
+        return Step {
+            ok: true,
+            line: format!("DRY {repo}: auto-merge Actions policy would be created"),
+        };
+    }
+
+    let created = api
+        .request(
+            "POST",
+            &format!("/repos/{repo}/actions/policies"),
+            token_opts_json(
+                token,
+                serde_json::json!({
+                    "name": AUTO_MERGE_POLICY_NAME,
+                    "enforcement": "active",
+                    "conditions": {
+                        "workflow_path": {
+                            "include": [format!("{WORKFLOWS_DIR}/{AUTO_MERGE_FILE}")],
+                            "exclude": [],
+                        }
+                    },
+                    "rules": [{
+                        "type": "restrict_action_events",
+                        "parameters": { "allowed_events": ["pull_request_target"] }
+                    }],
+                }),
+            ),
+        )
+        .await;
+    if created.status == 200 || created.status == 201 {
+        Step {
+            ok: true,
+            line: format!("✅ {repo}: auto-merge Actions policy created"),
+        }
+    } else {
+        Step {
+            ok: false,
+            line: format!(
+                "⏭️  {repo}: auto-merge Actions policy not created (HTTP {})",
+                created.status
+            ),
         }
     }
 }
@@ -586,6 +672,7 @@ pub async fn run_sync_hooks(deps: SyncHooksDeps) -> SyncSummary {
             .await,
         );
         record!(sync_opt_out_label(&deps.api, &repo, &token, dry).await);
+        record!(sync_auto_merge_policy(&deps.api, &repo, &token, dry).await);
 
         let verdict = code_scanning_for(&deps.api, &repo, &token).await;
         if !verdict.allowed {
