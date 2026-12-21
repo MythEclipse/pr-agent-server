@@ -28,6 +28,10 @@ OnFailure=pr-agent-alert@%N.service
 
 [Service]
 Type=oneshot
+# Deploy stops an in-flight tick with SIGTERM so it cannot keep running the old
+# binary. The wrapper exits 143 in that case; treat it as a clean stop so a
+# deploy does not fire the OnFailure alert (real failures still exit non-143).
+SuccessExitStatus=143
 User=pr-agent
 Group=pr-agent
 WorkingDirectory=/opt/pr-agent-server
