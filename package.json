@@ -34,7 +34,7 @@
         "concurrently": "^10.1.0",
         "laravel-vite-plugin": "^3.2.1",
         "nodemon": "3.1.14",
-        "vite-plus": "1.11.0"
+        "vite-plus": "1.11.1"
     },
     "overrides": {
         "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000"
