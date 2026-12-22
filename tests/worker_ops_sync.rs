@@ -32,7 +32,7 @@ use app::worker::ops::repo_list::to_owned_repo;
 use app::worker::ops::sync_hooks::{
     AUTO_MERGE_FILE, AUTO_MERGE_OPTOUT_LABEL, AUTO_MERGE_POLICY_NAME, CODEQL_FILE, DEPENDABOT_FILE,
     GMW_DEPENDABOT_FILE, OWNER_DEFAULT, PR_AGENT_WEBHOOK_URL, SyncHooksDeps, SyncSummary, WEBHOOK_EVENTS,
-    dependabot_template_body, run_sync_hooks,
+    dependabot_lanes_for, dependabot_template_body, filter_dependabot_template, run_sync_hooks,
 };
 use app::worker::ops::vuln_fixer::{
     Lane as VulnLane, PatchedVersion, VulnAlert, VulnDependency, VulnPackage, VulnSecurityAdvisory,
@@ -2410,6 +2410,95 @@ async fn sync_hooks_does_not_delete_when_legacy_copy_already_gone(_app: laravel:
 }
 
 #[test]
+fn sync_hooks_filter_dependabot_template_keeps_only_manifest_lanes() {
+    let template = template_body("dependabot.yml").unwrap();
+    let keep = dependabot_lanes_for(&["README.md".into(), "package.json".into()], false);
+    let body = filter_dependabot_template(template, &keep);
+    let lanes: Vec<(String, String)> = lanes_in_config(&body)
+        .into_iter()
+        .map(|l| (l.ecosystem, l.directory))
+        .collect();
+    assert_eq!(
+        lanes,
+        vec![
+            ("npm".to_string(), "/".to_string()),
+            ("github-actions".to_string(), "/".to_string()),
+        ]
+    );
+    // Header comments stay; the dropped lanes' bodies and their comments go.
+    assert!(body.contains("# Dependabot v2"));
+    assert!(body.contains("open-pull-requests-limit: 5"));
+    assert!(!body.contains("directory: \"/apps/tauri\""));
+    assert!(body.ends_with('\n'));
+    assert_eq!(body.matches("- package-ecosystem:").count(), 2);
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&body).expect("filtered template must stay valid YAML");
+    assert_eq!(parsed["updates"].as_sequence().unwrap().len(), 2);
+}
+
+#[test]
+fn sync_hooks_filter_dependabot_template_keeps_all_manifest_lanes() {
+    let template = template_body("dependabot.yml").unwrap();
+    let roots: Vec<String> = [
+        "package.json",
+        "composer.json",
+        "Cargo.toml",
+        "pom.xml",
+        "requirements.txt",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let keep = dependabot_lanes_for(&roots, true);
+    let body = filter_dependabot_template(template, &keep);
+    assert_eq!(lanes_in_config(&body).len(), 7);
+    assert_eq!(body.matches("- package-ecosystem:").count(), 7);
+}
+
+#[test]
+fn sync_hooks_dependabot_lanes_require_present_manifests() {
+    let lanes = dependabot_lanes_for(&["README.md".into()], false);
+    assert_eq!(lanes, vec![("github-actions".to_string(), "/".to_string())]);
+}
+
+#[laravel::test]
+async fn sync_hooks_drops_dependabot_lanes_without_manifests(_app: laravel::Application) {
+    let stub = hooks_stub(
+        vec!["MythEclipse/docs-only".into()],
+        HashMap::from_iter([(
+            "MythEclipse/docs-only".into(),
+            HooksFixture {
+                files: Some(Map::new()),
+                private: Some(false),
+                root: Some(vec!["README.md".into(), ".github".into()]),
+                ..Default::default()
+            },
+        )]),
+    );
+    let (deps, _arc) = hooks_deps(&stub, "s", false, false, false);
+    let _ = run_sync_hooks(SyncHooksDeps {
+        api: deps.api.clone(),
+        gh_token: "pat".into(),
+        webhook_secret: "s".into(),
+        sync_security: false,
+        derive_vuln_lanes: false,
+        dry: false,
+    })
+    .await;
+    let calls = stub.requests_calls();
+    let put = content_puts(&calls)
+        .into_iter()
+        .find(|(_, p, _, _)| p.ends_with(&format!("/contents/{DEPENDABOT_PATH}")))
+        .expect("dependabot PUT not found");
+    let body = unb64(
+        call_json(put)
+            .and_then(|v| v.get("content").and_then(|v| v.as_str()))
+            .unwrap(),
+    );
+    let lanes: Vec<String> = lanes_in_config(&body).into_iter().map(|l| l.ecosystem).collect();
+    assert_eq!(lanes, vec!["github-actions".to_string()]);
+}
+
+#[test]
 fn sync_hooks_template_excludes_own_check_run() {
     let wf = template_body("dependabot-auto-merge.yml").unwrap();
     assert!(wf.contains("SELF_CHECK_NAME"));
@@ -3260,17 +3349,14 @@ async fn sync_code_scanning_does_not_install_on_private_repo_without_advanced_se
     })
     .await;
     let calls = stub.requests_calls();
+    // The root listing is read for Dependabot lane selection, but never turned
+    // into a CodeQL workflow on this repo.
     assert!(
         !content_puts(&calls)
             .iter()
             .any(|(_, p, _, _)| p.ends_with(&format!("/contents/{CODEQL_PATH}")))
     );
-    // bare root listing is never read
-    assert!(
-        !calls
-            .iter()
-            .any(|(_, p, _, _)| p == "/repos/MythEclipse/secret-app/contents/")
-    );
+    assert_eq!(calls.iter().filter(|(m, _, _, _)| m == "DELETE").count(), 0);
 }
 
 #[laravel::test]
