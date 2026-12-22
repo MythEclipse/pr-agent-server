@@ -1,3 +1,10 @@
+## [1.21.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.1...v1.21.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **sync:** drop Dependabot lanes whose manifest the repo lacks ([3c0a87c](https://github.com/MythEclipse/pr-agent-server/commit/3c0a87c29c2b2989691c6f72899c7c17628807d1))
+
 ## [1.21.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.0...v1.21.1) (2026-12-21)
 
 
