@@ -1,6 +1,6 @@
 [Unit]
 Description=pr-agent fork-config sync (Dependabot files + pr-agent webhook)
-Documentation=file:///opt/pr-agent-server/pr-agent-server worker
+Documentation=https://github.com/MythEclipse/pr-agent-server
 After=network-online.target
 
 # A failed run must not be silent: every unit here is Type=oneshot under a

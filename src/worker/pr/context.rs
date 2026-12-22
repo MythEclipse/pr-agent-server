@@ -244,7 +244,7 @@ pub async fn notify_skip_once(deps: &WorkerDeps, c: &mut Ctx, reason: &str) -> b
         )
         .await;
     }
-    mark_skip_notified(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), Some(&c.head_sha));
+    mark_skip_notified(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), None);
     persist_pr(deps, c);
     true
 }

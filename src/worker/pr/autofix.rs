@@ -32,7 +32,7 @@ use crate::worker::git::GitResult;
 use crate::worker::github::{GitHubApi, RequestOpts};
 use crate::worker::lock::process_start_time;
 use crate::worker::pr::ci_evidence::{ci_failure_section, collect_ci_failures};
-use crate::worker::pr::lockfix::{TMP_BASE, clone_pr, head, reportable};
+use crate::worker::pr::lockfix::{clone_pr, head, reportable};
 
 /** Python `TRACKING_DIR` (line 81) — the PID-file directory. */
 pub const TRACKING_DIR: &str = "/tmp/pr-queue-pids";
@@ -380,7 +380,7 @@ pub async fn run_ai_fix(
     review_findings: &str,
 ) -> AiFixResult {
     let workdirs = deps.workdirs();
-    let workdir = format!("{TMP_BASE}/{}_{pr}", repo.replace('/', "_"));
+    let workdir = format!("{}/{}_{pr}", workdirs.base, repo.replace('/', "_"));
     let pid_file = pid_file_for(repo, pr);
 
     // REUSE THE CLONE ACROSS TICKS.

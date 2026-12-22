@@ -1226,14 +1226,14 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
     let _ = fs::remove_dir_all(&workdir);
     let _ = fs::create_dir_all(&workdir);
 
-    // clone
+    // clone default branch, then create/reset the fix branch locally
     let token_url = crate::worker::git::credential_url(&opts.token, &plan.repo);
     let args = vec![
         "clone".to_string(),
         token_url,
         workdir.clone(),
         "--branch".to_string(),
-        branch.clone(),
+        opts.default_branch.clone(),
         "--depth".to_string(),
         CLONE_DEPTH.to_string(),
     ];
@@ -1243,6 +1243,18 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
         return failure_result(format!(
             "clone failed: {}",
             head(&redact_credentials(&cloned.stderr), 200)
+        ));
+    }
+    let checked_out = run_git(
+        &["checkout".to_string(), "-B".to_string(), branch.clone()],
+        Some(&workdir),
+        Some(30),
+    );
+    if checked_out.code != 0 {
+        let _ = fs::remove_dir_all(&workdir);
+        return failure_result(format!(
+            "checkout failed: {}",
+            head(&redact_credentials(&checked_out.stderr), 200)
         ));
     }
 

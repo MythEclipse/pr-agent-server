@@ -29,7 +29,7 @@
 # deduplicated by head SHA.
 [Unit]
 Description=PR-Agent housekeeping (disk guard, security settings, branch hygiene, CI triage)
-Documentation=file:///opt/pr-agent-server/pr-agent-server worker
+Documentation=https://github.com/MythEclipse/pr-agent-server
 After=network-online.target
 Wants=network-online.target
 OnFailure=pr-agent-alert@%N.service

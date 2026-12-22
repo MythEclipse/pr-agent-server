@@ -24,7 +24,7 @@
 # `alreadyOpen` and skipped, and the lane work is a config sync.
 [Unit]
 Description=PR-Agent vulnerability autofix (Dependabot lanes + dependency bumps)
-Documentation=file:///opt/pr-agent-server/pr-agent-server worker
+Documentation=https://github.com/MythEclipse/pr-agent-server
 After=network-online.target
 Wants=network-online.target
 
