@@ -506,6 +506,112 @@ async fn code_scanning_for(api: &GitHubApi, repo: &str, token: &str) -> CodeScan
     )
 }
 
+/// The Dependabot lanes a repo's tree can actually serve.
+///
+/// Dependabot records `dependency_file_not_found` for a lane whose directory
+/// holds no manifest, which fails the whole scheduled "Dependabot Updates" run.
+/// So a lane is emitted only when its manifest is present: `package.json` at
+/// the root, `package.json` under `/apps/tauri`, `composer.json`, `Cargo.toml`,
+/// `pom.xml`, or a Python manifest. `github-actions` always stays.
+pub fn dependabot_lanes_for(root_names: &[String], tauri_package: bool) -> Vec<(String, String)> {
+    let has = |name: &str| root_names.iter().any(|n| n == name);
+    let mut lanes: Vec<(String, String)> = Vec::new();
+    if has("package.json") {
+        lanes.push(("npm".to_string(), "/".to_string()));
+    }
+    if tauri_package {
+        lanes.push(("npm".to_string(), "/apps/tauri".to_string()));
+    }
+    if has("composer.json") {
+        lanes.push(("composer".to_string(), "/".to_string()));
+    }
+    if has("Cargo.toml") {
+        lanes.push(("cargo".to_string(), "/".to_string()));
+    }
+    if has("pom.xml") {
+        lanes.push(("maven".to_string(), "/".to_string()));
+    }
+    if has("requirements.txt") || has("pyproject.toml") || has("Pipfile") || has("setup.py") {
+        lanes.push(("pip".to_string(), "/".to_string()));
+    }
+    lanes.push(("github-actions".to_string(), "/".to_string()));
+    lanes
+}
+
+fn yaml_scalar(raw: &str) -> String {
+    raw.trim().trim_matches('"').trim_matches('\'').to_string()
+}
+
+fn entry_field(block: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}:");
+    block
+        .split('\n')
+        .map(|l| l.trim())
+        .map(|l| l.strip_prefix("- ").unwrap_or(l))
+        .find(|l| l.starts_with(&prefix))
+        .map(|l| yaml_scalar(&l[prefix.len()..]))
+}
+
+/// Drop every `updates:` entry whose `(package-ecosystem, directory)` is not in
+/// `keep`, keeping the header comments and every kept entry byte for byte.
+///
+/// A lane's leading comment block travels with it: comments and blank lines
+/// directly above `- package-ecosystem:` belong to that entry, not to the one
+/// before it.
+pub fn filter_dependabot_template(template: &str, keep: &[(String, String)]) -> String {
+    let lines: Vec<&str> = template.split_inclusive('\n').collect();
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with("- package-ecosystem:"))
+        .map(|(i, _)| i)
+        .collect();
+    if starts.is_empty() {
+        return template.to_string();
+    }
+    // Where each entry's comment block begins (and the previous entry ends).
+    let lead: Vec<usize> = starts
+        .iter()
+        .map(|&start| {
+            let mut i = start;
+            while i > 0 {
+                let prev = lines[i - 1].trim();
+                if prev.is_empty() || prev.starts_with('#') {
+                    i -= 1;
+                } else {
+                    break;
+                }
+            }
+            i
+        })
+        .collect();
+
+    let mut out = String::new();
+    for line in &lines[..lead[0]] {
+        out.push_str(line);
+    }
+    for idx in 0..starts.len() {
+        let end = lead.get(idx + 1).copied().unwrap_or(lines.len());
+        let block: String = lines[lead[idx]..end].concat();
+        let ecosystem = entry_field(&block, "package-ecosystem").unwrap_or_default();
+        let directory = entry_field(&block, "directory").unwrap_or_default();
+        if keep.iter().any(|(eco, dir)| *eco == ecosystem && *dir == directory) {
+            out.push_str(&block);
+        }
+    }
+    out
+}
+
+/// The Dependabot workflow body for a repo: the template filtered to the lanes
+/// its tree can serve. With no root listing (API unreadable) the full template
+/// is written rather than guessing the tree.
+fn dependabot_body_for(root_names: Option<&[String]>, tauri_package: bool, template: &str) -> String {
+    match root_names {
+        Some(names) => filter_dependabot_template(template, &dependabot_lanes_for(names, tauri_package)),
+        None => template.to_string(),
+    }
+}
+
 fn codeql_languages_for(root_names: &[String]) -> Vec<String> {
     let mut langs: Vec<String> = Vec::new();
     if root_names.iter().any(|n| n == "package.json") {
@@ -609,7 +715,45 @@ pub async fn run_sync_hooks(deps: SyncHooksDeps) -> SyncSummary {
             record!(sync_hook(&deps.api, &repo, &token, &secret, dry).await);
         }
 
+        // One root listing per repo: it decides which Dependabot lanes are
+        // valid (a lane without a manifest fails the whole Dependabot run) and
+        // which CodeQL languages to scan. An unreadable listing leaves the
+        // dependabot body at the full template and skips CodeQL, as before.
+        let root = deps
+            .api
+            .request("GET", &format!("/repos/{repo}/contents/"), token_opts(&token))
+            .await;
+        let root_names: Option<Vec<String>> = if root.status == 200 {
+            Some(
+                root.data
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|entry| entry.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
+        } else {
+            None
+        };
+        let tauri_package = match &root_names {
+            Some(names) if names.iter().any(|n| n == "apps") => {
+                deps.api
+                    .request(
+                        "GET",
+                        &format!("/repos/{repo}/contents/apps/tauri/package.json"),
+                        token_opts(&token),
+                    )
+                    .await
+                    .status
+                    == 200
+            }
+            _ => false,
+        };
         let dependabot_template = dependabot_template_for(&repo);
+        let dependabot_body = dependabot_body_for(root_names.as_deref(), tauri_package, dependabot_template);
+        let dependabot_template = dependabot_body.as_str();
         if derive_lanes {
             match fetch_open_dependabot_alerts_result(&deps.api, &repo, &token).await {
                 AlertsResult { ok: false, status, .. } => {
@@ -677,43 +821,28 @@ pub async fn run_sync_hooks(deps: SyncHooksDeps) -> SyncSummary {
         let verdict = code_scanning_for(&deps.api, &repo, &token).await;
         if !verdict.allowed {
             record!(remove_stale_file(&deps.api, &repo, &format!("{WORKFLOWS_DIR}/{CODEQL_FILE}"), &token, dry,).await,);
-        } else {
-            let root = deps
-                .api
-                .request("GET", &format!("/repos/{repo}/contents/"), token_opts(&token))
-                .await;
-            if root.status == 200 {
-                let root_names: Vec<String> = root
-                    .data
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|entry| entry.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let languages = codeql_languages_for(&root_names);
-                if !languages.is_empty() {
-                    match codeql_workflow_body(
-                        template_body(CODEQL_FILE).expect("codeql template embedded"),
-                        &languages,
-                    ) {
-                        Ok(body) => record!(
-                            sync_file(
-                                &deps.api,
-                                &repo,
-                                &format!("{WORKFLOWS_DIR}/{CODEQL_FILE}"),
-                                &body,
-                                &token,
-                                dry,
-                            )
-                            .await,
-                        ),
-                        Err(_) => record!(Step {
-                            ok: false,
-                            line: format!("⚠️  {repo}: codeql workflow could not be rendered"),
-                        }),
-                    }
+        } else if let Some(root_names) = &root_names {
+            let languages = codeql_languages_for(root_names);
+            if !languages.is_empty() {
+                match codeql_workflow_body(
+                    template_body(CODEQL_FILE).expect("codeql template embedded"),
+                    &languages,
+                ) {
+                    Ok(body) => record!(
+                        sync_file(
+                            &deps.api,
+                            &repo,
+                            &format!("{WORKFLOWS_DIR}/{CODEQL_FILE}"),
+                            &body,
+                            &token,
+                            dry,
+                        )
+                        .await,
+                    ),
+                    Err(_) => record!(Step {
+                        ok: false,
+                        line: format!("⚠️  {repo}: codeql workflow could not be rendered"),
+                    }),
                 }
             }
         }
