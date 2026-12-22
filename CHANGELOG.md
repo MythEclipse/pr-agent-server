@@ -1,3 +1,10 @@
+## [1.21.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.2...v1.21.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **deps:** override minimatch to 11.0.21 to clear GHSA-c859-jr93-m5j4 ([05a310a](https://github.com/MythEclipse/pr-agent-server/commit/05a310a505be0e769ca98801febb4f5c40b9a2b8))
+
 ## [1.21.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.1...v1.21.2) (2026-12-22)
 
 
