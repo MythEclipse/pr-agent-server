@@ -1,3 +1,10 @@
+## [1.21.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.4...v1.21.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* **worker:** clone default branch for vuln fixes and clean systemd/autofix bugs ([fae159c](https://github.com/MythEclipse/pr-agent-server/commit/fae159c4e83e1d6d998afbeb88316a294f5b39a2))
+
 ## [1.21.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.3...v1.21.4) (2026-12-22)
 
 
