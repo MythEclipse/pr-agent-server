@@ -1,3 +1,10 @@
+## [1.21.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.3...v1.21.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* **deps:** align vite-plus 1.11.1 with vite-plus-core 8.4.4001 ([1e9c023](https://github.com/MythEclipse/pr-agent-server/commit/1e9c02347101931480637350719f6b08d2269bcf))
+
 ## [1.21.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.2...v1.21.3) (2026-12-22)
 
 
