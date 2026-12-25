@@ -1,3 +1,10 @@
+## [1.21.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.5...v1.21.6) (2026-12-25)
+
+
+### Bug Fixes
+
+* **worker:** allow advisory review findings when security is clean and score >= 70 ([d24bf56](https://github.com/MythEclipse/pr-agent-server/commit/d24bf568bafb520b6614dcc47abd13f3458aecfc))
+
 ## [1.21.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.4...v1.21.5) (2026-12-22)
 
 
