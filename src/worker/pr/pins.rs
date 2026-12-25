@@ -57,9 +57,9 @@ pub type PinViolation = (String, String, String);
  * that reach the None branch are hand-written or corrupt.
  */
 pub fn toolchain_pin_violation(repo: &str, title: &str) -> Option<PinViolation> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(BUMP_TITLE).unwrap());
     let pins = pins_for(repo)?; // Python lines 528-529
-    let re = regex::Regex::new(BUMP_TITLE).unwrap();
-    let caps = re.captures(title)?; // Python line 532-533
+    let caps = RE.captures(title)?; // Python line 532-533
     let pkg = caps.get(1).map(|m| m.as_str().to_string())?;
     let old_ver = caps.get(2).map(|m| m.as_str().to_string())?;
     let new_ver = caps.get(3).map(|m| m.as_str().to_string())?;
@@ -83,8 +83,10 @@ pub fn toolchain_pin_violation(repo: &str, title: &str) -> Option<PinViolation> 
  * reproduces its accept set for the input this regex can capture.
  */
 fn to_major(ver: &str) -> Option<i64> {
+    static DIGITS_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\d+$").unwrap());
     let segment = ver.split('.').next().unwrap_or("");
-    if !regex::Regex::new(r"^\d+$").unwrap().is_match(segment) {
+    if !DIGITS_RE.is_match(segment) {
         return None;
     }
     segment.parse::<i64>().ok()

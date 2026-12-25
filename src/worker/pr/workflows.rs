@@ -18,6 +18,7 @@
  */
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use base64::Engine as _;
 use percent_encoding::utf8_percent_encode;
@@ -113,7 +114,8 @@ fn leading_spaces(line: &str) -> usize {
 }
 
 fn is_block_scalar_header(val: &str) -> bool {
-    regex::Regex::new(r"^[|>][+-]?\d*$").unwrap().is_match(val.trim())
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[|>][+-]?\d*$").unwrap());
+    RE.is_match(val.trim())
 }
 
 /** Extract top-level `name:` from a GitHub Actions workflow YAML, or `None`. */
@@ -138,8 +140,8 @@ pub fn extract_workflow_name(yaml: &str) -> Option<String> {
         }
         let clean_owned = strip_yaml_comment(raw_line);
         let clean = clean_owned.trim();
-        let caps = regex::Regex::new(r"^name\s*:\s*(.*)$").unwrap();
-        let Some(m) = caps.captures(clean) else {
+        static NAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^name\s*:\s*(.*)$").unwrap());
+        let Some(m) = NAME_RE.captures(clean) else {
             continue;
         };
         let val = m.get(1).map(|g| g.as_str().trim()).unwrap_or("");
@@ -197,12 +199,13 @@ fn parse_flow_sequence(raw: &str) -> Option<Vec<String>> {
 }
 
 fn is_default_branch_only_list(items: &[String]) -> bool {
+    static GLOB_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(GLOB_OR_NEGATION_RE).unwrap());
     if items.is_empty() {
         return false;
     }
     items
         .iter()
-        .all(|b| !regex::Regex::new(GLOB_OR_NEGATION_RE).unwrap().is_match(b) && DEFAULT_BRANCHES.contains(&b.as_str()))
+        .all(|b| !GLOB_RE.is_match(b) && DEFAULT_BRANCHES.contains(&b.as_str()))
 }
 
 /**
@@ -224,8 +227,9 @@ fn push_block_triggers_on_pr(lines: &[String]) -> bool {
             continue;
         }
         let indent = leading_spaces(raw);
-        let caps = regex::Regex::new(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$").unwrap();
-        let Some(m) = caps.captures(clean) else {
+        static KEY_RE: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$").unwrap());
+        let Some(m) = KEY_RE.captures(clean) else {
             return true;
         };
         let key = m.get(1).map(|g| g.as_str()).unwrap_or("");
@@ -355,14 +359,16 @@ pub fn workflow_triggers_on_pr(yaml: &str) -> bool {
         }
         let clean_owned = strip_yaml_comment(raw);
         let clean = clean_owned.trim();
-        let caps = regex::Regex::new(r#"^(?:on|'on'|"on")\s*:\s*(.*)$"#).unwrap();
-        if let Some(m) = caps.captures(clean) {
+        static ON_RE: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r#"^(?:on|'on'|"on")\s*:\s*(.*)$"#).unwrap());
+        if let Some(m) = ON_RE.captures(clean) {
             on_line_idx = Some(i);
             on_inline_val = m.get(1).map(|g| g.as_str().trim()).unwrap_or("").to_string();
             break;
         }
-        let any_key = regex::Regex::new(r"^[^:#\s][^:]*:\s*(.*)$").unwrap();
-        if let Some(m) = any_key.captures(clean) {
+        static ANY_KEY_RE: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"^[^:#\s][^:]*:\s*(.*)$").unwrap());
+        if let Some(m) = ANY_KEY_RE.captures(clean) {
             let v = m.get(1).map(|g| g.as_str().trim()).unwrap_or("");
             if is_block_scalar_header(v) {
                 block_indent = Some(0);
@@ -440,8 +446,9 @@ pub fn workflow_triggers_on_pr(yaml: &str) -> bool {
         if indent != base_indent {
             return true;
         }
-        let caps = regex::Regex::new(r#"^([A-Za-z0-9_'-]+|"[^"]+")\s*:\s*(.*)$"#).unwrap();
-        let Some(m) = caps.captures(clean) else {
+        static EVENT_KEY_RE: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r#"^([A-Za-z0-9_'-]+|"[^"]+")\s*:\s*(.*)$"#).unwrap());
+        let Some(m) = EVENT_KEY_RE.captures(clean) else {
             return true;
         };
         let ev = unquote_yaml_scalar(m.get(1).map(|g| g.as_str()).unwrap_or(""))

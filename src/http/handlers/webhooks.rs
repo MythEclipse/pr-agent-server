@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use laravel::container::Inject;
 use laravel::http::StatusCode;
 use laravel::prelude::*;
@@ -26,9 +28,8 @@ fn verify_signature(secret: &str, body: &str, signature_header: Option<&str>) ->
     let Some(signature) = signature_header else {
         return false;
     };
-    let valid_format = regex::Regex::new(r"(?i)^sha256=[0-9a-f]{64}$")
-        .unwrap()
-        .is_match(signature);
+    static SIG_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^sha256=[0-9a-f]{64}$").unwrap());
+    let valid_format = SIG_RE.is_match(signature);
     if secret.is_empty() || !valid_format {
         return false;
     }
@@ -127,9 +128,11 @@ pub async fn handle_webhook(
     let mut owner = String::new();
     let mut repo = String::new();
     if let Some(url) = pr.get("url").and_then(|v| v.as_str())
-        && let Some(caps) = regex::Regex::new(r"/repos/([^/]+)/([^/]+)/pulls/")
-            .unwrap()
-            .captures(url)
+        && let Some(caps) = {
+            static URL_RE: LazyLock<regex::Regex> =
+                LazyLock::new(|| regex::Regex::new(r"/repos/([^/]+)/([^/]+)/pulls/").unwrap());
+            URL_RE.captures(url)
+        }
     {
         owner = caps[1].to_string();
         repo = caps[2].to_string();

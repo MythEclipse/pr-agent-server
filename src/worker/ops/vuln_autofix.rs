@@ -65,6 +65,29 @@ const UPDATE_TIMEOUT_SEC: u64 = 900;
 
 static CARGO_AMBIGUOUS: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?i)specification .* is ambiguous").unwrap());
+static COMPOSER_RETRY_ON: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new("does not satisfy that requirement|requires php|conflicts with|locked to version|not satisfiable")
+        .unwrap()
+});
+static PNPM_LOCK_BLOCK: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^(?:packages|snapshots):\s*\n((?:(?:[ \t]+\S.*|\s*)\n?)*)").unwrap());
+static CARGO_NAME_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#"(?m)^\s*name\s*=\s*"([^"]+)""#).unwrap());
+static CARGO_VERSION_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#"(?m)^\s*version\s*=\s*"([^"]+)""#).unwrap());
+static PNPM_PACKAGE_MANAGER_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^pnpm@(\d+)").unwrap());
+static YARN_PACKAGE_MANAGER_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^yarn@(\d+)").unwrap());
+static JSON_INDENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\n([^\S\n]+)").unwrap());
+static YAML_NEEDS_QUOTES_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[:#@<>*&!|]").unwrap());
+static OVERRIDES_HEADER_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^overrides:\s*$").unwrap());
+static OVERRIDES_BLOCK_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\s+\S|^\s*$").unwrap());
+static COMPOSER_LINE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?i)locked to version|conflicts with|requires|satisfiable by").unwrap());
+static COMPOSER_NAME_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"([a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)").unwrap());
+static NPM_ERESOLVE_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)ERESOLVE|peer dep").unwrap());
+static CARGO_PARENT_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"required by package `([A-Za-z0-9_.-]+) v").unwrap());
 
 /// One unit of work: a single package, on a single manifest, in one repo.
 #[derive(Debug, Clone)]
@@ -359,13 +382,9 @@ pub fn fix_command_for(plan: &VulnFixPlan, yarn_berry: bool) -> FixCommand {
                 "--no-scripts".to_string(),
                 "--ignore-platform-req=php".to_string(),
             ];
-            let retry_on = regex::Regex::new(
-                "does not satisfy that requirement|requires php|conflicts with|locked to version|not satisfiable",
-            )
-            .unwrap();
             FixCommand::Command {
                 argv,
-                retry_on: Some(retry_on),
+                retry_on: Some(COMPOSER_RETRY_ON.clone()),
                 fallback: Some(fallback),
             }
         }
@@ -501,8 +520,7 @@ pub fn lock_package_count(lock_path: &str) -> Option<usize> {
             .unwrap_or(0);
         Some(packages)
     } else if file == "pnpm-lock.yaml" {
-        let re = regex::Regex::new(r"(?m)^(?:packages|snapshots):\s*\n((?:(?:[ \t]+\S.*|\s*)\n?)*)").unwrap();
-        let block = re
+        let block = PNPM_LOCK_BLOCK
             .captures(&raw)
             .and_then(|caps| caps.get(1).map(|m| m.as_str()))
             .unwrap_or("");
@@ -547,14 +565,12 @@ pub fn locked_versions_of(lock_path: &str, pkg: &str) -> Option<Vec<String>> {
         }
         Some(out)
     } else if file == "cargo.lock" {
-        let name_re = regex::Regex::new(r#"(?m)^\s*name\s*=\s*"([^"]+)""#).unwrap();
-        let version_re = regex::Regex::new(r#"(?m)^\s*version\s*=\s*"([^"]+)""#).unwrap();
         let mut out: Vec<String> = Vec::new();
         for block in raw.split("[[package]]").skip(1) {
-            let name = name_re
+            let name = CARGO_NAME_RE
                 .captures(block)
                 .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
-            let version = version_re
+            let version = CARGO_VERSION_RE
                 .captures(block)
                 .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
             if name.as_deref() == Some(pkg) {
@@ -623,8 +639,7 @@ pub fn write_forced_version(
     let (field, label) = match file {
         "package-lock.json" | "npm-shrinkwrap.json" => (vec!["overrides"], "overrides"),
         "pnpm-lock.yaml" => {
-            let major = regex::Regex::new(r"^pnpm@(\d+)")
-                .unwrap()
+            let major = PNPM_PACKAGE_MANAGER_RE
                 .captures(opts.package_manager)
                 .and_then(|caps| caps.get(1).map(|m| m.as_str().parse::<u32>().unwrap_or(0)))
                 .unwrap_or(0);
@@ -679,8 +694,7 @@ pub fn write_forced_version(
     new_map.insert(key.clone(), Value::String(patched_version.to_string()));
     block.insert(leaf.to_string(), Value::Object(new_map));
 
-    let indent = regex::Regex::new(r"\n([^\S\n]+)")
-        .unwrap()
+    let indent = JSON_INDENT_RE
         .captures(raw)
         .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
         .unwrap_or_else(|| "\t".to_string());
@@ -695,7 +709,7 @@ pub fn write_forced_version(
 
 /// Append (or replace) one entry under `overrides:` in a `pnpm-workspace.yaml`.
 pub fn write_workspace_override(raw: &str, key: &str, version: &str) -> String {
-    let entry = if regex::Regex::new(r"[:#@<>*&!|]").unwrap().is_match(key) {
+    let entry = if YAML_NEEDS_QUOTES_RE.is_match(key) {
         format!("  \"{key}\": {version}")
     } else {
         format!("  {key}: {version}")
@@ -705,9 +719,7 @@ pub fn write_workspace_override(raw: &str, key: &str, version: &str) -> String {
     } else {
         raw.trim_end().split('\n').map(|s| s.to_string()).collect()
     };
-    let start = lines
-        .iter()
-        .position(|line| regex::Regex::new(r"^overrides:\s*$").unwrap().is_match(line));
+    let start = lines.iter().position(|line| OVERRIDES_HEADER_RE.is_match(line));
     match start {
         None => {
             let mut out = lines.join("\n");
@@ -721,8 +733,7 @@ pub fn write_workspace_override(raw: &str, key: &str, version: &str) -> String {
         }
         Some(start) => {
             let mut end = start + 1;
-            let block_re = regex::Regex::new(r"^\s+\S|^\s*$").unwrap();
-            while end < lines.len() && block_re.is_match(&lines[end]) {
+            while end < lines.len() && OVERRIDES_BLOCK_RE.is_match(&lines[end]) {
                 end += 1;
             }
             let escaped = regex::escape(key);
@@ -797,13 +808,11 @@ fn emit_value(value: &Value, indent: &str, level: usize, out: &mut String) {
 /// The packages a composer conflict names as the reason it cannot proceed.
 pub fn composer_blockers(output: &str, pkg: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let line_re = regex::Regex::new(r"(?i)locked to version|conflicts with|requires|satisfiable by").unwrap();
-    let name_re = regex::Regex::new(r"([a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*)").unwrap();
     for line in output.split('\n') {
-        if !line_re.is_match(line) {
+        if !COMPOSER_LINE_RE.is_match(line) {
             continue;
         }
-        for caps in name_re.captures_iter(line) {
+        for caps in COMPOSER_NAME_RE.captures_iter(line) {
             let name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             if name == pkg || name.starts_with("ext-") || name.starts_with("lib-") {
                 continue;
@@ -1194,7 +1203,7 @@ fn force_version(plan: &VulnFixPlan, pkg_path: &str, workspace_path: &str, ctx: 
 fn retry_reason(why: &str, retry_on: &Option<regex::Regex>) -> bool {
     match retry_on {
         Some(re) => re.is_match(why),
-        None => regex::Regex::new(r"(?i)ERESOLVE|peer dep").unwrap().is_match(why),
+        None => NPM_ERESOLVE_RE.is_match(why),
     }
 }
 
@@ -1411,8 +1420,7 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
         }
         // Cargo: the patch can sit outside the parent's requirement.
         if file == "cargo.lock" && why.contains("failed to select a version for the requirement") {
-            let parent = regex::Regex::new(r"required by package `([A-Za-z0-9_.-]+) v")
-                .unwrap()
+            let parent = CARGO_PARENT_RE
                 .captures(&why)
                 .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
             if let Some(parent) = parent.as_deref().filter(|p| *p != plan.package_name) {
@@ -1487,8 +1495,7 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
                 );
                 let retry_why = format!("{}{}", updated.stderr, updated.stdout);
                 if updated.code != 0 && retry_why.contains("failed to select a version for the requirement") {
-                    let parent = regex::Regex::new(r"required by package `([A-Za-z0-9_.-]+) v")
-                        .unwrap()
+                    let parent = CARGO_PARENT_RE
                         .captures(&retry_why)
                         .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()));
                     if let Some(parent) = parent.as_deref().filter(|p| *p != plan.package_name) {
@@ -1759,8 +1766,7 @@ fn is_yarn_berry(workdir: &str, cwd: &str) -> bool {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(manifest) = serde_json::from_str::<Value>(&raw) {
                 if let Some(declared) = manifest.get("packageManager").and_then(|v| v.as_str()) {
-                    let major = regex::Regex::new(r"^yarn@(\d+)")
-                        .unwrap()
+                    let major = YARN_PACKAGE_MANAGER_RE
                         .captures(declared)
                         .and_then(|caps| caps.get(1).map(|m| m.as_str().parse::<u32>().unwrap_or(0)))
                         .unwrap_or(0);

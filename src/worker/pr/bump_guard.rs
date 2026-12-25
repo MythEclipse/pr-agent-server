@@ -48,7 +48,8 @@ pub struct BadBump {
 
 /** Parse a single-package Dependabot bump title, or None for anything else. */
 pub fn parse_single_bump(title: &str) -> Option<(String, String, String)> {
-    let m = regex::Regex::new(SINGLE_BUMP).unwrap().captures(title)?;
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(SINGLE_BUMP).unwrap());
+    let m = RE.captures(title)?;
     Some((
         m.get(1).map(|g| g.as_str().to_string()).unwrap_or_default(),
         m.get(2).map(|g| g.as_str().to_string()).unwrap_or_default(),
@@ -61,6 +62,8 @@ const PLATFORM_WORD: &str =
 
 /** Is this dependency list a set of PLATFORM BINARY wrappers? */
 pub fn is_platform_wrapper_set(deps: Option<&Value>) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(PLATFORM_WORD).unwrap());
     let names: Vec<&str> = match deps {
         Some(Value::Object(o)) => o.keys().map(|s| s.as_str()).collect(),
         _ => return false,
@@ -68,8 +71,7 @@ pub fn is_platform_wrapper_set(deps: Option<&Value>) -> bool {
     if names.is_empty() {
         return false;
     }
-    let re = regex::Regex::new(PLATFORM_WORD).unwrap();
-    names.iter().all(|n| re.is_match(n))
+    names.iter().all(|n| RE.is_match(n))
 }
 
 /**

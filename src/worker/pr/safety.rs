@@ -20,6 +20,8 @@
  *    is load-bearing — `No major issues detected` must match literally.
  */
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 
 /// Python's `(safe, reasons, score)` triple, as an object.
@@ -74,29 +76,45 @@ const SEC_SECTION_END: &str = r"(?m)</td>|^\s*###\s|\n\s*(?:🔒|⚡|🧪|⏱️
  */
 const SEC_NEGATION: &str = r"(?i)^(?:no(?:\s+(?:security\s+concerns?|key\s+issues?|major\s+issues?|issues?|problems?)(?:\s+(?:identified|detected|found))?)?|none(?:\s+(?:identified|detected|found))?|n/a|na)[.\s!]*$";
 
+static ERROR_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    ERROR_PATTERNS
+        .iter()
+        .map(|pat| Regex::new(&format!("(?i){}", regex::escape(pat))).unwrap())
+        .collect()
+});
+static SEC_SECTION_END_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(SEC_SECTION_END).unwrap());
+static SEC_NEGATION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(SEC_NEGATION).unwrap());
+static HTML_TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
+static CODE_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)```[a-z]*|~~~|&nbsp;").unwrap());
+static SECURITY_PHRASE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)no security concerns identified|security concerns?").unwrap());
+static BULLET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[>\s*+-]+").unwrap());
+static NBSP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&nbsp;").unwrap());
+static SCORE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)score\D{0,10}(\d{1,3})").unwrap());
+static ISSUES_ROW_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(ISSUES_ROW_HEADING).unwrap());
+static ISSUES_CLEAR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(ISSUES_CLEAR).unwrap());
+static ISSUES_DANGER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(ISSUES_DANGER).unwrap());
+static TEST_MISSING_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(TEST_MISSING).unwrap());
+static TEST_IRRELEVANT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(TEST_IRRELEVANT).unwrap());
+static EFFORT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(EFFORT).unwrap());
+
 fn read_security_row(body: &str) -> (SecurityVerdict, String) {
     let start = match body.find('🔒') {
         Some(s) => s,
         None => return (SecurityVerdict::Absent, String::new()),
     };
     let rest = &body[start + "🔒".len()..];
-    let re = Regex::new(SEC_SECTION_END).unwrap();
-    let end = re.find(rest).map(|m| m.start());
+    let end = SEC_SECTION_END_RE.find(rest).map(|m| m.start());
     let row = match end {
         Some(e) => &rest[..e],
         None => rest,
     };
-    let html = Regex::new(r"<[^>]*>").unwrap();
-    let code = Regex::new(r"(?i)```[a-z]*|~~~|&nbsp;").unwrap();
-    let phrase = Regex::new(r"(?i)no security concerns identified|security concerns?").unwrap();
-    let bullet = Regex::new(r"(?m)^[>\s*+-]+").unwrap();
-    let mut detail = html.replace_all(row, " ").to_string();
-    detail = code.replace_all(&detail, " ").to_string();
-    detail = phrase.replace_all(&detail, " ").to_string();
-    detail = bullet.replace_all(&detail, " ").to_string();
+    let mut detail = HTML_TAG_RE.replace_all(row, " ").to_string();
+    detail = CODE_FENCE_RE.replace_all(&detail, " ").to_string();
+    detail = SECURITY_PHRASE_RE.replace_all(&detail, " ").to_string();
+    detail = BULLET_RE.replace_all(&detail, " ").to_string();
     let detail = detail.trim().to_string();
-    let negation = Regex::new(SEC_NEGATION).unwrap();
-    let verdict = if negation.is_match(&detail) || detail.is_empty() {
+    let verdict = if SEC_NEGATION_RE.is_match(&detail) || detail.is_empty() {
         SecurityVerdict::Clear
     } else {
         SecurityVerdict::Concern
@@ -107,14 +125,11 @@ fn read_security_row(body: &str) -> (SecurityVerdict, String) {
 fn read_reviewer_score(body: &str) -> Option<i64> {
     let start = body.find('🏅')?;
     let rest = &body[start + "🏅".len()..];
-    let end = Regex::new(SEC_SECTION_END).unwrap().find(rest).map(|m| m.start());
+    let end = SEC_SECTION_END_RE.find(rest).map(|m| m.start());
     let row = end.map_or(rest, |e| &rest[..e]);
-    let html = Regex::new(r"<[^>]*>").unwrap();
-    let nbsp = Regex::new(r"(?i)&nbsp;").unwrap();
-    let no_html = html.replace_all(row, " ");
-    let stripped = nbsp.replace_all(&no_html, " ");
-    Regex::new(r"(?i)score\D{0,10}(\d{1,3})")
-        .unwrap()
+    let no_html = HTML_TAG_RE.replace_all(row, " ");
+    let stripped = NBSP_RE.replace_all(&no_html, " ");
+    SCORE_RE
         .captures(&stripped)
         .and_then(|cap| cap.get(1)?.as_str().parse::<i64>().ok())
 }
@@ -131,26 +146,20 @@ fn read_issues_row(body: &str) -> &'static str {
         None => return "absent",
     };
     let rest = &body[start + "⚡".len()..];
-    let re = Regex::new(SEC_SECTION_END).unwrap();
-    let end = re.find(rest).map(|m| m.start());
+    let end = SEC_SECTION_END_RE.find(rest).map(|m| m.start());
     let row = match end {
         Some(e) => &rest[..e],
         None => rest,
     };
-    if !Regex::new(ISSUES_ROW_HEADING).unwrap().is_match(row) {
+    if !ISSUES_ROW_HEADING_RE.is_match(row) {
         return "absent";
     }
-    let html = Regex::new(r"<[^>]*>").unwrap();
-    let code = Regex::new(r"(?i)```[a-z]*|~~~|&nbsp;").unwrap();
-    let heading = Regex::new(r"(?i)key issues to review|recommended focus areas for review").unwrap();
-    let bullet = Regex::new(r"(?m)^[>\s*+-]+").unwrap();
-    let mut detail = html.replace_all(row, " ").to_string();
-    detail = code.replace_all(&detail, " ").to_string();
-    detail = heading.replace_all(&detail, " ").to_string();
-    detail = bullet.replace_all(&detail, " ").to_string();
+    let mut detail = HTML_TAG_RE.replace_all(row, " ").to_string();
+    detail = CODE_FENCE_RE.replace_all(&detail, " ").to_string();
+    detail = ISSUES_ROW_HEADING_RE.replace_all(&detail, " ").to_string();
+    detail = BULLET_RE.replace_all(&detail, " ").to_string();
     let detail = detail.trim().to_string();
-    let negation = Regex::new(SEC_NEGATION).unwrap();
-    if negation.is_match(&detail) || detail.is_empty() {
+    if SEC_NEGATION_RE.is_match(&detail) || detail.is_empty() {
         "clear"
     } else {
         "reported"
@@ -188,10 +197,9 @@ pub fn analyze_review_safety(body: &str) -> SafetyResult {
     let mut reasons: Vec<String> = Vec::new();
     let mut score = BASE_SCORE;
 
-    for pat in ERROR_PATTERNS {
+    for (re, pat) in ERROR_RES.iter().zip(ERROR_PATTERNS) {
         // Python re.search with re.IGNORECASE — a bare substring test is NOT
         // equivalent: "Traceback (most recent call last)" must match "traceback".
-        let re = Regex::new(&format!("(?i){}", regex::escape(pat))).unwrap();
         if re.is_match(body) {
             return SafetyResult {
                 safe: false,
@@ -228,17 +236,15 @@ pub fn analyze_review_safety(body: &str) -> SafetyResult {
             score: 0,
         };
     }
-    let issues_clear = Regex::new(ISSUES_CLEAR).unwrap();
-    let issues_danger = Regex::new(ISSUES_DANGER).unwrap();
     if advisory_issues_allowed {
         reasons.push(format!(
             "⚠️ Advisory review findings (reviewer score: {}/100)",
             reviewer_score.unwrap()
         ));
-    } else if issues == "clear" || issues_clear.is_match(body) {
+    } else if issues == "clear" || ISSUES_CLEAR_RE.is_match(body) {
         reasons.push("✅ No major issues".to_string());
         score += 2;
-    } else if issues_danger.is_match(body) {
+    } else if ISSUES_DANGER_RE.is_match(body) {
         return SafetyResult {
             safe: false,
             reasons: vec!["🔴 Major issues — blocking".to_string()],
@@ -251,16 +257,15 @@ pub fn analyze_review_safety(body: &str) -> SafetyResult {
 
     // Python lines 379-382: a missing-test warning is suppressed when the body
     // ALSO says the tests are irrelevant.
-    let test_missing = Regex::new(TEST_MISSING).unwrap().is_match(body);
-    let test_irrelevant = Regex::new(TEST_IRRELEVANT).unwrap().is_match(body);
+    let test_missing = TEST_MISSING_RE.is_match(body);
+    let test_irrelevant = TEST_IRRELEVANT_RE.is_match(body);
     if test_missing && !test_irrelevant {
         reasons.push("⚠️ Tests missing".to_string());
         score -= 1;
     }
 
     // Python lines 384-388.
-    let effort = Regex::new(EFFORT).unwrap();
-    let effort_rating = effort
+    let effort_rating = EFFORT_RE
         .captures(body)
         .and_then(|cap| cap.get(1).map(|m| m.as_str().parse::<i64>().unwrap_or(0)));
     if let Some(rating) = effort_rating {

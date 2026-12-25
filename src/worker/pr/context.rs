@@ -13,6 +13,7 @@
  */
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use serde_json::Value;
 
@@ -57,44 +58,45 @@ pub fn is_infra(s: &str) -> bool {
 
 /** Did this `[INFRA]` failure happen because the run used up its OWN allowance? */
 pub fn is_budget_exhaustion(s: &str) -> bool {
-    is_infra(s)
-        && (regex::Regex::new(r"(?i)timed out after \d+s").unwrap().is_match(s)
-            || regex::Regex::new(r"(?i)reached its \d+-turn budget")
-                .unwrap()
-                .is_match(s)
-            || regex::Regex::new(r"(?i)Reached max turns|max turns \(\d+\)")
-                .unwrap()
-                .is_match(s))
+    static TIMEOUT_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)timed out after \d+s").unwrap());
+    static TURN_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)reached its \d+-turn budget").unwrap());
+    static MAX_TURNS_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)Reached max turns|max turns \(\d+\)").unwrap());
+    is_infra(s) && (TIMEOUT_RE.is_match(s) || TURN_RE.is_match(s) || MAX_TURNS_RE.is_match(s))
 }
 
 /** Is this `[INFRA]` failure TRANSIENT — one that must be retried? */
 pub fn is_transient_infra(s: &str) -> bool {
+    static PERMANENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)binary not found|install not found|no Anthropic credential|no Hermes credential|no agent credential|not authenticated",
+        )
+        .unwrap()
+    });
+    static SIGNAL_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)exited\s+(?:12[9]|1[3-9]\d)\b").unwrap());
+    static TRANSIENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:403|408|429|5\d\d)\b|rate.?limit|too many requests|insufficient (?:credit|quota)|quota|overloaded|capacity|try again|retryable|APIConnectionError|APITimeoutError|ReadTimeout|ConnectTimeout|RemoteProtocolError|RateLimitError|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|fetch failed|network error|terminated")
+            .unwrap()
+    });
     if !is_infra(s) {
         return false;
     }
     // A missing binary or an unusable credential is a property of the INSTALL — permanent.
-    if regex::Regex::new(
-        r"(?i)binary not found|install not found|no Anthropic credential|no Hermes credential|no agent credential|not authenticated",
-    )
-    .unwrap()
-    .is_match(s)
-    {
+    if PERMANENT_RE.is_match(s) {
         return false;
     }
     // A PROCESS KILLED BY A SIGNAL SAYS NOTHING ABOUT THE BRANCH. `exited 143` = SIGTERM, `137` = SIGKILL, `130` = SIGINT.
-    if regex::Regex::new(r"(?i)exited\s+(?:12[9]|1[3-9]\d)\b")
-        .unwrap()
-        .is_match(s)
-    {
+    if SIGNAL_RE.is_match(s) {
         return true;
     }
     // A run that used up its own allowance is retryable (bounded by AI_FIX_BUDGET_CEILING elsewhere).
     if is_budget_exhaustion(s) {
         return true;
     }
-    regex::Regex::new(r"(?i)\b(?:403|408|429|5\d\d)\b|rate.?limit|too many requests|insufficient (?:credit|quota)|quota|overloaded|capacity|try again|retryable|APIConnectionError|APITimeoutError|ReadTimeout|ConnectTimeout|RemoteProtocolError|RateLimitError|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|fetch failed|network error|terminated")
-        .unwrap()
-        .is_match(s)
+    TRANSIENT_RE.is_match(s)
 }
 
 /** Python lines 1915-1923, verbatim. A dependabot lockfile-only bump never gets a "PR Reviewer Guide". */

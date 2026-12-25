@@ -57,6 +57,9 @@ const FILE_CAP: usize = 30;
 const SNIPPET: usize = 300; // `snippet[:300]` — line 961
 const PUSH_DETAIL: usize = 200; // `(stderr or stdout or "")[:200]` — line 951
 
+static TIP_SHA_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9a-f]{40}$").unwrap());
+
 /** The `agent.post` seam. `AgentClient` satisfies it structurally. */
 pub use crate::worker::agent::PostOptions;
 
@@ -617,11 +620,7 @@ pub async fn run_ai_fix(
     } else {
         String::new()
     };
-    let tip_sha = if regex::Regex::new(r"^[0-9a-f]{40}$").unwrap().is_match(&tip) {
-        tip
-    } else {
-        String::new()
-    };
+    let tip_sha = if TIP_SHA_RE.is_match(&tip) { tip } else { String::new() };
 
     let clean_tree = !committed && workdir_clean(deps, &workdir);
 

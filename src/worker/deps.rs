@@ -4,6 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 
 use super::agent::{
@@ -208,8 +210,10 @@ impl Workdirs {
 
 /// The name→PR-key mapping for a workdir under the base, or None.
 pub fn workdir_pr_key(name: &str) -> Option<String> {
-    let caps = Regex::new(r"^(.+)_(\d+)$").unwrap().captures(name)?;
-    let repo_part = Regex::new(r"_[a-z0-9]+fix$").unwrap().replace(&caps[1], "").to_string();
+    static KEY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+)_(\d+)$").unwrap());
+    static FIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"_[a-z0-9]+fix$").unwrap());
+    let caps = KEY_RE.captures(name)?;
+    let repo_part = FIX_RE.replace(&caps[1], "").to_string();
     let us = repo_part.find('_')?;
     Some(format!("{}/{}/{}", &repo_part[..us], &repo_part[us + 1..], &caps[2]))
 }

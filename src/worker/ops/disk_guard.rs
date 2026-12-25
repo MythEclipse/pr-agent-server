@@ -210,7 +210,8 @@ struct DuEntry {
 
 /// Parse `du -xh --max-depth=1` output into sizes.
 fn parse_du_output(text: &str) -> Vec<DuEntry> {
-    let re = regex::Regex::new(r"^(\d+(?:\.\d+)?)([BKMGTP]?)$").unwrap();
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(\d+(?:\.\d+)?)([BKMGTP]?)$").unwrap());
     let mut parsed: Vec<DuEntry> = Vec::new();
     for line in text.split('\n') {
         let (size, dir) = match line.split_once('\t') {
@@ -220,7 +221,7 @@ fn parse_du_output(text: &str) -> Vec<DuEntry> {
         if size.is_empty() || dir.is_empty() {
             continue;
         }
-        let Some(caps) = re.captures(size) else {
+        let Some(caps) = RE.captures(size) else {
             continue;
         };
         let num: f64 = caps.get(1).map(|m| m.as_str().parse().unwrap_or(0.0)).unwrap_or(0.0);

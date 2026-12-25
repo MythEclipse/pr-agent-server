@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use laravel::container::Inject;
 use laravel::http::StatusCode;
 use laravel::prelude::*;
@@ -89,7 +91,8 @@ fn verify_notify_signature(secret: &str, raw: &str, signature: &str) -> bool {
     use sha2::Sha256;
     use subtle::ConstantTimeEq;
 
-    if secret.is_empty() || !regex::Regex::new(r"^sha256=[0-9a-f]{64}$").unwrap().is_match(signature) {
+    static SIG_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^sha256=[0-9a-f]{64}$").unwrap());
+    if secret.is_empty() || !SIG_RE.is_match(signature) {
         return false;
     }
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {

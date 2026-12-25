@@ -911,10 +911,9 @@ impl<'a> GitHubProvider<'a> {
                 let commit_href = if latest_commit.starts_with("http") {
                     latest_commit.clone()
                 } else {
-                    let base = regex::Regex::new(r"/pull/\d+.*$")
-                        .unwrap()
-                        .replace(&target.html_url, "")
-                        .to_string();
+                    static PULL_PATH_RE: std::sync::LazyLock<regex::Regex> =
+                        std::sync::LazyLock::new(|| regex::Regex::new(r"/pull/\d+.*$").unwrap());
+                    let base = PULL_PATH_RE.replace(&target.html_url, "").to_string();
                     format!("{base}/commit/{latest_commit}")
                 };
                 self.publish_comment(

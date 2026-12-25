@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use crate::config::PrAgentConfig;
 use crate::review::token::count_tokens;
 
@@ -145,9 +147,9 @@ pub fn get_pr_diff(
     let mut curr_token = total_tokens_new as i64;
     let mut final_diff = patches.join("\n");
     let mut included_filenames: Vec<String> = Vec::new();
-    let file_re = regex::Regex::new(r"(?m)^## File: '([^']+)'").unwrap();
+    static FILE_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^## File: '([^']+)'").unwrap());
     for p in &patches {
-        if let Some(caps) = file_re.captures(p) {
+        if let Some(caps) = FILE_RE.captures(p) {
             included_filenames.push(caps.get(1).map_or("", |m| m.as_str()).to_string());
         } else {
             included_filenames.push(String::new());

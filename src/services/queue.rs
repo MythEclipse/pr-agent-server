@@ -92,13 +92,7 @@ pub async fn enqueue(owner: &str, repo: &str, pr: i32, head_sha: Option<&str>) -
     .ok_or_else(|| laravel::Error::from(std::io::Error::other("enqueue returned no row")))?;
 
     let xmax: i64 = row.try_get("xmax")?;
-    let job = db::query!(
-        "SELECT id, key, owner, repo, pr, state, attempts, head_sha, rerun_requested, run_after, last_error, created_at, updated_at
-         FROM review_queue_jobs WHERE key = {key} LIMIT 1"
-    )
-    .select_one_as::<ReviewQueueJob>()
-    .await?
-    .ok_or_else(|| laravel::Error::from(std::io::Error::other("enqueue row vanished")))?;
+    let job = <ReviewQueueJob as db::FromRow>::from_row(&row)?;
     if xmax == 0 {
         return Ok(EnqueueResult { job, deduped: false });
     }

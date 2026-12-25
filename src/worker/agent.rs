@@ -1286,7 +1286,8 @@ fn default_is_root() -> bool {
 }
 
 fn collapse_ws(text: &str) -> String {
-    Regex::new(r"\s+").unwrap().replace_all(text, " ").to_string()
+    static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"\s+").unwrap());
+    RE.replace_all(text, " ").to_string()
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

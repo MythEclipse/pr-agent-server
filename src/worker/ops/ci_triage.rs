@@ -14,14 +14,15 @@ pub struct TriageResult {
 
 /// Does this failure look like the infrastructure rather than the change?
 pub fn looks_flaky(text: &str) -> bool {
-    regex::Regex::new(FLAKY).unwrap().is_match(text)
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(FLAKY).unwrap());
+    RE.is_match(text)
 }
 
 /// The workflow run id out of a check run's `details_url`.
 pub fn run_id_from_details_url(url: &str) -> Option<i64> {
-    regex::Regex::new(r"/actions/runs/(\d+)")
-        .unwrap()
-        .captures(url)
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"/actions/runs/(\d+)").unwrap());
+    RE.captures(url)
         .and_then(|caps| caps.get(1).and_then(|m| m.as_str().parse::<i64>().ok()))
 }
 

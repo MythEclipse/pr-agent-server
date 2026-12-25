@@ -22,9 +22,9 @@ pub struct HygieneResult {
 /// The package a bump PR is about, from the title this worker writes
 /// (`fix(deps): bump <pkg> to <version> …`).
 pub fn package_from_title(title: &str) -> Option<String> {
-    regex::Regex::new(r"bump (\S+) to (\S+)")
-        .unwrap()
-        .captures(title)
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"bump (\S+) to (\S+)").unwrap());
+    RE.captures(title)
         .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
 }
 

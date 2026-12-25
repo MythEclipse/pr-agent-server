@@ -40,19 +40,17 @@ pub fn read_analytics_logs(dir: &str, max_files: usize) -> Vec<Value> {
             let Ok(mut rec) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
-            if let Some(inner) = rec.get("record").filter(|v| v.is_object()) {
-                rec = inner.clone();
+            if let Some(inner) = rec.get_mut("record").filter(|v| v.is_object()).map(std::mem::take) {
+                rec = inner;
             }
-            let mut extra = rec
-                .get("extra")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            if let Some(artifact) = extra.get("artifact").and_then(|v| v.as_object()).cloned() {
-                extra.remove("artifact");
-                for (k, v) in artifact {
-                    extra.insert(k, v);
-                }
+            let mut extra = match rec.get_mut("extra").and_then(|v| v.as_object_mut()) {
+                Some(map) => std::mem::take(map),
+                None => Map::new(),
+            };
+            if extra.get("artifact").is_some_and(Value::is_object)
+                && let Some(Value::Object(artifact)) = extra.remove("artifact")
+            {
+                extra.extend(artifact);
             }
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("_extra".to_string(), Value::Object(extra));
@@ -88,7 +86,9 @@ pub fn generate_metrics(dir: &str) -> String {
             .and_then(|l| l.get("name"))
             .and_then(|n| n.as_str())
             .unwrap_or("");
-        if msg.contains("Failed to generate") || (msg.to_lowercase().contains("error") && level == "WARNING") {
+        if msg.contains("Failed to generate")
+            || (level == "WARNING" && (msg.contains("error") || msg.to_lowercase().contains("error")))
+        {
             failed += 1;
             let model = extra
                 .and_then(|e| e.get("model"))
@@ -134,8 +134,6 @@ pub fn analytics_summary(dir: &str) -> Value {
         .iter()
         .rev()
         .take(30)
-        .collect::<Vec<_>>()
-        .into_iter()
         .rev()
         .map(|rec| {
             let extra = rec.get("_extra").and_then(|v| v.as_object());
@@ -149,18 +147,17 @@ pub fn analytics_summary(dir: &str) -> Value {
             })
         })
         .collect();
-    let failures: Vec<&Value> = records
-        .iter()
-        .filter(|r| {
-            r.get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("")
-                .contains("Failed to generate")
-        })
-        .collect();
-    let failure_rows: Vec<Value> = failures
+    let is_failure = |r: &&Value| {
+        r.get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .contains("Failed to generate")
+    };
+    let failure_count = records.iter().filter(is_failure).count();
+    let failure_rows: Vec<Value> = records
         .iter()
         .rev()
+        .filter(is_failure)
         .take(20)
         .collect::<Vec<_>>()
         .into_iter()
@@ -179,7 +176,7 @@ pub fn analytics_summary(dir: &str) -> Value {
         .collect();
     json!({
         "total_events": records.len(),
-        "failure_count": failures.len(),
+        "failure_count": failure_count,
         "recent": recent,
         "failures": failure_rows,
     })

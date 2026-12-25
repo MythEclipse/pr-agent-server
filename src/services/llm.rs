@@ -1,3 +1,4 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
@@ -56,10 +57,10 @@ pub struct ToolChatError {
 
 impl ToolChatError {
     pub fn is_auth(&self) -> bool {
-        self.status == Some(401)
-            || Regex::new(r"(?i)rejected your API key|API key required|invalid.?api.?key|incorrect api key")
-                .unwrap()
-                .is_match(&self.message)
+        static AUTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)rejected your API key|API key required|invalid.?api.?key|incorrect api key").unwrap()
+        });
+        self.status == Some(401) || AUTH_RE.is_match(&self.message)
     }
 
     pub fn is_transient(&self) -> bool {
@@ -103,15 +104,16 @@ pub fn is_transient_error(message: &str) -> bool {
 }
 
 fn is_transient(message: &str) -> bool {
-    if Regex::new(r"(?i)Empty content in model response|Invalid JSON in model response")
-        .unwrap()
-        .is_match(message)
-    {
+    static EMPTY_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)Empty content in model response|Invalid JSON in model response").unwrap());
+    static TRANSIENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)LLM request failed \((?:408|429|5\d\d)\)|fetch failed|aborted|timeout|timed out|Unable to connect|ECONN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket|connection reset|connection refused|connection closed|broken pipe|unexpected eof|incomplete message|error sending request|channel closed|network unreachable|os error (?:32|104|110|111)")
+            .unwrap()
+    });
+    if EMPTY_RE.is_match(message) {
         return true;
     }
-    Regex::new(r"(?i)LLM request failed \((?:408|429|5\d\d)\)|fetch failed|aborted|timeout|timed out|Unable to connect|ECONN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket|connection reset|connection refused|connection closed|broken pipe|unexpected eof|incomplete message|error sending request|channel closed|network unreachable|os error (?:32|104|110|111)")
-        .unwrap()
-        .is_match(message)
+    TRANSIENT_RE.is_match(message)
 }
 
 fn no_temperature_model(model: &str) -> bool {

@@ -352,20 +352,23 @@ pub fn derivable_lanes(alerts: &[VulnAlert]) -> Vec<Lane> {
 /// A focused scan, not a YAML parse: `package-ecosystem` followed by
 /// `directory` on the following non-comment, non-blank line.
 pub fn lanes_in_config(body: &str) -> Vec<Lane> {
+    static ECO_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new("^-?\\s*package-ecosystem:\\s*\\\"?([A-Za-z0-9_.-]+)\\\"?\\s*$").unwrap()
+    });
+    static DIR_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("^directory:\\s*\\\"?([^\\\"#]+?)\\\"?\\s*$").unwrap());
     let mut lanes: Vec<Lane> = Vec::new();
     let mut pending_ecosystem: Option<String> = None;
-    let eco_re = regex::Regex::new("^-?\\s*package-ecosystem:\\s*\\\"?([A-Za-z0-9_.-]+)\\\"?\\s*$").unwrap();
-    let dir_re = regex::Regex::new("^directory:\\s*\\\"?([^\\\"#]+?)\\\"?\\s*$").unwrap();
     for raw in body.split('\n') {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(caps) = eco_re.captures(line) {
+        if let Some(caps) = ECO_RE.captures(line) {
             pending_ecosystem = Some(caps.get(1).map(|m| m.as_str().to_string()).unwrap_or_default());
             continue;
         }
-        if let Some(caps) = dir_re.captures(line) {
+        if let Some(caps) = DIR_RE.captures(line) {
             if let Some(ecosystem) = pending_ecosystem.take() {
                 lanes.push(Lane {
                     ecosystem,

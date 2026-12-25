@@ -15,6 +15,9 @@
  */
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::worker::deps::WorkerDeps;
 use crate::worker::git::GitResult;
@@ -135,29 +138,29 @@ const CARGO_DEP_SECTION: &str = r"^(?:dependencies|dev-dependencies|build-depend
 
 /** The dependency names declared in a Cargo.toml. */
 pub fn cargo_dependency_names(toml: &str) -> HashSet<String> {
+    static DEP_SECTION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(CARGO_DEP_SECTION).unwrap());
+    static HEADER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[([^\]]+)\]$").unwrap());
+    static TABLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:.+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$").unwrap()
+    });
+    static KEY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z0-9_-]+)\s*=").unwrap());
     let mut out = HashSet::new();
     let mut section = String::new();
-    let dep_section = regex::Regex::new(CARGO_DEP_SECTION).unwrap();
-    let header_re = regex::Regex::new(r"^\[([^\]]+)\]$").unwrap();
-    let table_re =
-        regex::Regex::new(r"^(?:.+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$")
-            .unwrap();
-    let key_re = regex::Regex::new(r"^([A-Za-z0-9_-]+)\s*=").unwrap();
     for raw in toml.split('\n') {
         let line_owned = raw.split('#').next().unwrap_or("").trim().to_string();
         let line = line_owned.as_str();
         // `replace(|c| c=='#')` strips everything from first `#`; matches `/#.*$/`.
-        if let Some(m) = header_re.captures(&line) {
+        if let Some(m) = HEADER_RE.captures(line) {
             section = m.get(1).map(|g| g.as_str().trim()).unwrap_or("").to_string();
-            if let Some(m) = table_re.captures(&section) {
+            if let Some(m) = TABLE_RE.captures(&section) {
                 out.insert(m.get(1).map(|g| g.as_str().to_string()).unwrap_or_default());
             }
             continue;
         }
-        if !dep_section.is_match(&section) {
+        if !DEP_SECTION_RE.is_match(&section) {
             continue;
         }
-        if let Some(m) = key_re.captures(&line) {
+        if let Some(m) = KEY_RE.captures(line) {
             out.insert(m.get(1).map(|g| g.as_str().to_string()).unwrap_or_default());
         }
     }
@@ -245,10 +248,12 @@ pub fn cargo_target(
             if !line.starts_with('+') || line.starts_with("+++") {
                 continue;
             }
-            let key = regex::Regex::new(r"^\+\s*([A-Za-z0-9_-]+)\s*=")
-                .unwrap()
-                .captures(line)
-                .and_then(|c| c.get(1).map(|g| g.as_str().to_string()));
+            let key = {
+                static KEY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\+\s*([A-Za-z0-9_-]+)\s*=").unwrap());
+                KEY_RE
+                    .captures(line)
+                    .and_then(|c| c.get(1).map(|g| g.as_str().to_string()))
+            };
             if let Some(key) = key {
                 if declared.contains(&key) && !packages.contains(&key) {
                     packages.push(key);
@@ -292,11 +297,8 @@ fn run_cargo_update(
             Some(&target.cwd),
             timeout_sec,
         );
-        if r.code != 0
-            && regex::Regex::new(r"(?i)is ambiguous")
-                .unwrap()
-                .is_match(&format!("{}{}", r.stderr, r.stdout))
-        {
+        static AMBIGUOUS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)is ambiguous").unwrap());
+        if r.code != 0 && AMBIGUOUS_RE.is_match(&format!("{}{}", r.stderr, r.stdout)) {
             let specs = cargo_ambiguous_specs(&format!("{}{}", r.stderr, r.stdout), name);
             if specs.is_empty() {
                 return Some(fail_detail(&r));

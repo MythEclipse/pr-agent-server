@@ -117,12 +117,14 @@ pub async fn enable_automated_security_fixes(api: &GitHubApi, repo: &str, token:
 
 /// The `rel="next"` target out of a `Link` header, as a path this client can call.
 fn next_page_path(link: &str) -> Option<String> {
-    let link_re = regex::Regex::new("<([^>]+)>\\s*;\\s*rel=\"?next\"?").unwrap();
-    let url_re = regex::Regex::new(r#"^https?://[^/]+(/.*)$"#).unwrap();
+    static LINK_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("<([^>]+)>\\s*;\\s*rel=\"?next\"?").unwrap());
+    static URL_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"^https?://[^/]+(/.*)$"#).unwrap());
     for part in link.split(',') {
-        if let Some(caps) = link_re.captures(part) {
+        if let Some(caps) = LINK_RE.captures(part) {
             let url = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            if let Some(scheme) = url_re.captures(url) {
+            if let Some(scheme) = URL_RE.captures(url) {
                 return Some(scheme.get(1).map(|m| m.as_str()).unwrap_or(url).to_string());
             }
             return Some(url.to_string());

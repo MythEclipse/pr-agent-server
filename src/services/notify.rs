@@ -1,8 +1,19 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use laravel::http::client;
 use regex::Regex;
 use serde_json::json;
+
+static RE_BR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
+static RE_TR_CLOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</tr>").unwrap());
+static RE_CELL_CLOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</t[dh]>").unwrap());
+static RE_CELL_OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<t[dh][^>]*>").unwrap());
+static RE_ROW_OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<tr[^>]*>").unwrap());
+static RE_TABLE_OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<table[^>]*>").unwrap());
+static RE_LI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<li[^>]*>").unwrap());
+static RE_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+static RE_NEWLINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 
 /// Strip HTML table markup down to Discord-friendly plain text.
 pub fn html_to_discord_plain(html: &str) -> String {
@@ -15,23 +26,15 @@ pub fn html_to_discord_plain(html: &str) -> String {
     ] {
         s = s.replace(from, to);
     }
-    let re_br = Regex::new(r"(?i)<br\s*/?>").unwrap();
-    s = re_br.replace_all(&s, "\n").to_string();
-    let re_tr_close = Regex::new(r"(?i)</tr>").unwrap();
-    s = re_tr_close.replace_all(&s, "\n").to_string();
-    let re_cell_close = Regex::new(r"(?i)</t[dh]>").unwrap();
-    s = re_cell_close.replace_all(&s, "").to_string();
-    let re_cell_open = Regex::new(r"(?i)<t[dh][^>]*>").unwrap();
-    s = re_cell_open.replace_all(&s, "").to_string();
-    let re_row_open = Regex::new(r"(?i)<tr[^>]*>").unwrap();
-    s = re_row_open.replace_all(&s, "").to_string();
-    let re_table_open = Regex::new(r"(?i)<table[^>]*>").unwrap();
-    s = re_table_open.replace_all(&s, "").to_string();
+    s = RE_BR.replace_all(&s, "\n").to_string();
+    s = RE_TR_CLOSE.replace_all(&s, "\n").to_string();
+    s = RE_CELL_CLOSE.replace_all(&s, "").to_string();
+    s = RE_CELL_OPEN.replace_all(&s, "").to_string();
+    s = RE_ROW_OPEN.replace_all(&s, "").to_string();
+    s = RE_TABLE_OPEN.replace_all(&s, "").to_string();
     s = s.replace("</table>", "");
-    let re_li = Regex::new(r"(?i)<li[^>]*>").unwrap();
-    s = re_li.replace_all(&s, "• ").to_string();
-    let re_tag = Regex::new(r"<[^>]+>").unwrap();
-    s = re_tag.replace_all(&s, "").to_string();
+    s = RE_LI.replace_all(&s, "• ").to_string();
+    s = RE_TAG.replace_all(&s, "").to_string();
     for (from, to) in [
         ("&nbsp;", " "),
         ("&amp;", "&"),
@@ -42,8 +45,7 @@ pub fn html_to_discord_plain(html: &str) -> String {
     ] {
         s = s.replace(from, to);
     }
-    let re_newlines = Regex::new(r"\n{3,}").unwrap();
-    re_newlines.replace_all(&s, "\n\n").trim().to_string()
+    RE_NEWLINES.replace_all(&s, "\n\n").trim().to_string()
 }
 
 /// Post an embed to a Discord webhook. Never raises — notifications must not

@@ -98,12 +98,19 @@ async fn list_all_comments(api: &GitHubApi, token: &str, repo: &str, pr: i64) ->
 const REVIEW_HEADER_RE: &str = r"(?i)#{2,4}\s*\(\s*(?:[A-Za-z]+\s+)?updated until commit\s+([^)\s]+)\s*\)";
 const SHA_TAIL_RE: &str = r"(?i)([0-9a-f]{7,40})\s*$";
 
+static REVIEW_HEADER: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(REVIEW_HEADER_RE).unwrap());
+static SHA_TAIL: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(SHA_TAIL_RE).unwrap());
+static NO_SUGGESTIONS_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)No (?:code )?suggestions found").unwrap());
+
 pub fn review_head_sha_of(body: &str) -> Option<String> {
-    let marker = regex::Regex::new(REVIEW_HEADER_RE).unwrap().captures(body)?;
+    let marker = REVIEW_HEADER.captures(body)?;
     let raw = marker.get(1).map(|m| m.as_str()).unwrap_or("");
     // A commit URL is accepted; cut anything after `?`/`#`.
     let value = raw.split(|c| c == '?' || c == '#').next().unwrap_or("");
-    let tail = regex::Regex::new(SHA_TAIL_RE).unwrap().captures(value)?;
+    let tail = SHA_TAIL.captures(value)?;
     Some(tail.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default())
 }
 
@@ -166,11 +173,7 @@ pub async fn find_trivial_no_review_marker(api: &GitHubApi, token: &str, repo: &
             continue;
         }
         let body = body_of(&c);
-        if body.contains("PR Code Suggestions")
-            && regex::Regex::new(r"(?i)No (?:code )?suggestions found")
-                .unwrap()
-                .is_match(&body)
-        {
+        if body.contains("PR Code Suggestions") && NO_SUGGESTIONS_RE.is_match(&body) {
             return true;
         }
     }
