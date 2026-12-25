@@ -96,7 +96,7 @@ async fn docs_spec_inventory_matches_the_mounted_routes_once(app: Application) {
 
 #[laravel::test]
 async fn hmac_verifies_the_raw_body_including_trailing_whitespace(app: Application) {
-    let body = "{\"action\":\"opened\",\"pull_request\":{\"number\":3,\"state\":\"open\",\"draft\":false,\"url\":\"https://api.github.com/repos/acme/widgets/pulls/3\"}}\n";
+    let body = "{\"action\":\"opened\",\"pull_request\":{\"number\":3,\"state\":\"open\",\"draft\":false,\"url\":\"https://api.github.com/repos/MythEclipse/widgets/pulls/3\"}}\n";
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")

@@ -32,7 +32,7 @@ fn pr_payload(action: &str, state: &str, draft: bool, number: i64) -> String {
             "number": number,
             "state": state,
             "draft": draft,
-            "url": format!("https://api.github.com/repos/acme/widgets/pulls/{number}")
+            "url": format!("https://api.github.com/repos/MythEclipse/widgets/pulls/{number}")
         }
     })
     .to_string()
@@ -113,7 +113,7 @@ async fn webhook_enqueues_open_pr_and_passes_head_sha(app: Application) {
             "number": 12,
             "state": "open",
             "draft": false,
-            "url": "https://api.github.com/repos/o/r/pulls/12",
+            "url": "https://api.github.com/repos/MythEclipse/r/pulls/12",
             "head": { "sha": "abc1234def5678" }
         }
     })
@@ -132,7 +132,7 @@ async fn webhook_enqueues_open_pr_and_passes_head_sha(app: Application) {
         .await
         .unwrap();
     assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].try_get::<String>("key").unwrap(), "o/r#12");
+    assert_eq!(jobs[0].try_get::<String>("key").unwrap(), "MythEclipse/r#12");
     assert_eq!(jobs[0].try_get::<String>("state").unwrap(), "pending");
     assert_eq!(
         jobs[0].try_get::<Option<String>>("head_sha").unwrap().as_deref(),
@@ -142,7 +142,7 @@ async fn webhook_enqueues_open_pr_and_passes_head_sha(app: Application) {
 
 #[laravel::test]
 async fn notify_review_accepts_signed_post(app: Application) {
-    let body = json!({ "repo": "o/r", "pr": 1, "status": "done", "score": "88" }).to_string();
+    let body = json!({ "repo": "MythEclipse/r", "pr": 1, "status": "done", "score": "88" }).to_string();
     let response = app
         .post("/api/v1/notify_review")
         .header("content-type", "application/json")

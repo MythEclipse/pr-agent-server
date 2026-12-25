@@ -194,6 +194,18 @@ async fn tick_requeue_failed() -> laravel::Result<()> {
 /// the terminal queue state. Failures are recorded and surfaced through the
 /// queue's `failed` state (and retried on the next re-arm window).
 pub async fn run_job(job: crate::models::ReviewQueueJob, cfg: PrAgentConfig) {
+    if !crate::support::owner_scope::owner_allowed(&job.owner) {
+        tracing::info!(
+            owner = %job.owner,
+            repo = %job.repo,
+            pr = job.pr,
+            "review skipped: owner is not in PR_AGENT_ALLOWED_OWNERS"
+        );
+        if let Err(err) = queue::complete(&job.key, None).await {
+            tracing::error!(%err, key = %job.key, "failed to close out-of-scope review job");
+        }
+        return;
+    }
     let review_id = review_history::start(&job.owner, &job.repo, job.pr, "review").await;
     let analytics_dir = cfg.analytics_dir.clone();
     match tools::review::run_review(&cfg, &job.owner, &job.repo, job.pr, &cfg.private_key_pem, None).await {

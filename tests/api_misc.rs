@@ -36,7 +36,7 @@ fn review_extra(status_success: bool, model: &str) -> Map<String, Value> {
     extra.insert("command".into(), json!("review"));
     extra.insert(
         "pr_url".into(),
-        json!("https://api.github.com/repos/acme/widgets/pulls/42"),
+        json!("https://api.github.com/repos/MythEclipse/widgets/pulls/42"),
     );
     extra.insert("model".into(), json!(if status_success { model } else { "" }));
     extra
@@ -84,7 +84,10 @@ async fn analytics_summary_sees_record_with_pr_context() {
     assert_eq!(records.len(), 1);
     let extra = records[0].get("_extra").unwrap();
     assert_eq!(extra["command"], "review");
-    assert_eq!(extra["pr_url"], "https://api.github.com/repos/acme/widgets/pulls/42");
+    assert_eq!(
+        extra["pr_url"],
+        "https://api.github.com/repos/MythEclipse/widgets/pulls/42"
+    );
     assert_eq!(extra["model"], "claude-sonnet-5");
 
     let summary = analytics_summary(&dir_str);
@@ -92,7 +95,7 @@ async fn analytics_summary_sees_record_with_pr_context() {
     assert_eq!(summary["recent"][0]["command"], "review");
     assert_eq!(
         summary["recent"][0]["pr_url"],
-        "https://api.github.com/repos/acme/widgets/pulls/42"
+        "https://api.github.com/repos/MythEclipse/widgets/pulls/42"
     );
     assert_eq!(summary["recent"][0]["model"], "claude-sonnet-5");
     let _ = fs::remove_dir_all(&dir);
@@ -106,7 +109,7 @@ async fn success_lands_in_raw_bun_feed() {
         &dir_str,
         &BunAnalyticsRecord {
             time: "2026-01-01T00:00:00Z".into(),
-            repo: "acme/widgets".into(),
+            repo: "MythEclipse/widgets".into(),
             pr: 42,
             command: "review".into(),
             model: "claude-sonnet-5".into(),
@@ -126,7 +129,7 @@ async fn success_lands_in_raw_bun_feed() {
     let rows: Vec<&str> = text.trim().split('\n').collect();
     assert_eq!(rows.len(), 1);
     let row: Value = serde_json::from_str(rows[0]).unwrap();
-    assert_eq!(row["repo"], "acme/widgets");
+    assert_eq!(row["repo"], "MythEclipse/widgets");
     assert_eq!(row["pr"], 42);
     assert_eq!(row["command"], "review");
     assert_eq!(row["prompt_tokens"], 7);
@@ -149,7 +152,7 @@ async fn analytics_never_throws_when_directory_cannot_be_written() {
         &unwritable.to_string_lossy(),
         &BunAnalyticsRecord {
             time: String::new(),
-            repo: "acme/widgets".into(),
+            repo: "MythEclipse/widgets".into(),
             pr: 1,
             command: "review".into(),
             model: String::new(),
@@ -209,7 +212,7 @@ async fn legacy_root_alias_accepts_signed_webhook(app: Application) {
             "number": 9,
             "state": "open",
             "draft": false,
-            "url": "https://api.github.com/repos/acme/widgets/pulls/9"
+            "url": "https://api.github.com/repos/MythEclipse/widgets/pulls/9"
         }
     })
     .to_string();

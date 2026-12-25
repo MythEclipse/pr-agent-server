@@ -213,6 +213,9 @@ async fn resolve_install_id(api: &GitHubApi, repo: &str) -> i64 {
             let Some(id) = id else {
                 continue;
             };
+            if !crate::support::owner_scope::installation_allowed(inst) {
+                continue;
+            }
             let token = api.installation_token(id).await;
             let mut seen = 0;
             for rp in 1..=MAX_INSTALL_PAGES {

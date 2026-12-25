@@ -185,6 +185,9 @@ pub async fn gather_open_prs(deps: &WorkerDeps) -> Vec<OpenPr> {
         let Some(id) = id else {
             continue;
         };
+        if !crate::support::owner_scope::installation_allowed(&inst) {
+            continue; // the mirror account is never reviewed
+        }
         let token = deps.api.installation_token(id).await;
         if token.is_empty() {
             continue; // Python lines 308-309
@@ -195,6 +198,7 @@ pub async fn gather_open_prs(deps: &WorkerDeps) -> Vec<OpenPr> {
             .filter_map(|repo| {
                 repo.as_object()
                     .and_then(|o| o.get("full_name").and_then(|v| v.as_str()))
+                    .filter(|full| crate::support::owner_scope::repo_allowed(full))
                     .map(str::to_string)
             })
             .collect();

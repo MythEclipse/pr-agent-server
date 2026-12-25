@@ -138,6 +138,15 @@ pub async fn handle_webhook(
         repo = caps[2].to_string();
     }
 
+    // The mirror account is never reviewed: the App is installed on both
+    // accounts, so a webhook from the mirror must be ignored here.
+    if !owner.is_empty() && !crate::support::owner_scope::owner_allowed(&owner) {
+        return (
+            200,
+            json!({ "ok": true, "ignored": true, "error": "repo owner not in PR_AGENT_ALLOWED_OWNERS" }),
+        );
+    }
+
     if action == "closed" || merged || state == "closed" {
         if pr_number > 0 && !owner.is_empty() && !repo.is_empty() && laravel::context::Context::current().is_some() {
             match crate::services::queue::cancel(&owner, &repo, pr_number as i32).await {

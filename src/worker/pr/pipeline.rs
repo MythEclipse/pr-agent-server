@@ -146,6 +146,14 @@ pub async fn process_pr(deps: &WorkerDeps, open: &scan::OpenPr) -> PrResult {
     deps.report
         .push(format!("   👤 {} | branch: {} → {}", c.author, c.head_ref, c.base_ref));
 
+    if !crate::support::owner_scope::repo_allowed(&repo) {
+        deps.report.push(format!(
+            "   ⏭️  {repo}: owner is not in PR_AGENT_ALLOWED_OWNERS — not processing"
+        ));
+        c.out.skipped = true;
+        return c.out;
+    }
+
     if pr.map_or(false, |p| {
         p.get("merged") == Some(&Value::Bool(true)) || p.get("state").and_then(|v| v.as_str()) != Some("open")
     }) {
