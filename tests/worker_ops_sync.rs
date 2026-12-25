@@ -40,7 +40,7 @@ use app::worker::ops::vuln_fixer::{
 };
 use app::worker::pr::ci::SELF_CHECK_NAMES;
 use app::worker::pr::context::{Ctx, PrResult};
-use app::worker::pr::gates::step_merge;
+use app::worker::pr::gates::{step_merge, step_safety_and_ci};
 use app::worker::pr::merge::{MergeDeps, MergeResult, merge_pr};
 use app::worker::report::Report;
 use app::worker::state::SyncState;
@@ -3810,3 +3810,58 @@ fn ignored_list_fork_repos_fork_only_on_page2() {}
 #[ignore = "BUG: list_fork_repos does not paginate repository pages in Rust"]
 #[test]
 fn ignored_list_fork_repos_short_page_with_next() {}
+
+// ======================================================================
+// external contributors merge on the review verdict, without waiting for CI
+// ======================================================================
+
+const CLEAN_REVIEW: &str = "🔒 No security concerns identified\n⚡ No major issues detected\n🧪 No relevant tests\n⏱️ Estimated effort to review [1-5]: 1 🔵⚪⚪⚪⚪";
+
+#[laravel::test]
+async fn external_contributor_merges_on_review_without_waiting_for_ci(_app: laravel::Application) {
+    let _env_guard = env_guard();
+    let _guard = hermetic_notify_env();
+    let dir = tmp_dir("external-contributor");
+    let stub = HttpStub::start(|_req| StubResponse::json(500, json!({ "message": "must not be called" })));
+    let api = api_pointing_at(&stub, Some("pat"));
+    let deps = deps_with(Arc::new(api), &dir);
+    let mut c = m404_ctx(Map::new());
+    c.repo = "MythEclipse/9router".into();
+    c.author = "aryareal1".into();
+    c.is_fork_pr = true;
+    let stop = step_safety_and_ci(&deps, &mut c, CLEAN_REVIEW).await;
+    assert!(
+        !stop,
+        "a clean review from an external contributor must proceed to merge"
+    );
+    let lines = deps.report.take_lines();
+    assert!(
+        lines.iter().any(|l| l.contains("External contributor")),
+        "report should say why CI was skipped: {lines:?}"
+    );
+    assert!(
+        stub.requests().is_empty(),
+        "CI must not be consulted for an external contributor"
+    );
+}
+
+#[laravel::test]
+async fn owner_authored_pr_still_waits_for_ci(_app: laravel::Application) {
+    let _env_guard = env_guard();
+    let _guard = hermetic_notify_env();
+    let dir = tmp_dir("owner-ci-gate");
+    let stub = HttpStub::start(|_req| StubResponse::json(404, json!({ "message": "unrouted" })));
+    let api = api_pointing_at(&stub, Some("pat"));
+    let deps = deps_with(Arc::new(api), &dir);
+    let mut c = m404_ctx(Map::new());
+    c.repo = "MythEclipse/9router".into();
+    c.author = "MythEclipse".into();
+    c.is_fork_pr = false;
+    let stop = step_safety_and_ci(&deps, &mut c, CLEAN_REVIEW).await;
+    assert!(stop, "the owner's own PR still stops at the CI gate");
+    let lines = deps.report.take_lines();
+    assert!(
+        lines.iter().any(|l| l.contains("Cannot verify CI")),
+        "report: {lines:?}"
+    );
+}
