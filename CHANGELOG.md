@@ -1,3 +1,10 @@
+# [1.23.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.22.0...v1.23.0) (2026-12-25)
+
+
+### Features
+
+* **sync:** detect rust from a nested Cargo.toml for CodeQL ([ed776ca](https://github.com/MythEclipse/pr-agent-server/commit/ed776ca94aab3533bc262e08952f6f6eb99278c6))
+
 # [1.22.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.6...v1.22.0) (2026-12-25)
 
 
