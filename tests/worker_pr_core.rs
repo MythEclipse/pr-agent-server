@@ -237,6 +237,70 @@ fn findings_row_blocks_even_with_clean_security_row() {
 }
 
 #[test]
+fn advisory_findings_pass_when_security_clean_and_score_at_least_70() {
+    let body = concat!(
+        "<table>",
+        "<tr><td>⏱️&nbsp;<strong>Estimated effort to review</strong>: 2 🔵🔵⚪⚪⚪</td></tr>",
+        "<tr><td>🏅&nbsp;<strong>Score</strong>: 80</td></tr>",
+        "<tr><td>🧪&nbsp;<strong>No relevant tests</strong></td></tr>",
+        "<tr><td>⚡&nbsp;<strong>Key issues to review</strong><br><br>\n",
+        "Dockerfile:16-17 — Possible Build Failure — verify public/build.\n",
+        "Dockerfile:73-74 — Healthcheck Port Hardcoding — consider ${PORT}.\n",
+        "Dockerfile:8-12 — pnpm Version Pin — confirm pnpm 12 matches lockfile.</td></tr>",
+        "<tr><td>🔒&nbsp;<strong>No security concerns identified</strong></td></tr>",
+        "</table>"
+    );
+    let r = analyze_review_safety(body);
+    assert!(r.safe, "expected safe, got: {r:?}");
+    assert_eq!(r.score, 8);
+    assert!(r.reasons.iter().any(|x| x == "✅ Security: clean"));
+    assert!(
+        r.reasons
+            .iter()
+            .any(|x| x == "⚠️ Advisory review findings (reviewer score: 80/100)")
+    );
+}
+
+#[test]
+fn advisory_findings_respect_score_threshold_and_security_gate() {
+    let at_70 = concat!(
+        "<tr><td>🏅&nbsp;<strong>Score</strong>: 70</td></tr>",
+        "<tr><td>⚡&nbsp;<strong>Key issues to review</strong><br><br>minor nit</td></tr>",
+        "<tr><td>🔒&nbsp;<strong>No security concerns identified</strong></td></tr>"
+    );
+    assert!(analyze_review_safety(at_70).safe);
+
+    let below_70 = concat!(
+        "<tr><td>🏅&nbsp;<strong>Score</strong>: 69</td></tr>",
+        "<tr><td>⚡&nbsp;<strong>Key issues to review</strong><br><br>minor nit</td></tr>",
+        "<tr><td>🔒&nbsp;<strong>No security concerns identified</strong></td></tr>"
+    );
+    let r = analyze_review_safety(below_70);
+    assert!(!r.safe);
+    assert_eq!(r.score, 0);
+    assert!(
+        r.reasons
+            .iter()
+            .any(|x| x == "🔴 Review findings need resolution — blocking")
+    );
+
+    let high_score_security_concern = concat!(
+        "<tr><td>🏅&nbsp;<strong>Score</strong>: 95</td></tr>",
+        "<tr><td>⚡&nbsp;<strong>Key issues to review</strong><br><br>minor nit</td></tr>",
+        "<tr><td>🔒&nbsp;<strong>Security concerns</strong><br><br>SQL injection</td></tr>"
+    );
+    let sec = analyze_review_safety(high_score_security_concern);
+    assert!(!sec.safe);
+    assert!(sec.reasons.iter().any(|x| x == "🔴 Security concern — blocking"));
+
+    let high_score_missing_security = concat!(
+        "<tr><td>🏅&nbsp;<strong>Score</strong>: 80</td></tr>",
+        "<tr><td>⚡&nbsp;<strong>Key issues to review</strong><br><br>minor nit</td></tr>"
+    );
+    assert!(!analyze_review_safety(high_score_missing_security).safe);
+}
+
+#[test]
 fn empty_focus_areas_row_is_clean() {
     let empty = "<tr><td>⚡&nbsp;<strong>Recommended focus areas for review</strong><br><br>\n\n</td></tr>";
     assert!(

@@ -34,6 +34,9 @@ pub struct SafetyResult {
 const BASE_SCORE: i64 = 5;
 /// The pass threshold, applied AFTER clamping (Python line 391).
 const SAFE_THRESHOLD: i64 = 6;
+/// Minimum PR-Agent reviewer score (0-100) to treat `⚡ Key issues` as advisory
+/// when the `🔒` security row is clean.
+const REVIEWER_SCORE_PASS: i64 = 70;
 
 /** Python line 357, verbatim and in order. The first hit wins and short-circuits
  * the whole analysis with score 0 — a body that failed to generate has no
@@ -99,6 +102,21 @@ fn read_security_row(body: &str) -> (SecurityVerdict, String) {
         SecurityVerdict::Concern
     };
     (verdict, detail)
+}
+
+fn read_reviewer_score(body: &str) -> Option<i64> {
+    let start = body.find('🏅')?;
+    let rest = &body[start + "🏅".len()..];
+    let end = Regex::new(SEC_SECTION_END).unwrap().find(rest).map(|m| m.start());
+    let row = end.map_or(rest, |e| &rest[..e]);
+    let html = Regex::new(r"<[^>]*>").unwrap();
+    let nbsp = Regex::new(r"(?i)&nbsp;").unwrap();
+    let no_html = html.replace_all(row, " ");
+    let stripped = nbsp.replace_all(&no_html, " ");
+    Regex::new(r"(?i)score\D{0,10}(\d{1,3})")
+        .unwrap()
+        .captures(&stripped)
+        .and_then(|cap| cap.get(1)?.as_str().parse::<i64>().ok())
 }
 
 /**
@@ -199,7 +217,11 @@ pub fn analyze_review_safety(body: &str) -> SafetyResult {
     }
 
     let issues = read_issues_row(body);
-    if issues == "reported" {
+    let reviewer_score = read_reviewer_score(body);
+    let advisory_issues_allowed = issues == "reported"
+        && sec_verdict == SecurityVerdict::Clear
+        && reviewer_score.is_some_and(|s| s >= REVIEWER_SCORE_PASS);
+    if issues == "reported" && !advisory_issues_allowed {
         return SafetyResult {
             safe: false,
             reasons: vec!["🔴 Review findings need resolution — blocking".to_string()],
@@ -208,7 +230,12 @@ pub fn analyze_review_safety(body: &str) -> SafetyResult {
     }
     let issues_clear = Regex::new(ISSUES_CLEAR).unwrap();
     let issues_danger = Regex::new(ISSUES_DANGER).unwrap();
-    if issues == "clear" || issues_clear.is_match(body) {
+    if advisory_issues_allowed {
+        reasons.push(format!(
+            "⚠️ Advisory review findings (reviewer score: {}/100)",
+            reviewer_score.unwrap()
+        ));
+    } else if issues == "clear" || issues_clear.is_match(body) {
         reasons.push("✅ No major issues".to_string());
         score += 2;
     } else if issues_danger.is_match(body) {
