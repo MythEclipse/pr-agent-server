@@ -3425,7 +3425,82 @@ async fn sync_code_scanning_still_installs_on_public_repo(_app: laravel::Applica
             .and_then(|v| v.get("content").and_then(|v| v.as_str()))
             .unwrap(),
     );
-    assert!(body.contains(r#"language: ["javascript-typescript"]"#));
+    assert!(body.contains("          - language: javascript-typescript\n            build-mode: none\n"));
+    assert!(body.contains("          - language: actions\n            build-mode: none\n"));
+    assert!(body.contains("build-mode: ${{ matrix.build-mode }}"));
+    assert!(body.contains("github/codeql-action/analyze@v4"));
+    assert!(!body.contains("language: rust"));
+}
+
+/// Runs the sync for one public repo with the given root listing and returns
+/// the CodeQL workflow body it wrote, if any.
+async fn codeql_body_for_public_repo(root: Vec<&str>) -> Option<String> {
+    let stub = hooks_stub(
+        vec!["MythEclipse/public-app".into()],
+        HashMap::from_iter([(
+            "MythEclipse/public-app".into(),
+            HooksFixture {
+                files: Some(Map::new()),
+                private: Some(false),
+                root: Some(root.into_iter().map(String::from).collect()),
+                ..Default::default()
+            },
+        )]),
+    );
+    let (deps, _arc) = hooks_deps(&stub, "s", false, false, false);
+    let _ = run_sync_hooks(SyncHooksDeps {
+        api: deps.api.clone(),
+        gh_token: "t".into(),
+        webhook_secret: "s".into(),
+        sync_security: false,
+        derive_vuln_lanes: false,
+        dry: false,
+    })
+    .await;
+    let calls = stub.requests_calls();
+    content_puts(&calls)
+        .into_iter()
+        .find(|(_, p, _, _)| p.ends_with(&format!("/contents/{CODEQL_PATH}")))
+        .map(|put| {
+            unb64(
+                call_json(put)
+                    .and_then(|v| v.get("content").and_then(|v| v.as_str()))
+                    .unwrap(),
+            )
+        })
+}
+
+#[laravel::test]
+async fn sync_code_scanning_adds_rust_and_actions_like_9router(_app: laravel::Application) {
+    let body = codeql_body_for_public_repo(vec!["package.json", "Cargo.toml"])
+        .await
+        .expect("codeql workflow written");
+    assert!(body.contains(
+        "        include:\n          - language: javascript-typescript\n            build-mode: none\n          - language: rust\n            build-mode: none\n          - language: actions\n            build-mode: none\n    steps:\n"
+    ));
+    assert!(body.contains("actions/checkout@v7"));
+    assert!(body.contains("github/codeql-action/init@v4"));
+    assert!(body.contains("github/codeql-action/analyze@v4"));
+    assert!(body.contains("build-mode: ${{ matrix.build-mode }}"));
+    assert!(!body.contains("autobuild"));
+    assert!(!body.contains("__LANGUAGES__"));
+}
+
+#[laravel::test]
+async fn sync_code_scanning_installs_actions_only_for_repo_without_manifest(_app: laravel::Application) {
+    let body = codeql_body_for_public_repo(vec!["README.md", "docs"])
+        .await
+        .expect("codeql workflow written");
+    assert!(
+        body.contains("        include:\n          - language: actions\n            build-mode: none\n    steps:\n")
+    );
+    assert!(!body.contains("language: rust"));
+    assert!(!body.contains("language: javascript-typescript"));
+}
+
+#[laravel::test]
+async fn sync_code_scanning_skips_empty_repo(_app: laravel::Application) {
+    assert!(codeql_body_for_public_repo(vec![]).await.is_none());
 }
 
 #[laravel::test]
