@@ -1,3 +1,10 @@
+# [1.22.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.6...v1.22.0) (2026-12-25)
+
+
+### Features
+
+* **sync:** add rust and actions to the CodeQL matrix with build-mode none ([d27aeee](https://github.com/MythEclipse/pr-agent-server/commit/d27aeeea1fea6240e41f214f9775d0859745cf72))
+
 ## [1.21.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.21.5...v1.21.6) (2026-12-25)
 
 
