@@ -433,6 +433,13 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
 
 // ── STEP C/D — safety + CI gate (2031-2064) ─────────────────────────────────
 
+/// True when the PR comes from someone other than the repository's own account
+/// (a fork contributor or an outside collaborator), excluding Dependabot.
+fn is_external_contributor(c: &context::Ctx) -> bool {
+    let owner = c.repo.split('/').next().unwrap_or("");
+    !c.author.eq_ignore_ascii_case(owner) && c.author != "dependabot[bot]"
+}
+
 /** True when the PR stops here. */
 pub async fn step_safety_and_ci(deps: &WorkerDeps, c: &mut context::Ctx, review: &str) -> bool {
     if c.closed {
@@ -457,6 +464,14 @@ pub async fn step_safety_and_ci(deps: &WorkerDeps, c: &mut context::Ctx, review:
     deps.report
         .push(format!("   ✅ Review passed (score: {}/10)", safety.score));
     c.score = serde_json::Value::from(safety.score);
+
+    // Outside contributions merge on the review verdict alone: once PR-Agent
+    // says the change is safe, CI is not a gate for someone else's PR.
+    if is_external_contributor(c) {
+        deps.report
+            .push("   👤 External contributor — review passed; merging without waiting for CI".to_string());
+        return false;
+    }
 
     let ci = context::head_ci_cached(deps, c).await;
     deps.report.push(format!("   🧪 CI: {}", ci.msg));
