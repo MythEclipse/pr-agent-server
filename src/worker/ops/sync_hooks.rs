@@ -612,10 +612,23 @@ fn dependabot_body_for(root_names: Option<&[String]>, tauri_package: bool, templ
     }
 }
 
+/// Which CodeQL languages a repo needs, from the file names at its root.
+///
+/// NAME-BASED, not content-based: one `GET /contents/` per repo is the cheapest
+/// honest signal, and a repo with `package.json` is a JS/TS repo whatever else it
+/// holds. Rust is included now that CodeQL supports it with `build-mode: none`.
+/// Every repo with any content also gets `actions`, so its workflow files are
+/// scanned; a repo with no root entries at all gets nothing.
 fn codeql_languages_for(root_names: &[String]) -> Vec<String> {
+    if root_names.is_empty() {
+        return Vec::new();
+    }
     let mut langs: Vec<String> = Vec::new();
     if root_names.iter().any(|n| n == "package.json") {
         langs.push("javascript-typescript".to_string());
+    }
+    if root_names.iter().any(|n| n == "Cargo.toml") {
+        langs.push("rust".to_string());
     }
     if root_names
         .iter()
@@ -626,17 +639,25 @@ fn codeql_languages_for(root_names: &[String]) -> Vec<String> {
     if root_names.iter().any(|n| n == "go.mod") {
         langs.push("go".to_string());
     }
+    langs.push("actions".to_string());
     langs
 }
 
 /// The CodeQL workflow body for a set of languages.
+///
+/// One matrix `include` entry per language, each with `build-mode: none`, so the
+/// matrix has the same shape for interpreted and compiled languages and nothing
+/// needs an `autobuild` step.
 fn codeql_workflow_body(template: &str, languages: &[String]) -> Result<String, String> {
-    let joined = languages
+    if languages.is_empty() {
+        return Err("codeql workflow needs at least one language".to_string());
+    }
+    let entries = languages
         .iter()
-        .map(|l| format!("\"{l}\""))
+        .map(|l| format!("          - language: {l}\n            build-mode: none"))
         .collect::<Vec<_>>()
-        .join(", ");
-    let body = template.replace("__LANGUAGES__", &joined);
+        .join("\n");
+    let body = template.replace("          # __LANGUAGES__", &entries);
     if body.contains("__LANGUAGES__") {
         Err("codeql template still contains the language placeholder after substitution".to_string())
     } else {
