@@ -643,6 +643,25 @@ fn codeql_languages_for(root_names: &[String]) -> Vec<String> {
     langs
 }
 
+/// Whether a recursive git tree holds a Cargo manifest anywhere in the repo.
+///
+/// A Rust workspace can keep its manifest below the root (`rust/Cargo.toml`,
+/// `apps/tauri/Cargo.toml`), which the root-name check cannot see.
+fn tree_has_cargo_manifest(tree: &serde_json::Value) -> bool {
+    tree.get("tree")
+        .and_then(|t| t.as_array())
+        .map(|entries| {
+            entries.iter().any(|entry| {
+                entry
+                    .get("path")
+                    .and_then(|p| p.as_str())
+                    .map(|p| p == "Cargo.toml" || p.ends_with("/Cargo.toml"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// The CodeQL workflow body for a set of languages.
 ///
 /// One matrix `include` entry per language, each with `build-mode: none`, so the
@@ -843,7 +862,25 @@ pub async fn run_sync_hooks(deps: SyncHooksDeps) -> SyncSummary {
         if !verdict.allowed {
             record!(remove_stale_file(&deps.api, &repo, &format!("{WORKFLOWS_DIR}/{CODEQL_FILE}"), &token, dry,).await,);
         } else if let Some(root_names) = &root_names {
-            let languages = codeql_languages_for(root_names);
+            let mut languages = codeql_languages_for(root_names);
+            // A Rust workspace can keep its manifest below the root
+            // (`rust/Cargo.toml`, `apps/tauri/Cargo.toml`), which the root-name
+            // check cannot see. Probe the recursive tree only when the root did
+            // not already say rust.
+            if !languages.iter().any(|l| l == "rust") {
+                let tree = deps
+                    .api
+                    .request(
+                        "GET",
+                        &format!("/repos/{repo}/git/trees/HEAD?recursive=1"),
+                        token_opts(&token),
+                    )
+                    .await;
+                if tree.status == 200 && tree_has_cargo_manifest(&tree.data) {
+                    let at = languages.iter().position(|l| l == "actions").unwrap_or(languages.len());
+                    languages.insert(at, "rust".to_string());
+                }
+            }
             if !languages.is_empty() {
                 match codeql_workflow_body(
                     template_body(CODEQL_FILE).expect("codeql template embedded"),

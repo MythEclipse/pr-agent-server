@@ -314,6 +314,7 @@ struct HooksFixture {
     alerts: Option<Vec<Value>>,
     private: Option<bool>,
     root: Option<Vec<String>>,
+    tree: Option<Vec<String>>,
 }
 
 struct HooksState {
@@ -466,6 +467,14 @@ fn hooks_stub(repos: Vec<String>, fixtures: HashMap<String, HooksFixture>) -> Ht
             }
         }
 
+        // 7b. Recursive git tree (nested-manifest probe).
+        if let Some(repo) = tree_repo(&full) {
+            if let Some(paths) = st.fixtures.get(&repo).and_then(|f| f.tree.as_ref()) {
+                let entries: Vec<Value> = paths.iter().map(|p| json!({ "path": p })).collect();
+                return StubResponse::json(200, json!({ "tree": entries, "truncated": false }));
+            }
+        }
+
         // 8. Content: (GET|PUT|DELETE) /repos/{repo}/contents/{path}
         if let Some((method3, repo, fpath)) = content_route(&full) {
             let files = st
@@ -584,6 +593,18 @@ fn root_repo(full: &str) -> Option<String> {
     let (repo, rest) = rest.split_once('/')?;
     if rest == "contents/" {
         Some(format!("{_owner}/{repo}"))
+    } else {
+        None
+    }
+}
+
+/// Extract repo from `GET /repos/{repo}/git/trees/HEAD?recursive=1`.
+fn tree_repo(full: &str) -> Option<String> {
+    let (_, path) = full.split_once(' ')?;
+    let (_, rest) = path.split_once("/repos/")?;
+    let (repo, tail) = rest.split_once("/git/trees/")?;
+    if tail.starts_with("HEAD") {
+        Some(repo.to_string())
     } else {
         None
     }
@@ -3435,6 +3456,12 @@ async fn sync_code_scanning_still_installs_on_public_repo(_app: laravel::Applica
 /// Runs the sync for one public repo with the given root listing and returns
 /// the CodeQL workflow body it wrote, if any.
 async fn codeql_body_for_public_repo(root: Vec<&str>) -> Option<String> {
+    codeql_body_for_public_repo_with_tree(root, None).await
+}
+
+/// Same as [`codeql_body_for_public_repo`], with a recursive git tree fixture
+/// for the nested-manifest probe.
+async fn codeql_body_for_public_repo_with_tree(root: Vec<&str>, tree: Option<Vec<&str>>) -> Option<String> {
     let stub = hooks_stub(
         vec!["MythEclipse/public-app".into()],
         HashMap::from_iter([(
@@ -3443,6 +3470,7 @@ async fn codeql_body_for_public_repo(root: Vec<&str>) -> Option<String> {
                 files: Some(Map::new()),
                 private: Some(false),
                 root: Some(root.into_iter().map(String::from).collect()),
+                tree: tree.map(|t| t.into_iter().map(String::from).collect()),
                 ..Default::default()
             },
         )]),
@@ -3501,6 +3529,27 @@ async fn sync_code_scanning_installs_actions_only_for_repo_without_manifest(_app
 #[laravel::test]
 async fn sync_code_scanning_skips_empty_repo(_app: laravel::Application) {
     assert!(codeql_body_for_public_repo(vec![]).await.is_none());
+}
+
+#[laravel::test]
+async fn sync_code_scanning_adds_rust_for_nested_cargo_manifest(_app: laravel::Application) {
+    let body =
+        codeql_body_for_public_repo_with_tree(vec!["README.md", "rust"], Some(vec!["README.md", "rust/Cargo.toml"]))
+            .await
+            .expect("codeql workflow written");
+    assert!(body.contains("          - language: rust\n            build-mode: none\n"));
+    assert!(body.contains("          - language: actions\n            build-mode: none\n"));
+    assert!(!body.contains("language: javascript-typescript"));
+}
+
+#[laravel::test]
+async fn sync_code_scanning_ignores_tree_without_cargo_manifest(_app: laravel::Application) {
+    let body =
+        codeql_body_for_public_repo_with_tree(vec!["README.md", "docs"], Some(vec!["README.md", "docs/Cargo.md"]))
+            .await
+            .expect("codeql workflow written");
+    assert!(!body.contains("language: rust"));
+    assert!(body.contains("          - language: actions\n            build-mode: none\n"));
 }
 
 #[laravel::test]
