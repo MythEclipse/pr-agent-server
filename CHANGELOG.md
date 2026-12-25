@@ -1,3 +1,10 @@
+# [1.25.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.24.0...v1.25.0) (2026-12-25)
+
+
+### Features
+
+* **worker:** merge external contributors on a clean review; drop CodeQL from PR triggers ([df496b2](https://github.com/MythEclipse/pr-agent-server/commit/df496b2ca024f1d729768406f3d63f7b0e750ada))
+
 # [1.24.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.23.1...v1.24.0) (2026-12-25)
 
 
