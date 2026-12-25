@@ -1,3 +1,10 @@
+## [1.23.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.23.0...v1.23.1) (2026-12-25)
+
+
+### Performance Improvements
+
+* **worker:** hoist static regexes and trim queue and analytics work ([7828c05](https://github.com/MythEclipse/pr-agent-server/commit/7828c05a39791afe730304140d504b0637c7a5b2))
+
 # [1.23.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.22.0...v1.23.0) (2026-12-25)
 
 
