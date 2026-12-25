@@ -108,6 +108,11 @@ pub async fn list_fork_repos(api: &GitHubApi) -> Vec<ForkRepo> {
         let Some(id) = inst.get("id").and_then(|v| v.as_i64()) else {
             continue;
         };
+        // The mirror account is never synced: its repos are rewritten from the
+        // primary every 30 minutes, so a sync push there is work thrown away.
+        if !crate::support::owner_scope::installation_allowed(&inst) {
+            continue;
+        }
         let token = api.installation_token(id).await;
         if token.is_empty() {
             continue;
@@ -117,7 +122,7 @@ pub async fn list_fork_repos(api: &GitHubApi) -> Vec<ForkRepo> {
         };
         for r in list {
             let full = r.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
-            if full.is_empty() {
+            if full.is_empty() || !crate::support::owner_scope::repo_allowed(full) {
                 continue;
             }
             let is_fork = r.get("fork").and_then(|v| v.as_bool()).unwrap_or(false);

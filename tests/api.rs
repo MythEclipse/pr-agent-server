@@ -17,7 +17,7 @@ fn pr_payload(action: &str, state: &str, draft: bool) -> String {
             "number": 7,
             "state": state,
             "draft": draft,
-            "url": "https://api.github.com/repos/acme/widget/pulls/7",
+            "url": "https://api.github.com/repos/MythEclipse/widget/pulls/7",
             "head": { "sha": "abc123" }
         }
     })
@@ -117,7 +117,7 @@ async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
     assert_eq!(res.status(), 200);
     assert_eq!(res.json(), json!({ "ok": true, "ignored": true }));
 
-    let row = db::query!("SELECT state, rerun_requested FROM review_queue_jobs WHERE key = 'acme/widget#7'")
+    let row = db::query!("SELECT state, rerun_requested FROM review_queue_jobs WHERE key = 'MythEclipse/widget#7'")
         .select_one()
         .await
         .unwrap()
@@ -126,10 +126,12 @@ async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
     assert!(!row.try_get::<bool>("rerun_requested").unwrap());
 
     // 3. Running job with rerun_requested=true has its rerun cleared when closed.
-    db::query!("UPDATE review_queue_jobs SET state = 'running', rerun_requested = true WHERE key = 'acme/widget#7'")
-        .update()
-        .await
-        .unwrap();
+    db::query!(
+        "UPDATE review_queue_jobs SET state = 'running', rerun_requested = true WHERE key = 'MythEclipse/widget#7'"
+    )
+    .update()
+    .await
+    .unwrap();
     let res = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
@@ -138,7 +140,7 @@ async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
         .await;
     assert_eq!(res.status(), 200);
 
-    let row = db::query!("SELECT state, rerun_requested FROM review_queue_jobs WHERE key = 'acme/widget#7'")
+    let row = db::query!("SELECT state, rerun_requested FROM review_queue_jobs WHERE key = 'MythEclipse/widget#7'")
         .select_one()
         .await
         .unwrap()
@@ -168,7 +170,7 @@ async fn webhook_enqueues_an_opened_pr_once_and_records_queued_history(app: Appl
         .await
         .unwrap();
     assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].try_get::<String>("key").unwrap(), "acme/widget#7");
+    assert_eq!(jobs[0].try_get::<String>("key").unwrap(), "MythEclipse/widget#7");
     assert_eq!(jobs[0].try_get::<String>("state").unwrap(), "pending");
     assert_eq!(
         jobs[0].try_get::<Option<String>>("head_sha").unwrap().as_deref(),

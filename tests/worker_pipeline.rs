@@ -424,7 +424,7 @@ fn build_stub(cfg: StubCfg) -> HttpStub {
             if path.contains("/access_tokens") {
                 return common::StubResponse::json(200, json!({ "token": "install-token" }));
             }
-            return common::StubResponse::json(200, json!([{ "id": 1 }]));
+            return common::StubResponse::json(200, json!([{ "id": 1, "account": { "login": "acme" } }]));
         }
         if path.starts_with("/installation/repositories") {
             return common::StubResponse::json(200, json!({ "repositories": [{ "full_name": REPO }] }));
@@ -685,6 +685,7 @@ impl EnvGuard {
             ("PR_AGENT_AGENT_API_KEY", Some("test-key")),
             ("PR_AGENT_WEBHOOK_SECRET", Some("test-secret")),
             ("PR_AGENT_UPSTREAM_SYNC", Some("0")),
+            ("PR_AGENT_ALLOWED_OWNERS", Some("acme,MythEclipse,asepharyana")),
         ];
         let mut out = Vec::new();
         for (k, v) in &vars {

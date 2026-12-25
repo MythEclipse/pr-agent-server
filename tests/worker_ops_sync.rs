@@ -977,7 +977,7 @@ async fn list_fork_repos_finds_fork_on_second_installation(_app: laravel::Applic
         }
         if method == "GET" && path.starts_with("/app/installations") {
             let p = page_of(&path);
-            let mut resp = StubResponse::json(200, json!([{ "id": p }]));
+            let mut resp = StubResponse::json(200, json!([{ "id": p, "account": { "login": "MythEclipse" } }]));
             if p == 1 {
                 resp = resp.header("link", NEXT_LINK);
             }
@@ -991,10 +991,10 @@ async fn list_fork_repos_finds_fork_on_second_installation(_app: laravel::Applic
             let p = page_of(&path);
             let repos: Vec<Value> = if p == 1 {
                 (0..100)
-                    .map(|i| json!({ "full_name": format!("o/plain-{i}"), "fork": false }))
+                    .map(|i| json!({ "full_name": format!("MythEclipse/plain-{i}"), "fork": false }))
                     .collect()
             } else {
-                vec![json!({ "full_name": "o/last-fork", "fork": true })]
+                vec![json!({ "full_name": "MythEclipse/last-fork", "fork": true })]
             };
             let mut resp = StubResponse::json(200, json!({ "total_count": 101, "repositories": repos }));
             if p == 1 {
@@ -1013,7 +1013,7 @@ async fn list_fork_repos_finds_fork_on_second_installation(_app: laravel::Applic
     let api = api_pointing_at(&stub, None);
     let forks = list_fork_repos(&api).await;
     let names: Vec<String> = forks.iter().map(|f| f.fork.clone()).collect();
-    assert_eq!(names, vec!["o/last-fork"]);
+    assert_eq!(names, vec!["MythEclipse/last-fork"]);
     let calls: Vec<String> = stub.requests().iter().map(|r| r.path.clone()).collect();
     assert!(
         calls
@@ -1031,13 +1031,13 @@ async fn list_fork_repos_follows_next_link_on_short_pages(_app: laravel::Applica
             return StubResponse::json(201, json!({ "token": "token" }));
         }
         if method == "GET" && path.starts_with("/app/installations") {
-            return StubResponse::json(200, json!([{ "id": 1 }]));
+            return StubResponse::json(200, json!([{ "id": 1, "account": { "login": "MythEclipse" } }]));
         }
         if method == "GET" && path.starts_with("/installation/repositories") {
             let p = page_of(&path);
             let mut resp = StubResponse::json(
                 200,
-                json!({ "repositories": [{ "full_name": format!("o/f{p}"), "fork": true }] }),
+                json!({ "repositories": [{ "full_name": format!("MythEclipse/f{p}"), "fork": true }] }),
             );
             if p == 1 {
                 resp = resp.header("link", NEXT_LINK);
@@ -1052,7 +1052,7 @@ async fn list_fork_repos_follows_next_link_on_short_pages(_app: laravel::Applica
     let api = api_pointing_at(&stub, None);
     let forks = list_fork_repos(&api).await;
     let names: Vec<String> = forks.iter().map(|f| f.fork.clone()).collect();
-    assert_eq!(names, vec!["o/f1", "o/f2"]);
+    assert_eq!(names, vec!["MythEclipse/f1", "MythEclipse/f2"]);
 }
 
 #[laravel::test]
@@ -1061,7 +1061,7 @@ async fn sync_open_pr_finds_matching_sync_pr_after_unrelated(_app: laravel::Appl
     let stub = HttpStub::start(move |req| {
         let path = req.path.clone();
         if path.starts_with("/app/installations") {
-            return StubResponse::json(200, json!([{ "id": 1 }]));
+            return StubResponse::json(200, json!([{ "id": 1, "account": { "login": "MythEclipse" } }]));
         }
         if path.starts_with("/installation/repositories") {
             return StubResponse::json(200, json!({ "repositories": [{ "full_name": "o/f", "fork": true }] }));
@@ -1097,7 +1097,7 @@ async fn sync_open_pr_short_page_next_link_continues_wrong_base_ignored(_app: la
     let stub = HttpStub::start(move |req| {
         let path = req.path.clone();
         if path.starts_with("/app/installations") {
-            return StubResponse::json(200, json!([{ "id": 1 }]));
+            return StubResponse::json(200, json!([{ "id": 1, "account": { "login": "MythEclipse" } }]));
         }
         if path.starts_with("/installation/repositories") {
             return StubResponse::json(200, json!({ "repositories": [{ "full_name": "o/f", "fork": true }] }));
@@ -1134,7 +1134,7 @@ async fn sync_open_pr_unreadable_second_page_cannot_authorize_duplicate(_app: la
     let stub = HttpStub::start(move |req| {
         let path = req.path.clone();
         if path.starts_with("/app/installations") {
-            return StubResponse::json(200, json!([{ "id": 1 }]));
+            return StubResponse::json(200, json!([{ "id": 1, "account": { "login": "MythEclipse" } }]));
         }
         if path.starts_with("/installation/repositories") {
             return StubResponse::json(200, json!({ "repositories": [{ "full_name": "o/f", "fork": true }] }));
@@ -1556,25 +1556,25 @@ async fn list_fork_repos_returns_only_forks_whose_parent_resolves(_app: laravel:
             return StubResponse::json(201, json!({ "token": "tok" }));
         }
         if method == "GET" && path.starts_with("/app/installations") {
-            return StubResponse::json(200, json!([{ "id": 1 }]));
+            return StubResponse::json(200, json!([{ "id": 1, "account": { "login": "MythEclipse" } }]));
         }
         if method == "GET" && path.starts_with("/installation/repositories") {
             return StubResponse::json(
                 200,
                 json!({ "repositories": [
-                    { "full_name": "o/plain-repo", "fork": false },
-                    { "full_name": "o/fork-a", "fork": true },
-                    { "full_name": "o/fork-b", "fork": true },
+                    { "full_name": "MythEclipse/plain-repo", "fork": false },
+                    { "full_name": "MythEclipse/fork-a", "fork": true },
+                    { "full_name": "MythEclipse/fork-b", "fork": true },
                 ] }),
             );
         }
-        if path == "/repos/o/fork-a" {
+        if path == "/repos/MythEclipse/fork-a" {
             return StubResponse::json(
                 200,
                 json!({ "fork": true, "default_branch": "main", "parent": { "full_name": "up/a" } }),
             );
         }
-        if path == "/repos/o/fork-b" {
+        if path == "/repos/MythEclipse/fork-b" {
             return StubResponse::json(200, json!({ "fork": true, "default_branch": "main" })); // parent stripped
         }
         StubResponse::json(404, json!({}))
@@ -1584,7 +1584,7 @@ async fn list_fork_repos_returns_only_forks_whose_parent_resolves(_app: laravel:
     assert_eq!(forks.len(), 1);
     let f = &forks[0];
     assert_eq!(f.token, "tok");
-    assert_eq!(f.fork, "o/fork-a");
+    assert_eq!(f.fork, "MythEclipse/fork-a");
     assert_eq!(f.parent, "up/a");
     assert_eq!(f.default_branch, "main");
 }
