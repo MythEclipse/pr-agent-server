@@ -1,3 +1,10 @@
+# [1.24.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.23.1...v1.24.0) (2026-12-25)
+
+
+### Features
+
+* **worker:** restrict reviews, sync and hooks to PR_AGENT_ALLOWED_OWNERS (default MythEclipse) ([e1346ac](https://github.com/MythEclipse/pr-agent-server/commit/e1346ac146af777bde1e91fcd72fd61fd6ffd68a))
+
 ## [1.23.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.23.0...v1.23.1) (2026-12-25)
 
 
