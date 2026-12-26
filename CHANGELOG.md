@@ -1,3 +1,10 @@
+## [1.25.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.25.0...v1.25.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **worker:** fall back across models on transient agent LLM errors ([e97c9f9](https://github.com/MythEclipse/pr-agent-server/commit/e97c9f9f9d7fab4590864b89e3df331f90b03a44))
+
 # [1.25.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.24.0...v1.25.0) (2026-12-25)
 
 
