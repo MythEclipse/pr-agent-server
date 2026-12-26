@@ -1,3 +1,9 @@
+## Unreleased
+
+### Features
+
+* **worker:** upgrade to laravel-rust 0.5 and migrate internal agent to the Laravel AI SDK ([2dc0481](https://github.com/MythEclipse/pr-agent-server/commit/2dc0481))
+
 ## [1.25.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.25.0...v1.25.1) (2026-12-26)
 
 
