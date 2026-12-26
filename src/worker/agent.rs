@@ -12,6 +12,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
+use crate::config::pr_agent::{DEFAULT_FALLBACK_MODELS, parse_fallback_models};
 use crate::services::llm::{ToolCall, ToolChatError, ToolChatRequest, chat_completion_with_tools};
 use crate::worker::git::redact_credentials;
 
@@ -34,7 +35,7 @@ pub const TOOL_NAME: &str = "terminal";
 
 const DETAIL_HEAD: usize = 300;
 const CMD_PREVIEW_CHARS: usize = 160;
-const KEEP_RECENT_TOOL_MESSAGES: usize = 6;
+const MIN_RECENT_TOOL_MESSAGES: usize = 2;
 
 pub const NOTIFY_ENV_VARS: [&str; 3] = [
     "DISCORD_WEBHOOK_URL",
@@ -209,6 +210,7 @@ pub struct AgentClientOptions {
     pub max_context_bytes: Option<usize>,
     pub max_turns: Option<u64>,
     pub model: Option<String>,
+    pub fallback_models: Option<Vec<String>>,
     pub base_url: Option<String>,
     pub api_key: Option<String>,
     pub is_root: Option<Arc<RootCheck>>,
@@ -229,6 +231,7 @@ pub struct AgentClient {
     max_context_bytes: usize,
     max_turns: u64,
     model: String,
+    fallback_models: Vec<String>,
     base_url: String,
     api_key: Option<String>,
     is_root: Arc<RootCheck>,
@@ -367,6 +370,12 @@ impl AgentClient {
                 .model
                 .or_else(|| env_nonempty(&["PR_AGENT_AGENT_MODEL", "PR_AGENT_HERMES_MODEL", "PR_AGENT_MODEL"]))
                 .unwrap_or_else(|| DEFAULT_AGENT_MODEL.to_string()),
+            fallback_models: opts.fallback_models.unwrap_or_else(|| {
+                match env_nonempty(&["PR_AGENT_AGENT_FALLBACK_MODELS", "PR_AGENT_FALLBACK_MODELS"]) {
+                    Some(raw) => parse_fallback_models(&raw),
+                    None => DEFAULT_FALLBACK_MODELS.iter().map(|m| (*m).to_string()).collect(),
+                }
+            }),
             base_url: opts
                 .base_url
                 .or_else(|| env_nonempty(&["PR_AGENT_AGENT_BASE_URL", "PR_AGENT_HERMES_BASE_URL", "OPENAI_API_BASE"]))
@@ -447,6 +456,7 @@ impl AgentClient {
             json!({ "role": "user", "content": prompt }),
         ];
         let mut last_text = String::new();
+        let mut active_model = self.model.clone();
         let mut trace_seq: i32 = 0;
         let mut turns_used: i32 = 0;
         let mut tool_calls_count: i32 = 0;
@@ -494,6 +504,7 @@ impl AgentClient {
             let response = match self
                 .request_turn(
                     &api_key,
+                    &mut active_model,
                     &messages,
                     &tools,
                     deadline,
@@ -805,9 +816,27 @@ impl AgentClient {
         }
     }
 
+    fn model_candidates(&self, active_model: &str) -> Vec<String> {
+        let mut models = Vec::with_capacity(1 + self.fallback_models.len());
+        let mut push_unique = |candidate: &str| {
+            let trimmed = candidate.trim();
+            if !trimmed.is_empty() && !models.iter().any(|m| m == trimmed) {
+                models.push(trimmed.to_string());
+            }
+        };
+        push_unique(active_model);
+        push_unique(&self.model);
+        for fb in &self.fallback_models {
+            push_unique(fb);
+        }
+        models
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn request_turn(
         &self,
         api_key: &str,
+        active_model: &mut String,
         messages: &[Value],
         tools: &[Value],
         deadline: Instant,
@@ -816,98 +845,149 @@ impl AgentClient {
         turn: u64,
         trace_seq: &mut i32,
     ) -> Result<Option<crate::services::llm::ToolChatResult>, ToolChatError> {
+        let candidates = self.model_candidates(active_model);
         let mut last_err = ToolChatError {
             status: None,
             message: "unknown".to_string(),
         };
-        for attempt in 0..=self.request_retries {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                return Ok(None);
-            };
-            if remaining.is_zero() {
-                return Ok(None);
-            }
-            let req_timeout = remaining.min(Duration::from_secs(self.per_request_timeout_sec.max(1)));
-            let call = chat_completion_with_tools(
-                &self.http,
-                ToolChatRequest {
-                    base_url: &self.base_url,
-                    api_key,
-                    model: &self.model,
-                    messages,
-                    tools,
-                    temperature: Some(0.2),
-                    max_tokens: None,
-                    timeout: req_timeout,
-                },
-            );
-            match tokio::time::timeout(remaining, call).await {
-                Err(_) => return Ok(None),
-                Ok(Ok(res)) => return Ok(Some(res)),
-                Ok(Err(err)) => {
-                    if !err.is_transient() || attempt == self.request_retries {
-                        return Err(err);
+        for (model_idx, model) in candidates.iter().enumerate() {
+            for attempt in 0..=self.request_retries {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return Ok(None);
+                };
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
+                let req_timeout = remaining.min(Duration::from_secs(self.per_request_timeout_sec.max(1)));
+                let call = chat_completion_with_tools(
+                    &self.http,
+                    ToolChatRequest {
+                        base_url: &self.base_url,
+                        api_key,
+                        model,
+                        messages,
+                        tools,
+                        temperature: Some(0.2),
+                        max_tokens: None,
+                        timeout: req_timeout,
+                    },
+                );
+                match tokio::time::timeout(remaining, call).await {
+                    Err(_) => return Ok(None),
+                    Ok(Ok(res)) => {
+                        if active_model.as_str() != model.as_str() {
+                            *active_model = model.clone();
+                        }
+                        return Ok(Some(res));
                     }
-                    let delay_ms = self
-                        .retry_backoff_base_ms
-                        .saturating_mul(1u64 << attempt.min(10))
-                        .min(MAX_RETRY_BACKOFF_MS);
-                    let delay = Duration::from_millis(delay_ms);
-                    let Some(rem_after) = deadline.checked_duration_since(Instant::now()) else {
-                        return Ok(None);
-                    };
-                    if delay >= rem_after {
-                        return Ok(None);
-                    }
-                    let detail = truncate_chars(&collapse_ws(&redact_credentials(&err.message)), DETAIL_HEAD);
-                    let is_timeout = err.status == Some(408)
-                        || detail.to_ascii_lowercase().contains("timed out")
-                        || detail.to_ascii_lowercase().contains("timeout");
-                    let next_attempt = attempt + 1;
-                    tracing::warn!(
-                        label,
-                        turn,
-                        attempt = next_attempt,
-                        max_retries = self.request_retries,
-                        delay_ms,
-                        timed_out = is_timeout,
-                        error = %detail,
-                        "reconnecting to LLM gateway after transient failure"
-                    );
-                    if let Some(sink) = &self.trace
-                        && let Some(id) = run_id
-                    {
-                        *trace_seq += 1;
-                        let wait_text = if delay_ms >= 1000 {
-                            format!("{:.1}s", delay_ms as f64 / 1000.0)
-                        } else {
-                            format!("{delay_ms}ms")
+                    Ok(Err(err)) => {
+                        if !err.is_transient() {
+                            return Err(err);
+                        }
+                        let detail = truncate_chars(&collapse_ws(&redact_credentials(&err.message)), DETAIL_HEAD);
+                        if attempt == self.request_retries {
+                            last_err = err;
+                            if let Some(next_model) = candidates.get(model_idx + 1) {
+                                tracing::warn!(
+                                    label,
+                                    turn,
+                                    failed_model = %model,
+                                    fallback_model = %next_model,
+                                    attempts = attempt + 1,
+                                    error = %detail,
+                                    "LLM model exhausted retries; switching to fallback model"
+                                );
+                                if let Some(sink) = &self.trace
+                                    && let Some(id) = run_id
+                                {
+                                    *trace_seq += 1;
+                                    sink.record_step(
+                                        id,
+                                        TraceStep {
+                                            seq: *trace_seq,
+                                            turn: turn as i32,
+                                            step_type: "retry".to_string(),
+                                            tool_call_id: None,
+                                            tool_name: None,
+                                            command: None,
+                                            content: Some(format!(
+                                                "Model {model} unavailable after {} attempt(s) ({detail}). Switching to fallback model {next_model}…",
+                                                attempt + 1
+                                            )),
+                                            exit_code: None,
+                                            timed_out: false,
+                                            truncated_bytes: 0,
+                                            duration_ms: None,
+                                            prompt_tokens: None,
+                                            completion_tokens: None,
+                                        },
+                                    )
+                                    .await;
+                                }
+                            }
+                            break;
+                        }
+                        let delay_ms = self
+                            .retry_backoff_base_ms
+                            .saturating_mul(1u64 << attempt.min(10))
+                            .min(MAX_RETRY_BACKOFF_MS);
+                        let delay = Duration::from_millis(delay_ms);
+                        let Some(rem_after) = deadline.checked_duration_since(Instant::now()) else {
+                            return Ok(None);
                         };
-                        sink.record_step(
-                            id,
-                            TraceStep {
-                                seq: *trace_seq,
-                                turn: turn as i32,
-                                step_type: "retry".to_string(),
-                                tool_call_id: None,
-                                tool_name: None,
-                                command: None,
-                                content: Some(format!(
-                                    "Connection interrupted ({detail}). Reconnecting ({next_attempt}/{}) in {wait_text}…",
-                                    self.request_retries
-                                )),
-                                exit_code: None,
-                                timed_out: is_timeout,
-                                truncated_bytes: 0,
-                                duration_ms: Some(delay_ms as i32),
-                                prompt_tokens: None,
-                                completion_tokens: None,
-                            },
-                        )
-                        .await;
+                        if delay >= rem_after {
+                            return Ok(None);
+                        }
+                        let is_timeout = err.status == Some(408)
+                            || detail.to_ascii_lowercase().contains("timed out")
+                            || detail.to_ascii_lowercase().contains("timeout");
+                        let next_attempt = attempt + 1;
+                        tracing::warn!(
+                            label,
+                            turn,
+                            model = %model,
+                            attempt = next_attempt,
+                            max_retries = self.request_retries,
+                            delay_ms,
+                            timed_out = is_timeout,
+                            error = %detail,
+                            "reconnecting to LLM gateway after transient failure"
+                        );
+                        if let Some(sink) = &self.trace
+                            && let Some(id) = run_id
+                        {
+                            *trace_seq += 1;
+                            let wait_text = if delay_ms >= 1000 {
+                                format!("{:.1}s", delay_ms as f64 / 1000.0)
+                            } else {
+                                format!("{delay_ms}ms")
+                            };
+                            sink.record_step(
+                                id,
+                                TraceStep {
+                                    seq: *trace_seq,
+                                    turn: turn as i32,
+                                    step_type: "retry".to_string(),
+                                    tool_call_id: None,
+                                    tool_name: None,
+                                    command: None,
+                                    content: Some(format!(
+                                        "Connection interrupted ({detail}). Reconnecting ({next_attempt}/{}) in {wait_text}…",
+                                        self.request_retries
+                                    )),
+                                    exit_code: None,
+                                    timed_out: is_timeout,
+                                    truncated_bytes: 0,
+                                    duration_ms: Some(delay_ms as i32),
+                                    prompt_tokens: None,
+                                    completion_tokens: None,
+                                },
+                            )
+                            .await;
+                        }
+                        last_err = err;
+                        tokio::time::sleep(delay).await;
                     }
-                    last_err = err;
-                    tokio::time::sleep(delay).await;
                 }
             }
         }
@@ -1200,9 +1280,9 @@ fn trim_context_messages(messages: &mut [Value], max_bytes: usize) {
         .filter(|(_, m)| m.get("role").and_then(|v| v.as_str()) == Some("tool"))
         .map(|(i, _)| i)
         .collect();
-    let trim_limit = tool_indices.len().saturating_sub(KEEP_RECENT_TOOL_MESSAGES);
+    let hard_limit = tool_indices.len().saturating_sub(MIN_RECENT_TOOL_MESSAGES);
 
-    for idx in tool_indices.into_iter().take(trim_limit) {
+    for idx in tool_indices.into_iter().take(hard_limit) {
         if total_bytes(messages) <= max_bytes {
             break;
         }

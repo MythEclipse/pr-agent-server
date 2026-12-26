@@ -426,3 +426,136 @@ async fn agent_client_records_retry_step_when_reconnecting_after_timeout(_app: A
     assert!(steps[0].content.as_deref().unwrap_or("").contains("Reconnecting (1/3)"));
     assert_eq!(steps[1].step_type, "assistant");
 }
+
+#[laravel::test]
+async fn agent_client_switches_to_fallback_model_after_503_and_stays_sticky(_app: Application) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_models = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_models_srv = seen_models.clone();
+    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
+        (503, json!({ "message": "Server Error" })),
+        (503, json!({ "message": "Server Error" })),
+        (
+            200,
+            json!({
+                "model": "claude-opus-5-5",
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": { "name": "terminal", "arguments": "{\"command\":\"echo hi\"}" }
+                        }]
+                    }
+                }]
+            }),
+        ),
+        (
+            200,
+            json!({
+                "model": "claude-opus-5-5",
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": { "role": "assistant", "content": "done on fallback" }
+                }]
+            }),
+        ),
+    ])));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let header_end;
+            loop {
+                let n = match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = pos + 4;
+                    break;
+                }
+            }
+            let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+            let len = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + len {
+                let n = match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let req_body: serde_json::Value = serde_json::from_slice(&raw[header_end..header_end + len]).unwrap();
+            seen_models_srv
+                .lock()
+                .unwrap()
+                .push(req_body["model"].as_str().unwrap_or("").to_string());
+            let (status, body) = replies.lock().unwrap().pop_front().unwrap();
+            let payload = body.to_string();
+            let reason = if status == 200 { "OK" } else { "ERR" };
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let sink = Arc::new(RecordingSink::default());
+    let client = AgentClient::new(AgentClientOptions {
+        base_url: Some(format!("http://{addr}")),
+        api_key: Some("k".to_string()),
+        model: Some("claude-sonnet-5-5".to_string()),
+        fallback_models: Some(vec!["claude-opus-5-5".to_string()]),
+        terminal: Some(Arc::new(|_| {
+            Box::pin(async {
+                app::worker::agent::TerminalOutput {
+                    exit_code: 0,
+                    stdout: "hi".to_string(),
+                    ..Default::default()
+                }
+            })
+        })),
+        is_root: Some(Arc::new(|| false)),
+        request_retries: Some(1),
+        retry_backoff_base_ms: Some(1),
+        trace: Some(sink.clone()),
+        ..Default::default()
+    });
+
+    let res = client.post("fallback test", PostOptions::default()).await;
+    assert!(res.ok, "unexpected failure: {}", res.snippet);
+    assert_eq!(res.snippet, "done on fallback");
+    assert_eq!(
+        *seen_models.lock().unwrap(),
+        vec![
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5-5",
+        ]
+    );
+
+    let steps = sink.steps.lock().unwrap();
+    assert!(steps.iter().any(|s| {
+        s.step_type == "retry"
+            && s.content
+                .as_deref()
+                .unwrap_or("")
+                .contains("Switching to fallback model claude-opus-5-5")
+    }));
+}

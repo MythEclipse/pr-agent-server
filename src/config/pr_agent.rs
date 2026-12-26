@@ -112,7 +112,9 @@ fn env_bool(env: &Env, key: &str, default: bool) -> bool {
     }
 }
 
-fn parse_fallback_models(raw: &str) -> Vec<String> {
+pub(crate) const DEFAULT_FALLBACK_MODELS: &[&str] = &["claude-opus-5-5", "claude-haiku-4-5-20251001"];
+
+pub(crate) fn parse_fallback_models(raw: &str) -> Vec<String> {
     if let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(raw) {
         return items
             .into_iter()
@@ -166,7 +168,7 @@ impl PrAgentConfig {
         let model = str_or(env, "PR_AGENT_MODEL", "claude-sonnet-5-5");
         let fallback_models = match get_str(env, "PR_AGENT_FALLBACK_MODELS") {
             Some(raw) => parse_fallback_models(&raw),
-            None => vec!["claude-opus-5-5".to_string(), "claude-haiku-4-5-20251001".to_string()],
+            None => DEFAULT_FALLBACK_MODELS.iter().map(|m| (*m).to_string()).collect(),
         };
 
         let file_key = fs::read_to_string(format!("{app_dir}/omniroute_key"))
