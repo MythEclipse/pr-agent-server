@@ -11,7 +11,7 @@ description = "PR-Agent server — automated pull request review, description an
 name = "app"
 
 [dependencies]
-laravel-rust = { version = "0.4", features = ["database-postgres", "opentelemetry"] }
+laravel-rust = { version = "0.5", features = ["database-postgres", "opentelemetry", "ai"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

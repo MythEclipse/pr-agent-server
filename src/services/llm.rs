@@ -56,7 +56,7 @@ pub struct ToolChatError {
 }
 
 impl ToolChatError {
-    pub fn is_auth(&self) -> bool {
+    pub(crate) fn is_auth(&self) -> bool {
         static AUTH_RE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)rejected your API key|API key required|invalid.?api.?key|incorrect api key").unwrap()
         });
@@ -85,7 +85,7 @@ pub struct ToolChatRequest<'a> {
     pub timeout: Duration,
 }
 
-fn warn_on_model_substitution(requested: &str, served: Option<&str>) {
+pub(crate) fn warn_on_model_substitution(requested: &str, served: Option<&str>) {
     if let Some(served) = served
         && served != requested
     {
@@ -116,7 +116,7 @@ fn is_transient(message: &str) -> bool {
     TRANSIENT_RE.is_match(message)
 }
 
-fn no_temperature_model(model: &str) -> bool {
+pub(crate) fn no_temperature_model(model: &str) -> bool {
     matches!(
         model,
         "claude-opus-4-7"

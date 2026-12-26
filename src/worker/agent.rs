@@ -3,17 +3,22 @@ use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use laravel::http::client::Client as HttpClient;
+use laravel::ai::{
+    self, Agent, ContentPart, InsufficientCredits, Message, Overloaded, ProviderError, RateLimited, Role, Stop, Tool,
+    ToolChoice, ToolOutput, Tools,
+};
+use laravel::config::ai::OpenAiCompatible;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use regex::Regex;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::config::pr_agent::{DEFAULT_FALLBACK_MODELS, parse_fallback_models};
-use crate::services::llm::{ToolCall, ToolChatError, ToolChatRequest, chat_completion_with_tools};
+use crate::services::llm::{ToolChatError, no_temperature_model, warn_on_model_substitution};
 use crate::worker::git::redact_credentials;
 
 pub const DEFAULT_AGENT_BASE_URL: &str = "https://9router.asepharyana.my.id/v1";
@@ -222,7 +227,6 @@ pub struct AgentClientOptions {
 }
 
 pub struct AgentClient {
-    http: HttpClient,
     terminal: Option<Arc<TerminalRunner>>,
     timeout_sec: u64,
     cmd_timeout_sec: u64,
@@ -352,7 +356,6 @@ impl AgentClient {
             .request_retries
             .unwrap_or_else(|| env_usize(&["PR_AGENT_AGENT_REQUEST_RETRIES"], DEFAULT_REQUEST_RETRIES));
         Self {
-            http: HttpClient::new(),
             terminal: opts.terminal,
             timeout_sec: opts.timeout_sec.unwrap_or(SYNC_AGENT_TIMEOUT),
             cmd_timeout_sec,
@@ -449,12 +452,7 @@ impl AgentClient {
         };
 
         let deadline = Instant::now() + Duration::from_secs(timeout_sec);
-        let tools = [terminal_tool_definition()];
-        let system_message = build_system_message(&workdir);
-        let mut messages = vec![
-            json!({ "role": "system", "content": system_message }),
-            json!({ "role": "user", "content": prompt }),
-        ];
+        let mut messages = vec![Message::user(prompt.to_string())];
         let mut last_text = String::new();
         let mut active_model = self.model.clone();
         let mut trace_seq: i32 = 0;
@@ -500,22 +498,43 @@ impl AgentClient {
             }
 
             trim_context_messages(&mut messages, self.max_context_bytes);
+            let tool_executions: Arc<Mutex<Vec<(String, ToolExecution)>>> = Arc::new(Mutex::new(Vec::new()));
+            let deadline_hit = Arc::new(AtomicBool::new(false));
 
             let response = match self
                 .request_turn(
                     &api_key,
                     &mut active_model,
                     &messages,
-                    &tools,
-                    deadline,
-                    run_id,
+                    &workdir,
                     label,
                     turn,
+                    deadline,
+                    run_id,
                     &mut trace_seq,
+                    Arc::clone(&tool_executions),
+                    Arc::clone(&deadline_hit),
                 )
                 .await
             {
                 Ok(Some(res)) => res,
+                Ok(None) | Err(_) if deadline_hit.load(Ordering::Relaxed) => {
+                    let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
+                    self.trace_finish(
+                        run_id,
+                        "timed_out",
+                        turns_used,
+                        tool_calls_count,
+                        served_model_last.as_deref(),
+                        prompt_tokens_total,
+                        completion_tokens_total,
+                        total_tokens_total,
+                        None,
+                        Some(&msg),
+                    )
+                    .await;
+                    return PostResult::err(msg);
+                }
                 Ok(None) => {
                     let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
                     self.trace_finish(
@@ -571,38 +590,44 @@ impl AgentClient {
             };
 
             turns_used = turn as i32;
-            prompt_tokens_total += response.usage.prompt_tokens as i64;
-            completion_tokens_total += response.usage.completion_tokens as i64;
-            total_tokens_total += response.usage.total_tokens as i64;
-            if response.served_model.is_some() {
-                served_model_last = response.served_model.clone();
+            let step = response.steps.first();
+            let step_usage = step.map(|s| s.usage.clone()).unwrap_or_default();
+            let step_tool_calls = step.map(|s| s.tool_calls.as_slice()).unwrap_or(&[]);
+            let finish_reason = step
+                .map(|s| s.raw_finish_reason.as_deref().unwrap_or_default())
+                .unwrap_or_default();
+            prompt_tokens_total += step_usage.input_tokens as i64;
+            completion_tokens_total += step_usage.output_tokens as i64;
+            total_tokens_total += step_usage.total_tokens() as i64;
+            if !response.model.is_empty() {
+                served_model_last = Some(response.model.clone());
             }
 
             tracing::debug!(
                 label,
                 turn,
                 model = %self.model,
-                served_model = response.served_model.as_deref().unwrap_or(""),
-                tool_calls = response.tool_calls.len(),
-                finish_reason = %response.finish_reason,
-                prompt_tokens = response.usage.prompt_tokens,
-                completion_tokens = response.usage.completion_tokens,
+                served_model = response.model,
+                tool_calls = step_tool_calls.len(),
+                finish_reason = %finish_reason,
+                prompt_tokens = step_usage.input_tokens,
+                completion_tokens = step_usage.output_tokens,
                 "agent turn completed"
             );
 
-            if !response.content.is_empty() {
-                last_text = response.content.clone();
+            if !response.text.is_empty() {
+                last_text = response.text.clone();
             }
 
             if let Some(sink) = &self.trace
                 && let Some(id) = run_id
             {
-                if !response.content.trim().is_empty() || !response.tool_calls.is_empty() {
+                if !response.text.trim().is_empty() || !step_tool_calls.is_empty() {
                     trace_seq += 1;
-                    let note = if response.content.trim().is_empty() {
-                        Some(format!("Requested {} tool call(s).", response.tool_calls.len()))
+                    let note = if response.text.trim().is_empty() {
+                        Some(format!("Requested {} tool call(s).", step_tool_calls.len()))
                     } else {
-                        Some(response.content.clone())
+                        Some(response.text.clone())
                     };
                     sink.record_step(
                         id,
@@ -618,12 +643,46 @@ impl AgentClient {
                             timed_out: false,
                             truncated_bytes: 0,
                             duration_ms: None,
-                            prompt_tokens: Some(response.usage.prompt_tokens as i32),
-                            completion_tokens: Some(response.usage.completion_tokens as i32),
+                            prompt_tokens: Some(step_usage.input_tokens as i32),
+                            completion_tokens: Some(step_usage.output_tokens as i32),
                         },
                     )
                     .await;
                 }
+            }
+
+            let executions = std::mem::take(&mut *tool_executions.lock().unwrap_or_else(|e| e.into_inner()));
+            for (call_id, exec) in executions {
+                tool_calls_count += 1;
+                if let Some(sink) = &self.trace
+                    && let Some(id) = run_id
+                {
+                    trace_seq += 1;
+                    sink.record_step(
+                        id,
+                        TraceStep {
+                            seq: trace_seq,
+                            turn: turns_used,
+                            step_type: exec.step_type.to_string(),
+                            tool_call_id: Some(call_id),
+                            tool_name: Some(TOOL_NAME.to_string()),
+                            command: exec.command.clone(),
+                            content: Some(exec.content.clone()),
+                            exit_code: exec.exit_code,
+                            timed_out: exec.timed_out,
+                            truncated_bytes: exec.truncated_bytes as i32,
+                            duration_ms: exec.duration_ms.map(|ms| ms as i32),
+                            prompt_tokens: None,
+                            completion_tokens: None,
+                        },
+                    )
+                    .await;
+                }
+            }
+
+            if let Some(sink) = &self.trace
+                && let Some(id) = run_id
+            {
                 sink.update_progress(
                     id,
                     TraceProgress {
@@ -638,8 +697,8 @@ impl AgentClient {
                 .await;
             }
 
-            if response.tool_calls.is_empty() {
-                if response.finish_reason == "length" && response.content.trim().is_empty() {
+            if step_tool_calls.is_empty() {
+                if finish_reason == "length" && response.text.trim().is_empty() {
                     let msg = "[INFRA] Internal agent turn failed: truncated response";
                     self.trace_finish(
                         run_id,
@@ -656,7 +715,7 @@ impl AgentClient {
                     .await;
                     return PostResult::err(msg);
                 }
-                let tail = tail_chars(&response.content, SNIPPET_TAIL);
+                let tail = tail_chars(&response.text, SNIPPET_TAIL);
                 self.trace_finish(
                     run_id,
                     "success",
@@ -666,7 +725,7 @@ impl AgentClient {
                     prompt_tokens_total,
                     completion_tokens_total,
                     total_tokens_total,
-                    Some(&response.content),
+                    Some(&response.text),
                     None,
                 )
                 .await;
@@ -676,89 +735,8 @@ impl AgentClient {
                 };
             }
 
-            messages.push(response.message);
-
-            for call in response.tool_calls {
-                let remaining = match deadline.checked_duration_since(Instant::now()) {
-                    Some(rem) if !rem.is_zero() => rem,
-                    _ => {
-                        let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
-                        self.trace_finish(
-                            run_id,
-                            "timed_out",
-                            turns_used,
-                            tool_calls_count,
-                            served_model_last.as_deref(),
-                            prompt_tokens_total,
-                            completion_tokens_total,
-                            total_tokens_total,
-                            None,
-                            Some(&msg),
-                        )
-                        .await;
-                        return PostResult::err(msg);
-                    }
-                };
-                let Some(exec) = self.execute_tool_call(&call, &workdir, label, turn, remaining).await else {
-                    let msg = format!("[INFRA] Internal agent timed out after {timeout_sec}s");
-                    self.trace_finish(
-                        run_id,
-                        "timed_out",
-                        turns_used,
-                        tool_calls_count,
-                        served_model_last.as_deref(),
-                        prompt_tokens_total,
-                        completion_tokens_total,
-                        total_tokens_total,
-                        None,
-                        Some(&msg),
-                    )
-                    .await;
-                    return PostResult::err(msg);
-                };
-                tool_calls_count += 1;
-                if let Some(sink) = &self.trace
-                    && let Some(id) = run_id
-                {
-                    trace_seq += 1;
-                    sink.record_step(
-                        id,
-                        TraceStep {
-                            seq: trace_seq,
-                            turn: turns_used,
-                            step_type: exec.step_type.to_string(),
-                            tool_call_id: Some(call.id.clone()),
-                            tool_name: Some(call.name.clone()),
-                            command: exec.command.clone(),
-                            content: Some(exec.content.clone()),
-                            exit_code: exec.exit_code,
-                            timed_out: exec.timed_out,
-                            truncated_bytes: exec.truncated_bytes as i32,
-                            duration_ms: exec.duration_ms.map(|ms| ms as i32),
-                            prompt_tokens: None,
-                            completion_tokens: None,
-                        },
-                    )
-                    .await;
-                    sink.update_progress(
-                        id,
-                        TraceProgress {
-                            turns_used,
-                            tool_calls_count,
-                            served_model: served_model_last.clone(),
-                            prompt_tokens: prompt_tokens_total,
-                            completion_tokens: completion_tokens_total,
-                            total_tokens: total_tokens_total,
-                        },
-                    )
-                    .await;
-                }
-                messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": exec.content,
-                }));
-            }
+            messages = response.messages;
+            expand_unknown_tool_errors(&mut messages);
         }
 
         let detail = truncate_chars(&collapse_ws(&last_text), DETAIL_HEAD);
@@ -837,19 +815,24 @@ impl AgentClient {
         &self,
         api_key: &str,
         active_model: &mut String,
-        messages: &[Value],
-        tools: &[Value],
-        deadline: Instant,
-        run_id: Option<i64>,
+        messages: &[Message],
+        workdir: &str,
         label: &str,
         turn: u64,
+        deadline: Instant,
+        run_id: Option<i64>,
         trace_seq: &mut i32,
-    ) -> Result<Option<crate::services::llm::ToolChatResult>, ToolChatError> {
+        tool_executions: Arc<Mutex<Vec<(String, ToolExecution)>>>,
+        deadline_hit: Arc<AtomicBool>,
+    ) -> Result<Option<ai::Response>, ToolChatError> {
         let candidates = self.model_candidates(active_model);
         let mut last_err = ToolChatError {
             status: None,
             message: "unknown".to_string(),
         };
+        let sdk_provider = OpenAiCompatible::new(&self.base_url).api_key(api_key);
+        let per_request = Duration::from_secs(self.per_request_timeout_sec.max(1));
+
         for (model_idx, model) in candidates.iter().enumerate() {
             for attempt in 0..=self.request_retries {
                 let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -858,30 +841,52 @@ impl AgentClient {
                 if remaining.is_zero() {
                     return Ok(None);
                 }
-                let req_timeout = remaining.min(Duration::from_secs(self.per_request_timeout_sec.max(1)));
-                let call = chat_completion_with_tools(
-                    &self.http,
-                    ToolChatRequest {
-                        base_url: &self.base_url,
-                        api_key,
-                        model,
-                        messages,
-                        tools,
-                        temperature: Some(0.2),
-                        max_tokens: None,
-                        timeout: req_timeout,
-                    },
-                );
+
+                let agent = InternalCodingAgent {
+                    workdir: workdir.to_string(),
+                    terminal: self.terminal.clone(),
+                    cmd_timeout_sec: self.cmd_timeout_sec,
+                    max_output_bytes: self.max_output_bytes,
+                    deadline,
+                    label: label.to_string(),
+                    turn,
+                    tool_executions: Arc::clone(&tool_executions),
+                    deadline_hit: Arc::clone(&deadline_hit),
+                };
+                let mut prompt = agent
+                    .with_messages(messages.to_vec())
+                    .provider(sdk_provider.clone())
+                    .model(model.as_str())
+                    .max_steps(2)
+                    .stop_when(Stop::after_steps(1))
+                    .tool_choice(ToolChoice::Auto)
+                    .tool_call_concurrency(1)
+                    .repair_unknown_tools(true)
+                    .timeout(remaining)
+                    .prepare_step(move |mut step| async move {
+                        step.remaining_timeout = Some(step.remaining_timeout.unwrap_or(remaining).min(per_request));
+                        Ok(step)
+                    });
+                if !no_temperature_model(model) {
+                    prompt = prompt.temperature(0.2);
+                }
+
+                let call = async { prompt.await };
                 match tokio::time::timeout(remaining, call).await {
                     Err(_) => return Ok(None),
                     Ok(Ok(res)) => {
                         if active_model.as_str() != model.as_str() {
                             *active_model = model.clone();
                         }
+                        warn_on_model_substitution(model, Some(&res.model));
                         return Ok(Some(res));
                     }
-                    Ok(Err(err)) => {
-                        if !err.is_transient() {
+                    Ok(Err(raw_err)) => {
+                        let err = sdk_error(&raw_err);
+                        if deadline_hit.load(Ordering::Relaxed) {
+                            return Err(err);
+                        }
+                        if !sdk_is_transient(&raw_err, &err) {
                             return Err(err);
                         }
                         let detail = truncate_chars(&collapse_ws(&redact_credentials(&err.message)), DETAIL_HEAD);
@@ -993,101 +998,6 @@ impl AgentClient {
         }
         Err(last_err)
     }
-
-    async fn execute_tool_call(
-        &self,
-        call: &ToolCall,
-        workdir: &str,
-        label: &str,
-        turn: u64,
-        remaining: Duration,
-    ) -> Option<ToolExecution> {
-        if call.name != TOOL_NAME {
-            return Some(ToolExecution {
-                step_type: "error",
-                command: None,
-                content: format!(
-                    "error: unknown tool `{}`. Only the `{TOOL_NAME}` tool is available.",
-                    call.name
-                ),
-                exit_code: None,
-                timed_out: false,
-                truncated_bytes: 0,
-                duration_ms: None,
-            });
-        }
-
-        let args: Value = match serde_json::from_str(&call.arguments) {
-            Ok(v) => v,
-            Err(err) => {
-                return Some(ToolExecution {
-                    step_type: "error",
-                    command: None,
-                    content: format!(
-                        "error: invalid JSON arguments for `{TOOL_NAME}`: {err}. Pass {{\"command\": \"...\"}}."
-                    ),
-                    exit_code: None,
-                    timed_out: false,
-                    truncated_bytes: 0,
-                    duration_ms: None,
-                });
-            }
-        };
-        let Some(command) = args.get("command").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-            return Some(ToolExecution {
-                step_type: "error",
-                command: None,
-                content: format!("error: missing required string field `command` for `{TOOL_NAME}`."),
-                exit_code: None,
-                timed_out: false,
-                truncated_bytes: 0,
-                duration_ms: None,
-            });
-        };
-
-        let requested = args.get("timeout_sec").and_then(|v| v.as_u64()).filter(|&n| n > 0);
-        let remaining_secs = remaining.as_secs().max(1);
-        let effective_timeout = requested
-            .unwrap_or(self.cmd_timeout_sec)
-            .min(MAX_CMD_TIMEOUT_SEC)
-            .min(remaining_secs);
-
-        let req = TerminalRequest {
-            command: command.to_string(),
-            workdir: workdir.to_string(),
-            env: build_env(),
-            timeout_sec: effective_timeout,
-            max_output_bytes: self.max_output_bytes,
-        };
-
-        let started = Instant::now();
-        let output = match &self.terminal {
-            Some(runner) => tokio::time::timeout(remaining, runner(req)).await.ok()?,
-            None => tokio::time::timeout(remaining, default_run_terminal(req)).await.ok()?,
-        };
-        let duration_ms = started.elapsed().as_millis() as u64;
-
-        tracing::debug!(
-            label,
-            turn,
-            cmd = %truncate_chars(&redact_credentials(&collapse_ws(command)), CMD_PREVIEW_CHARS),
-            exit_code = output.exit_code,
-            timed_out = output.timed_out,
-            truncated_bytes = output.truncated_bytes,
-            duration_ms,
-            "terminal tool executed"
-        );
-
-        Some(ToolExecution {
-            step_type: "tool",
-            command: Some(command.to_string()),
-            content: format_tool_output(&output, self.max_output_bytes),
-            exit_code: Some(output.exit_code),
-            timed_out: output.timed_out,
-            truncated_bytes: output.truncated_bytes,
-            duration_ms: Some(duration_ms),
-        })
-    }
 }
 
 struct ToolExecution {
@@ -1098,6 +1008,245 @@ struct ToolExecution {
     timed_out: bool,
     truncated_bytes: usize,
     duration_ms: Option<u64>,
+}
+
+/// Internal coding agent driven by the Laravel AI SDK: the provider, tool definitions,
+/// tool execution and message history are all handled by the SDK, while retry/fallback
+/// policy and trace reporting stay in `AgentClient`.
+#[ai::agent(max_steps = 2, tool_choice = laravel::ai::ToolChoice::Auto)]
+impl Agent for InternalCodingAgent {
+    fn instructions(&self) -> String {
+        build_system_message(&self.workdir)
+    }
+
+    fn tools(&self) -> Tools<Self> {
+        let definition = terminal_tool_definition();
+        let description = definition["function"]["description"]
+            .as_str()
+            .unwrap_or(TOOL_NAME)
+            .to_string();
+        let parameters = definition["function"]["parameters"].clone();
+        let workdir = self.workdir.clone();
+        let terminal = self.terminal.clone();
+        let cmd_timeout_sec = self.cmd_timeout_sec;
+        let max_output_bytes = self.max_output_bytes;
+        let deadline = self.deadline;
+        let label = self.label.clone();
+        let turn = self.turn;
+        let tool_executions = Arc::clone(&self.tool_executions);
+        let deadline_hit = Arc::clone(&self.deadline_hit);
+
+        let tool = Tool::dynamic(TOOL_NAME, description, parameters, move |ctx, args| {
+            let workdir = workdir.clone();
+            let terminal = terminal.clone();
+            let label = label.clone();
+            let tool_executions = Arc::clone(&tool_executions);
+            let deadline_hit = Arc::clone(&deadline_hit);
+            async move {
+                let remaining = match deadline.checked_duration_since(Instant::now()) {
+                    Some(rem) if !rem.is_zero() => rem,
+                    _ => {
+                        deadline_hit.store(true, Ordering::Relaxed);
+                        return Err(laravel::Error::msg("agent deadline exhausted"));
+                    }
+                };
+                let exec = execute_terminal_tool(
+                    args,
+                    &workdir,
+                    &label,
+                    turn,
+                    cmd_timeout_sec,
+                    max_output_bytes,
+                    terminal.as_deref(),
+                    remaining,
+                )
+                .await;
+                if exec.is_none() {
+                    deadline_hit.store(true, Ordering::Relaxed);
+                    return Err(laravel::Error::msg("agent deadline exhausted"));
+                }
+                let exec = exec.unwrap();
+                if let Ok(mut executions) = tool_executions.lock() {
+                    executions.push((ctx.tool_call_id, exec.share()));
+                }
+                Ok(ToolOutput::text(exec.content.clone()))
+            }
+        });
+        Tools::new().with(tool)
+    }
+}
+
+struct InternalCodingAgent {
+    workdir: String,
+    terminal: Option<Arc<TerminalRunner>>,
+    cmd_timeout_sec: u64,
+    max_output_bytes: usize,
+    deadline: Instant,
+    label: String,
+    turn: u64,
+    tool_executions: Arc<Mutex<Vec<(String, ToolExecution)>>>,
+    deadline_hit: Arc<AtomicBool>,
+}
+
+impl ToolExecution {
+    fn share(&self) -> Self {
+        Self {
+            step_type: self.step_type,
+            command: self.command.clone(),
+            content: self.content.clone(),
+            exit_code: self.exit_code,
+            timed_out: self.timed_out,
+            truncated_bytes: self.truncated_bytes,
+            duration_ms: self.duration_ms,
+        }
+    }
+}
+
+fn sdk_error(err: &laravel::Error) -> ToolChatError {
+    if let Some(e) = err.downcast_ref::<ProviderError>() {
+        return ToolChatError {
+            status: e.status,
+            message: e.message.clone(),
+        };
+    }
+    if let Some(e) = err.downcast_ref::<RateLimited>() {
+        return ToolChatError {
+            status: Some(429),
+            message: e.message.clone(),
+        };
+    }
+    if let Some(e) = err.downcast_ref::<Overloaded>() {
+        return ToolChatError {
+            status: Some(503),
+            message: e.message.clone(),
+        };
+    }
+    if let Some(e) = err.downcast_ref::<InsufficientCredits>() {
+        return ToolChatError {
+            status: None,
+            message: e.message.clone(),
+        };
+    }
+    ToolChatError {
+        status: None,
+        message: err.to_string(),
+    }
+}
+
+fn sdk_is_transient(raw: &laravel::Error, err: &ToolChatError) -> bool {
+    !err.is_auth()
+        && (err.is_transient()
+            || raw.downcast_ref::<RateLimited>().is_some()
+            || raw.downcast_ref::<Overloaded>().is_some()
+            || raw.downcast_ref::<ProviderError>().is_some_and(|e| e.failoverable))
+}
+
+fn expand_unknown_tool_errors(messages: &mut [Message]) {
+    static UNKNOWN_TOOL: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^Tool '([^']+)' does not exist\. Available tools:.*$").unwrap());
+    for msg in messages {
+        if msg.role != Role::Tool {
+            continue;
+        }
+        for part in &mut msg.content {
+            if let ContentPart::ToolResult(result) = part
+                && let ToolOutput::Text(text) = &mut result.output
+            {
+                if let Some(caps) = UNKNOWN_TOOL.captures(text.as_str()) {
+                    *text = format!(
+                        "error: unknown tool `{}`. Only the `{TOOL_NAME}` tool is available.",
+                        &caps[1]
+                    );
+                } else if text.starts_with("unknown tool `") && !text.contains("Only the `terminal` tool is available.")
+                {
+                    text.push_str(". Only the `terminal` tool is available.");
+                }
+            }
+        }
+    }
+}
+
+async fn execute_terminal_tool(
+    args: Value,
+    workdir: &str,
+    label: &str,
+    turn: u64,
+    cmd_timeout_sec: u64,
+    max_output_bytes: usize,
+    terminal: Option<&TerminalRunner>,
+    remaining: Duration,
+) -> Option<ToolExecution> {
+    let args: Value = match args {
+        Value::String(raw) => {
+            let err = serde_json::from_str::<Value>(&raw).unwrap_err();
+            return Some(ToolExecution {
+                step_type: "error",
+                command: None,
+                content: format!(
+                    "error: invalid JSON arguments for `{TOOL_NAME}`: {err}. Pass {{\"command\": \"...\"}}."
+                ),
+                exit_code: None,
+                timed_out: false,
+                truncated_bytes: 0,
+                duration_ms: None,
+            });
+        }
+        other => other,
+    };
+    let Some(command) = args.get("command").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        return Some(ToolExecution {
+            step_type: "error",
+            command: None,
+            content: format!("error: missing required string field `command` for `{TOOL_NAME}`."),
+            exit_code: None,
+            timed_out: false,
+            truncated_bytes: 0,
+            duration_ms: None,
+        });
+    };
+
+    let requested = args.get("timeout_sec").and_then(|v| v.as_u64()).filter(|&n| n > 0);
+    let remaining_secs = remaining.as_secs().max(1);
+    let effective_timeout = requested
+        .unwrap_or(cmd_timeout_sec)
+        .min(MAX_CMD_TIMEOUT_SEC)
+        .min(remaining_secs);
+
+    let req = TerminalRequest {
+        command: command.to_string(),
+        workdir: workdir.to_string(),
+        env: build_env(),
+        timeout_sec: effective_timeout,
+        max_output_bytes,
+    };
+
+    let started = Instant::now();
+    let output = match terminal {
+        Some(runner) => tokio::time::timeout(remaining, runner(req)).await.ok()?,
+        None => tokio::time::timeout(remaining, default_run_terminal(req)).await.ok()?,
+    };
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    tracing::debug!(
+        label,
+        turn,
+        cmd = %truncate_chars(&redact_credentials(&collapse_ws(command)), CMD_PREVIEW_CHARS),
+        exit_code = output.exit_code,
+        timed_out = output.timed_out,
+        truncated_bytes = output.truncated_bytes,
+        duration_ms,
+        "terminal tool executed"
+    );
+
+    Some(ToolExecution {
+        step_type: "tool",
+        command: Some(command.to_string()),
+        content: format_tool_output(&output, max_output_bytes),
+        exit_code: Some(output.exit_code),
+        timed_out: output.timed_out,
+        truncated_bytes: output.truncated_bytes,
+        duration_ms: Some(duration_ms),
+    })
 }
 
 async fn default_run_terminal(req: TerminalRequest) -> TerminalOutput {
@@ -1267,8 +1416,12 @@ fn format_tool_output(output: &TerminalOutput, max_output_bytes: usize) -> Strin
     out
 }
 
-fn trim_context_messages(messages: &mut [Value], max_bytes: usize) {
-    let total_bytes = |msgs: &[Value]| -> usize { msgs.iter().map(|m| m.to_string().len()).sum() };
+fn trim_context_messages(messages: &mut [Message], max_bytes: usize) {
+    let total_bytes = |msgs: &[Message]| -> usize {
+        msgs.iter()
+            .map(|m| serde_json::to_string(m).map_or(0, |s| s.len()))
+            .sum()
+    };
     if total_bytes(messages) <= max_bytes {
         return;
     }
@@ -1276,8 +1429,7 @@ fn trim_context_messages(messages: &mut [Value], max_bytes: usize) {
     let tool_indices: Vec<usize> = messages
         .iter()
         .enumerate()
-        .skip(2)
-        .filter(|(_, m)| m.get("role").and_then(|v| v.as_str()) == Some("tool"))
+        .filter(|(_, m)| m.role == Role::Tool)
         .map(|(i, _)| i)
         .collect();
     let hard_limit = tool_indices.len().saturating_sub(MIN_RECENT_TOOL_MESSAGES);
@@ -1286,28 +1438,29 @@ fn trim_context_messages(messages: &mut [Value], max_bytes: usize) {
         if total_bytes(messages) <= max_bytes {
             break;
         }
-        let Some(obj) = messages[idx].as_object_mut() else {
-            continue;
-        };
-        let Some(content) = obj.get("content").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if content.starts_with("[omitted earlier tool output:") {
-            continue;
+        for part in &mut messages[idx].content {
+            let ContentPart::ToolResult(result) = part else {
+                continue;
+            };
+            let ToolOutput::Text(text) = &mut result.output else {
+                continue;
+            };
+            if text.starts_with("[omitted earlier tool output:") {
+                continue;
+            }
+            let old_len = text.len();
+            let header = text
+                .lines()
+                .take(2)
+                .filter(|l| l.starts_with("exit_code:") || l.starts_with("timed_out:"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            *text = if header.is_empty() {
+                format!("[omitted earlier tool output: {old_len} bytes]")
+            } else {
+                format!("[omitted earlier tool output: {old_len} bytes; {header}]")
+            };
         }
-        let old_len = content.len();
-        let header = content
-            .lines()
-            .take(2)
-            .filter(|l| l.starts_with("exit_code:") || l.starts_with("timed_out:"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let placeholder = if header.is_empty() {
-            format!("[omitted earlier tool output: {old_len} bytes]")
-        } else {
-            format!("[omitted earlier tool output: {old_len} bytes; {header}]")
-        };
-        obj.insert("content".to_string(), Value::String(placeholder));
     }
 }
 
