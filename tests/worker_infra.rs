@@ -2656,7 +2656,6 @@ where
     std::sync::Arc::new(f)
 }
 
-
 fn hermes_root() -> PathBuf {
     let dir = tmp("hermes-root");
     fs::create_dir_all(PathBuf::from(&dir).join(".venv/bin")).unwrap();

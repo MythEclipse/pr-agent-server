@@ -480,7 +480,11 @@ impl AgentClient {
             Ok(permit) => permit,
             Err(_) => {
                 cleanup(&cleanup_paths);
-                let (res, tf) = finish_err("failed", "[INFRA] Hermes Agent concurrency limiter closed".to_string(), 0);
+                let (res, tf) = finish_err(
+                    "failed",
+                    "[INFRA] Hermes Agent concurrency limiter closed".to_string(),
+                    0,
+                );
                 self.trace_finish(run_id, tf).await;
                 return res;
             }
@@ -595,7 +599,10 @@ impl AgentClient {
             let detail: String = collapse_ws(raw).chars().take(DETAIL_HEAD).collect();
             let (res, tf) = finish_err(
                 "budget_exhausted",
-                format!("[INFRA] Hermes Agent reached its {}-turn budget: {detail}", self.max_turns),
+                format!(
+                    "[INFRA] Hermes Agent reached its {}-turn budget: {detail}",
+                    self.max_turns
+                ),
                 turns_used,
             );
             self.trace_finish(run_id, tf).await;
