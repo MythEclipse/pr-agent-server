@@ -1,9 +1,8 @@
 name: CI
 
-# ONE WORKFLOW, TWO JOBS. `verify` runs every gate and, on main, builds the
-# release payload. `deploy` ships exactly that artifact to the box — the
-# binary, the page templates and the built dashboard assets — so what runs in
-# production is byte-for-byte what the tests ran against.
+# Parallel quality gates (`verify` for Rust, `frontend` for assets) feed a
+# single-build static musl matrix (`build`) for amd64 and arm64 on `main`.
+# `deploy` ships the exact amd64 musl payload verified by the gates.
 
 on:
     pull_request:
@@ -20,13 +19,50 @@ on:
 # mid-SSH. Each job carries its own concurrency below.
 
 jobs:
+    frontend:
+        name: frontend
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        concurrency:
+            group: ci-frontend-${{ github.ref }}
+            cancel-in-progress: true
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: Install frontend dependencies
+              run: npm ci
+
+            - name: Typecheck
+              run: npm run types:check
+
+            - name: Lint and format frontend
+              run: npm run check
+
+            - name: Build assets
+              run: |
+                  npm run build
+                  rm -f public/hot
+
+            - name: Upload built frontend assets
+              uses: actions/upload-artifact@v7
+              with:
+                  name: frontend-public
+                  path: public
+                  retention-days: 7
+                  if-no-files-found: error
+
     verify:
         # The job NAME is load-bearing beyond this file: the worker's CI gate accepts
         # a check named `verify` for this repo, and the check-run name comes from
         # this key. Renaming it would make that accepted name stop matching.
         name: verify
-        runs-on: ubuntu-latest
-        timeout-minutes: 40
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
         concurrency:
             group: ci-verify-${{ github.ref }}
             cancel-in-progress: true
@@ -78,6 +114,7 @@ jobs:
 
             - uses: Swatinem/rust-cache@v2
               with:
+                  key: verify-linux
                   cache-on-failure: true
 
             - name: Lint
@@ -86,62 +123,93 @@ jobs:
             - name: Test
               run: cargo test
 
-            - uses: actions/setup-node@v7
+    build:
+        name: build (${{ matrix.arch }})
+        needs: [verify, frontend]
+        if: github.ref == 'refs/heads/main'
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 30
+        concurrency:
+            group: ci-build-${{ matrix.arch }}-${{ github.ref }}
+            cancel-in-progress: true
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - arch: amd64
+                      target: x86_64-unknown-linux-musl
+                      runner: ubuntu-24.04
+                    - arch: arm64
+                      target: aarch64-unknown-linux-musl
+                      runner: ubuntu-24.04-arm
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: dtolnay/rust-toolchain@stable
               with:
-                  node-version: 24
-                  cache: npm
+                  targets: ${{ matrix.target }}
 
-            - name: Install frontend dependencies
-              run: npm ci
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: musl-${{ matrix.arch }}
+                  cache-on-failure: true
 
-            - name: Typecheck
-              run: npm run types:check
+            - name: Install musl build tools
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends musl-tools cmake
 
-            - name: Lint and format frontend
-              run: npm run check
-
-            - name: Build assets
-              run: npm run build
+            - name: Download built frontend assets
+              uses: actions/download-artifact@v8
+              with:
+                  name: frontend-public
+                  path: public
 
             # --locked refuses to update Cargo.lock, so the deployed binary is built
             # from exactly the dependency versions that were committed and tested.
-            - name: Build the release binary
-              if: github.ref == 'refs/heads/main'
-              run: cargo build --release --locked
+            - name: Build static musl binary (${{ matrix.target }})
+              run: cargo build --release --locked --target ${{ matrix.target }} --bin pr-agent-server
 
-            - name: Assemble the release payload
-              if: github.ref == 'refs/heads/main'
+            - name: Assemble release payload
+              env:
+                  ARCH: ${{ matrix.arch }}
+                  TARGET: ${{ matrix.target }}
               run: |
                   set -euo pipefail
                   rm -rf payload
                   mkdir -p payload/public payload/resources
-                  cp target/release/pr-agent-server payload/pr-agent-server
+                  cp "target/${TARGET}/release/pr-agent-server" payload/pr-agent-server
+                  strip payload/pr-agent-server 2>/dev/null || true
                   chmod 0755 payload/pr-agent-server
+                  file payload/pr-agent-server
                   cp -a public/. payload/public/
                   rm -f payload/public/hot
                   cp -a resources/views payload/resources/views
-                  tar -C payload -czf payload.tar.gz .
-                  sha256sum payload.tar.gz | awk '{print $1}' > payload.sha256
-                  ls -l payload.tar.gz payload.sha256
+                  tar -C payload -czf "pr-agent-server-linux-${ARCH}.tar.gz" .
+                  sha256sum "pr-agent-server-linux-${ARCH}.tar.gz" | awk '{print $1}' > "pr-agent-server-linux-${ARCH}.sha256"
+                  ls -lh "pr-agent-server-linux-${ARCH}.tar.gz" "pr-agent-server-linux-${ARCH}.sha256"
 
             - uses: actions/upload-artifact@v7
-              if: github.ref == 'refs/heads/main'
               with:
-                  name: pr-agent-release
+                  name: pr-agent-release-${{ matrix.arch }}
                   path: |
-                      payload.tar.gz
-                      payload.sha256
+                      pr-agent-server-linux-${{ matrix.arch }}.tar.gz
+                      pr-agent-server-linux-${{ matrix.arch }}.sha256
                   retention-days: 14
                   if-no-files-found: error
 
     deploy:
         name: Deploy to production
-        needs: verify
+        needs: build
         # ONLY A GREEN RUN ON main SHIPS.
         if: >-
-            needs.verify.result == 'success' && github.ref == 'refs/heads/main' &&
+            needs.build.result == 'success' && github.ref == 'refs/heads/main' &&
             (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         timeout-minutes: 30
         concurrency:
             group: deploy
@@ -153,14 +221,14 @@ jobs:
 
             - uses: actions/download-artifact@v8
               with:
-                  name: pr-agent-release
+                  name: pr-agent-release-amd64
                   path: /tmp/release
 
             - name: Verify the payload checksum
               run: |
                   set -euo pipefail
                   cd /tmp/release
-                  echo "$(cat payload.sha256)  payload.tar.gz" | sha256sum -c -
+                  echo "$(cat pr-agent-server-linux-amd64.sha256)  pr-agent-server-linux-amd64.tar.gz" | sha256sum -c -
 
             - name: Stage the units
               run: |
@@ -214,7 +282,7 @@ jobs:
                   VPS_HOST: ${{ secrets.VPS_HOST }}
                   VPS_USER: ${{ secrets.VPS_USER }}
               run: |
-                  scp -o StrictHostKeyChecking=accept-new /tmp/release/payload.tar.gz "$VPS_USER@$VPS_HOST:/tmp/pkg-pr-agent-server.tar.gz"
+                  scp -o StrictHostKeyChecking=accept-new /tmp/release/pr-agent-server-linux-amd64.tar.gz "$VPS_USER@$VPS_HOST:/tmp/pkg-pr-agent-server.tar.gz"
                   scp -o StrictHostKeyChecking=accept-new /tmp/pkg-units.tar.gz "$VPS_USER@$VPS_HOST:/tmp/pkg-units.tar.gz"
                   ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" <<'REMOTE'
                   set -euo pipefail

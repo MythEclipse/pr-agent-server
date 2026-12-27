@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# Fast multi-arch release image: packages prebuilt static musl binaries
+# (amd64 & arm64) built once in CI, avoiding duplicate Node/Rust builds inside
+# Docker. Use `Dockerfile` for standalone source builds.
+FROM alpine:3.21 AS runtime
+
+ARG TARGETARCH
+
+RUN apk add --no-cache ca-certificates git openssh-client curl
+
+WORKDIR /opt/pr-agent-server
+
+COPY --chmod=0755 ${TARGETARCH}/pr-agent-server ./pr-agent-server
+COPY public ./public
+COPY resources/views ./resources/views
+
+ENV PORT=4023
+EXPOSE 4023
+ENTRYPOINT ["./pr-agent-server"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "4023"]
