@@ -1751,6 +1751,64 @@ async fn ci_evidence_caps_reported_jobs(_app: laravel::Application) {
     }.await;
 }
 
+#[laravel::test]
+async fn ci_evidence_reads_job_logs_when_annotations_are_generic(_app: laravel::Application) {
+    let stub = HttpStub::start(|req| {
+        if req.path.starts_with("/repos/o/r/commits/abc/check-runs") {
+            return common::StubResponse::json(
+                200,
+                serde_json::json!({
+                    "check_runs": [{
+                        "id": 42,
+                        "name": "Rust",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "output": { "title": null, "summary": null, "text": null }
+                    }]
+                }),
+            );
+        }
+        if req.path == "/repos/o/r/check-runs/42/annotations" {
+            return common::StubResponse::json(
+                200,
+                serde_json::json!([{
+                    "path": ".github",
+                    "start_line": 303,
+                    "annotation_level": "failure",
+                    "message": "Process completed with exit code 101."
+                }]),
+            );
+        }
+        if req.path == "/repos/o/r/actions/jobs/42/logs" {
+            return common::StubResponse {
+                status: 200,
+                headers: vec![("content-type".to_string(), "text/plain".to_string())],
+                body: "2026-12-27T02:37:27.1136152Z \x1b[1m\x1b[91merror[E0432]\x1b[0m: unresolved import `rand::RngCore`\n\
+                       2026-12-27T02:37:29.7581964Z ##[error]Process completed with exit code 101.\n"
+                    .to_string(),
+            };
+        }
+        common::StubResponse::json(404, serde_json::json!({}))
+    });
+    let api = GitHubApi::with_options(
+        "1",
+        "unused",
+        Some(stub.base_url.clone()),
+        Some(1),
+        None,
+        std::collections::HashMap::new(),
+    );
+    let got = collect_ci_failures(&api, "t", "o/r", "abc").await;
+    assert_eq!(got.len(), 1);
+    assert!(
+        got[0]
+            .output
+            .contains("error[E0432]: unresolved import `rand::RngCore`")
+    );
+    assert!(!got[0].output.contains("\x1b["));
+    assert!(!got[0].output.contains("2026-12-27T02:37:27"));
+}
+
 #[test]
 fn ci_failure_section_empty_with_no_evidence() {
     assert_eq!(ci_failure_section(&[]), "");
@@ -3267,6 +3325,10 @@ fn ai_fix_prompt_has_real_newlines_and_guards_shallow_merge() {
     assert!(!prompt.contains("\\n"), "prompt must not contain literal escaped \\\\n");
     assert!(prompt.contains("git merge-base HEAD origin/main"));
     assert!(prompt.contains("4. Do NOT push"));
+    let conflict = app::worker::pr::autofix::format_merge_conflict_section("main");
+    assert!(conflict.contains("MERGE CONFLICT"));
+    assert!(conflict.contains("origin/main"));
+    assert!(conflict.contains("--unshallow"));
 }
 
 // ── Discord ─────────────────────────────────────────────────────────────────

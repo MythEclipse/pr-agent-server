@@ -60,8 +60,76 @@ fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
     } else {
-        format!("{}… [truncated, {} more chars]", &s[..max], s.len() - max)
+        let mut end = max;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}… [truncated, {} more chars]", &s[..end], s.len() - end)
     }
+}
+
+fn is_generic_exit_annotation(message: &str) -> bool {
+    let trimmed = message.trim();
+    trimmed.starts_with("Process completed with exit code ")
+}
+
+fn strip_ansi_and_timestamp(line: &str) -> String {
+    static ANSI_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").unwrap());
+    static TS_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s+").unwrap());
+    let no_ts = TS_RE.replace(line, "");
+    ANSI_RE.replace_all(&no_ts, "").trim_end().to_string()
+}
+
+pub fn extract_log_errors(raw_log: &str, max_chars: usize) -> String {
+    static ERR_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(^|\s)(error(\[E\d+\])?:|FAILED|panicked at|cannot find|mismatched types|unresolved import|##\[error\])",
+        )
+        .unwrap()
+    });
+    let cleaned: Vec<String> = raw_log
+        .lines()
+        .map(strip_ansi_and_timestamp)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let matches: Vec<&str> = cleaned
+        .iter()
+        .map(String::as_str)
+        .filter(|l| ERR_RE.is_match(l))
+        .take(25)
+        .collect();
+    let excerpt = if !matches.is_empty() {
+        matches.join("\n")
+    } else {
+        let start = cleaned.len().saturating_sub(25);
+        cleaned[start..].join("\n")
+    };
+    clip(&excerpt, max_chars)
+}
+
+async fn read_job_log_excerpt(api: &GitHubApi, token: &str, repo: &str, run: &serde_json::Value) -> String {
+    let Some(id) = run.get("id").and_then(|v| v.as_i64()) else {
+        return String::new();
+    };
+    let (status, text) = api
+        .request_text(
+            &format!("/repos/{repo}/actions/jobs/{id}/logs"),
+            RequestOpts {
+                token: Some(token.to_string()),
+                json: None,
+                retries: Some(1),
+            },
+        )
+        .await;
+    if status != 200 || text.trim().is_empty() {
+        return String::new();
+    }
+    extract_log_errors(&text, MAX_OUTPUT_CHARS)
 }
 
 /// GitHub returns `start_line`/`line` inconsistently; either is good enough.
@@ -122,6 +190,16 @@ pub async fn collect_ci_failures(api: &GitHubApi, token: &str, repo: &str, sha: 
         .filter(|s| !s.is_empty())
         .collect();
         let name = str_of(&run.get("name").cloned().unwrap_or(serde_json::Value::Null));
+        let annotations = read_annotations(api, token, repo, run).await;
+        let mut output_text = clip(&out_parts.join("\n"), MAX_OUTPUT_CHARS);
+        let annotations_sparse =
+            annotations.is_empty() || annotations.iter().all(|a| is_generic_exit_annotation(&a.message));
+        if output_text.is_empty() && annotations_sparse {
+            let excerpt = read_job_log_excerpt(api, token, repo, run).await;
+            if !excerpt.is_empty() {
+                output_text = excerpt;
+            }
+        }
         failures.push(CiFailure {
             name: if name.is_empty() {
                 "(unnamed check)".to_string()
@@ -129,8 +207,8 @@ pub async fn collect_ci_failures(api: &GitHubApi, token: &str, repo: &str, sha: 
                 name
             },
             conclusion: str_of(&run.get("conclusion").cloned().unwrap_or(serde_json::Value::Null)),
-            annotations: read_annotations(api, token, repo, run).await,
-            output: clip(&out_parts.join("\n"), MAX_OUTPUT_CHARS),
+            annotations,
+            output: output_text,
         });
     }
     failures

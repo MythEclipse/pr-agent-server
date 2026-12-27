@@ -136,6 +136,28 @@ impl GitHubApi {
         }
     }
 
+    /// Issue a GET request and return the raw response body text (e.g. for
+    /// GitHub Actions job logs). Never throws; returns `(0, "")` on transport error.
+    pub async fn request_text(&self, path: &str, opts: RequestOpts) -> (u16, String) {
+        let authorization = match &opts.token {
+            Some(token) if !token.is_empty() => format!("token {token}"),
+            _ => format!("Bearer {}", self.jwt()),
+        };
+        let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
+        let builder = laravel::http::client::get(&url)
+            .header("Accept", "application/vnd.github.v3+json")
+            .header("Authorization", authorization)
+            .timeout(Duration::from_millis(self.timeout_ms));
+        match builder.await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let text = response.text().to_string();
+                (status, text)
+            }
+            Err(_) => (0, String::new()),
+        }
+    }
+
     /// Installation token via a JWT-authenticated call.
     pub async fn installation_token(&self, install_id: i64) -> String {
         let result = self

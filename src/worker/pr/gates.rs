@@ -285,7 +285,7 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
         }
         deps.report.push("   🤖 Running AI repair to resolve merge conflicts…");
         autofix::kill_orphaned_agent(deps, &c.repo, c.pr_num);
-        let result = autofix::run_ai_fix(
+        let result = autofix::run_ai_fix_for_conflict(
             deps,
             &c.repo,
             c.pr_num,
@@ -294,7 +294,6 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
             &c.head_ref,
             &c.base_ref,
             &c.token,
-            "",
         )
         .await;
         if result.ok && result.commits > 0 {
@@ -409,6 +408,18 @@ pub async fn resolve_conflict(deps: &WorkerDeps, c: &mut context::Ctx, on_fixed:
             deps.report.push(format!(
                 "   🔁 Transient infra failure — will retry next tick (attempt {attempts})"
             ));
+            return;
+        }
+        if c.author == "dependabot[bot]" && !context::is_infra(&result.summary) {
+            let mut runs = conflict_run_count(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
+            while runs < CONFLICT_ATTEMPT_CEILING {
+                runs = bump_conflict_run(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
+            }
+            context::persist_pr(deps, c);
+            deps.report.push(
+                "   🔁 Conflict repair failed on Dependabot PR — escalating to @dependabot recreate next tick"
+                    .to_string(),
+            );
             return;
         }
         let why = if context::is_infra(&result.summary) {

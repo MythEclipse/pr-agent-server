@@ -211,6 +211,17 @@ pub fn format_review_findings_section(review_findings: &str) -> String {
     }
 }
 
+pub fn format_merge_conflict_section(base_ref: &str) -> String {
+    format!(
+        "MERGE CONFLICT: This PR currently cannot be merged cleanly into `origin/{base_ref}`.\n\
+        Your PRIMARY task is to merge `origin/{base_ref}` into this branch and resolve every conflict cleanly:\n\
+        - If `git merge-base HEAD origin/{base_ref}` fails due to shallow history, deepen with `git fetch --unshallow` (or fetch deeper history) before merging.\n\
+        - Resolve all conflict markers carefully, keeping both sides where needed.\n\
+        - Commit the merge resolution so `git merge-base --is-ancestor origin/{base_ref} HEAD` succeeds.\n\
+        - Do NOT skip the base merge.\n\n"
+    )
+}
+
 fn build_repo_snapshot(deps: &WorkerDeps, workdir: &str, base_ref: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
 
@@ -382,6 +393,48 @@ pub async fn run_ai_fix(
     token: &str,
     review_findings: &str,
 ) -> AiFixResult {
+    run_ai_fix_inner(
+        deps,
+        repo,
+        pr,
+        title,
+        head_sha,
+        head_ref,
+        base_ref,
+        token,
+        review_findings,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_ai_fix_for_conflict(
+    deps: &WorkerDeps,
+    repo: &str,
+    pr: i64,
+    title: &str,
+    head_sha: &str,
+    head_ref: &str,
+    base_ref: &str,
+    token: &str,
+) -> AiFixResult {
+    run_ai_fix_inner(deps, repo, pr, title, head_sha, head_ref, base_ref, token, "", true).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ai_fix_inner(
+    deps: &WorkerDeps,
+    repo: &str,
+    pr: i64,
+    title: &str,
+    head_sha: &str,
+    head_ref: &str,
+    base_ref: &str,
+    token: &str,
+    review_findings: &str,
+    merge_conflict: bool,
+) -> AiFixResult {
     let workdirs = deps.workdirs();
     let workdir = format!("{}/{}_{pr}", workdirs.base, repo.replace('/', "_"));
     let pid_file = pid_file_for(repo, pr);
@@ -447,17 +500,41 @@ pub async fn run_ai_fix(
     }
 
     // Fetch the base before diffing.
+    let base_fetch_depth = if merge_conflict { "100" } else { "20" };
     deps.run(
         &[
             "fetch".to_string(),
             "origin".to_string(),
             format!("{base_ref}:refs/remotes/origin/{base_ref}"),
             "--depth".to_string(),
-            "10".to_string(),
+            base_fetch_depth.to_string(),
         ],
         Some(&workdir),
         Some(FETCH_TIMEOUT_SEC),
     );
+    if merge_conflict {
+        let mb = deps.run(
+            &[
+                "merge-base".to_string(),
+                "HEAD".to_string(),
+                format!("origin/{base_ref}"),
+            ],
+            Some(&workdir),
+            Some(REV_LIST_TIMEOUT_SEC),
+        );
+        if mb.code != 0 {
+            deps.run(
+                &[
+                    "fetch".to_string(),
+                    "origin".to_string(),
+                    format!("{base_ref}:refs/remotes/origin/{base_ref}"),
+                    "--unshallow".to_string(),
+                ],
+                Some(&workdir),
+                Some(FETCH_TIMEOUT_SEC),
+            );
+        }
+    }
 
     let diff = deps.run(
         &[
@@ -493,6 +570,11 @@ pub async fn run_ai_fix(
         };
     }
 
+    let conflict_section = if merge_conflict {
+        format_merge_conflict_section(base_ref)
+    } else {
+        String::new()
+    };
     let snapshot = build_repo_snapshot(deps, &workdir, base_ref);
     let prompt = build_ai_fix_prompt(
         pr,
@@ -501,6 +583,7 @@ pub async fn run_ai_fix(
         base_ref,
         &changed_files,
         &(snapshot
+            + &conflict_section
             + &ci_failure_section(&collect_ci_failures(deps.api.as_ref(), token, repo, head_sha).await)
             + &format_review_findings_section(review_findings)),
     );
