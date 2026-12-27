@@ -1,15 +1,13 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
+use app::worker::proc::ProcResult;
 use app::worker::report::Report;
 use app::worker::state::{load_fix_state, save_fix_state_entry};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn unique_temp_dir(name: &str) -> std::path::PathBuf {
     let stamp = SystemTime::now()
@@ -71,69 +69,40 @@ async fn agent_client_runs_concurrently_and_enforces_max_concurrency(_app: larav
     let in_flight_c = in_flight.clone();
     let peak_c = peak.clone();
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
-    let addr = listener.local_addr().expect("local addr");
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let in_flight = in_flight_c.clone();
-            let peak = peak_c.clone();
-            thread::spawn(move || {
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                let header_end;
-                loop {
-                    let n = match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => n,
-                    };
-                    raw.extend_from_slice(&buf[..n]);
-                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        header_end = pos + 4;
-                        break;
-                    }
-                }
-                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
-                let len = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                    })
-                    .unwrap_or(0);
-                while raw.len() < header_end + len {
-                    let n = match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    raw.extend_from_slice(&buf[..n]);
-                }
-
-                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                peak.fetch_max(now, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(80));
-                in_flight.fetch_sub(1, Ordering::SeqCst);
-
-                let payload = json!({
-                    "choices": [{ "finish_reason": "stop", "message": { "role": "assistant", "content": "ok" } }]
-                })
-                .to_string();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                    payload.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.flush();
-            });
-        }
-    });
-
     let client = Arc::new(AgentClient::new(AgentClientOptions {
-        base_url: Some(format!("http://{addr}")),
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
         api_key: Some("test-key".to_string()),
         is_root: Some(Arc::new(|| false)),
         max_concurrency: Some(2),
+        spawn: Some(Arc::new(move |argv, _opts| {
+            let now = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_c.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(80));
+            in_flight_c.fetch_sub(1, Ordering::SeqCst);
+
+            let spec_text = fs::read_to_string(&argv[2]).unwrap_or_default();
+            let spec: Value = serde_json::from_str(&spec_text).unwrap_or_default();
+            if let Some(result_file) = spec["resultFile"].as_str() {
+                let _ = fs::write(
+                    result_file,
+                    json!({
+                        "ok": true,
+                        "completed": true,
+                        "apiCalls": 1,
+                        "finalResponse": "ok"
+                    })
+                    .to_string(),
+                );
+            }
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
+        })),
         ..Default::default()
     }));
 
