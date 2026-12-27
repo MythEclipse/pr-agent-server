@@ -391,7 +391,21 @@ async fn chat_completion_with_tools_sends_single_tool_and_parses_tool_calls(_app
     .to_string();
     let stub = Stub::start(vec![(200, reply)]);
     let client = laravel::http::client::Client::new();
-    let tools = [app::worker::agent::terminal_tool_definition()];
+    let tools = [serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "terminal",
+            "description": "Execute a shell command in the repository worktree using POSIX /bin/sh -c.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string" },
+                    "timeout_sec": { "type": "integer" }
+                },
+                "required": ["command"]
+            }
+        }
+    })];
     let messages = [serde_json::json!({ "role": "user", "content": "hi" })];
     let res = app::services::llm::chat_completion_with_tools(
         &client,

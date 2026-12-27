@@ -241,52 +241,17 @@ impl AgentHarness {
         let replies = Arc::new(Mutex::new(Vec::new()));
         let posts_c = posts.clone();
         let replies_c = replies.clone();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind agent stub");
-        let addr = listener.local_addr().expect("agent stub addr");
-        std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                let header_end;
-                loop {
-                    let n = match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => n,
-                    };
-                    raw.extend_from_slice(&buf[..n]);
-                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        header_end = pos + 4;
-                        break;
-                    }
-                }
-                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
-                let len = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                    })
-                    .unwrap_or(0);
-                while raw.len() < header_end + len {
-                    let n = match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    raw.extend_from_slice(&buf[..n]);
-                }
-                let body_str = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + len)]).to_string();
-                let prompt = serde_json::from_str::<Value>(&body_str)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("messages")
-                            .and_then(|m| m.as_array())
-                            .and_then(|arr| arr.iter().find(|m| m.get("role") == Some(&json!("user"))))
-                            .and_then(|m| m.get("content").and_then(|c| c.as_str()).map(str::to_string))
-                    })
-                    .unwrap_or_default();
+        let agent_opts = AgentClientOptions {
+            python: Some("/bin/fake-python".to_string()),
+            root: Some("/fake/hermes".to_string()),
+            driver: Some("/fake/driver.py".to_string()),
+            api_key: Some("test-key".to_string()),
+            is_root: Some(Arc::new(|| false)),
+            spawn: Some(Arc::new(move |argv, _opts| {
+                let spec_text = std::fs::read_to_string(&argv[2]).unwrap_or_default();
+                let spec: Value = serde_json::from_str(&spec_text).unwrap_or_default();
+                let prompt = spec["prompt"].as_str().unwrap_or_default().to_string();
+                let result_file = spec["resultFile"].as_str().unwrap_or_default().to_string();
                 posts_c.lock().unwrap().push(prompt);
                 let reply = {
                     let mut guard = replies_c.lock().unwrap();
@@ -299,34 +264,30 @@ impl AgentHarness {
                         guard.remove(0)
                     }
                 };
-                let (status, reason, payload) = if reply.ok {
-                    (
-                        200,
-                        "OK",
-                        json!({
-                            "choices": [{
-                                "finish_reason": "stop",
-                                "message": { "role": "assistant", "content": reply.snippet }
-                            }]
-                        })
-                        .to_string(),
-                    )
+                let payload = if reply.ok {
+                    json!({
+                        "ok": true,
+                        "completed": true,
+                        "finalResponse": reply.snippet,
+                        "apiCalls": 1,
+                    })
                 } else {
-                    (500, "ERR", json!({ "error": { "message": reply.snippet } }).to_string())
+                    json!({
+                        "ok": true,
+                        "completed": false,
+                        "failed": true,
+                        "error": reply.snippet,
+                        "apiCalls": 1,
+                    })
                 };
-                let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                    payload.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-        let agent_opts = AgentClientOptions {
-            base_url: Some(format!("http://{addr}")),
-            api_key: Some("test-key".to_string()),
-            is_root: Some(Arc::new(|| false)),
-            request_retries: Some(0),
+                let _ = std::fs::write(&result_file, payload.to_string());
+                app::worker::proc::ProcResult {
+                    code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exited_due_to_timeout: false,
+                }
+            })),
             ..Default::default()
         };
         let client = Arc::new(AgentClient::new(agent_opts));

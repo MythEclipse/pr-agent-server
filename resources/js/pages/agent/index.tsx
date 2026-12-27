@@ -199,7 +199,7 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                         <div>
                             <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Agent runs</h1>
                             <p className="mt-1 text-sm text-slate-500">
-                                Live execution trace for the internal agent (single tool:{' '}
+                                Execution history for Hermes Agent runs (toolsets:{' '}
                                 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700">
                                     {runtime.tools.join(', ')}
                                 </code>
@@ -260,9 +260,8 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                             <span className="inline-flex items-center gap-1.5">
                                 <span className="font-medium text-slate-500 uppercase">Limits</span>
                                 <span className="tabular-nums text-slate-800">
-                                    {runtime.max_turns} turns · {runtime.cmd_timeout_sec}s/cmd ·{' '}
-                                    {runtime.per_request_timeout_sec}s/req · {runtime.request_retries} retries ·{' '}
-                                    {Math.round(runtime.max_output_bytes / 1024)} KiB out · ×{runtime.max_concurrency}
+                                    {runtime.max_turns} turns · {runtime.ai_fix_timeout_sec}s fix ·{' '}
+                                    {runtime.sync_timeout_sec}s sync · ×{runtime.max_concurrency}
                                 </span>
                             </span>
                             <span className="inline-flex items-center gap-1.5">

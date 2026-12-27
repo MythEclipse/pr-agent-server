@@ -1,14 +1,11 @@
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use app::models::User;
 use app::services::agent_history::{self, AgentProgress, FinishAgentRun, NewAgentStep, StartAgentRun};
 use app::worker::agent::{
-    AgentClient, AgentClientOptions, AgentTraceSink, PostOptions, TerminalOutput, TraceFinish, TraceProgress,
-    TraceStart, TraceStep,
+    AgentClient, AgentClientOptions, AgentTraceSink, PostOptions, TraceFinish, TraceProgress, TraceStart, TraceStep,
 };
+use app::worker::proc::ProcResult;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -222,91 +219,35 @@ impl AgentTraceSink for RecordingSink {
 }
 
 #[laravel::test]
-async fn agent_client_emits_live_trace_events(_app: Application) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
-        json!({
-            "choices": [{
-                "finish_reason": "tool_calls",
-                "message": {
-                    "role": "assistant",
-                    "content": "Checking files",
-                    "tool_calls": [{
-                        "id": "c1",
-                        "type": "function",
-                        "function": { "name": "terminal", "arguments": "{\"command\":\"ls\"}" }
-                    }]
-                }
-            }],
-            "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
-        }),
-        json!({
-            "choices": [{
-                "finish_reason": "stop",
-                "message": { "role": "assistant", "content": "Done" }
-            }],
-            "usage": { "prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24 }
-        }),
-    ])));
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            let header_end;
-            loop {
-                let n = match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => return,
-                    Ok(n) => n,
-                };
-                raw.extend_from_slice(&buf[..n]);
-                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = pos + 4;
-                    break;
-                }
-            }
-            let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
-            let len = headers
-                .lines()
-                .find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                })
-                .unwrap_or(0);
-            while raw.len() < header_end + len {
-                let n = match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                raw.extend_from_slice(&buf[..n]);
-            }
-            let payload = replies.lock().unwrap().pop_front().unwrap().to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                payload.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        }
-    });
-
+async fn agent_client_emits_trace_on_hermes_success(_app: Application) {
     let sink = Arc::new(RecordingSink::default());
     let client = AgentClient::new(AgentClientOptions {
-        base_url: Some(format!("http://{addr}")),
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
         api_key: Some("k".to_string()),
-        terminal: Some(Arc::new(|_req| {
-            Box::pin(async {
-                TerminalOutput {
-                    exit_code: 0,
-                    stdout: "README.md\n".to_string(),
-                    ..Default::default()
-                }
-            })
-        })),
         is_root: Some(Arc::new(|| false)),
         trace: Some(sink.clone()),
+        spawn: Some(Arc::new(|argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            let result_file = spec["resultFile"].as_str().unwrap();
+            let _ = std::fs::write(
+                result_file,
+                json!({
+                    "ok": true,
+                    "completed": true,
+                    "apiCalls": 3,
+                    "finalResponse": "Done via Hermes"
+                })
+                .to_string(),
+            );
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
+        })),
         ..Default::default()
     });
 
@@ -314,248 +255,98 @@ async fn agent_client_emits_live_trace_events(_app: Application) {
         .post(
             "inspect",
             PostOptions {
-                label: Some("agent_pr_9".to_string()),
+                label: Some("hermes_pr_9".to_string()),
                 repo: Some("acme/widgets".to_string()),
                 pr: Some(9),
                 ..Default::default()
             },
         )
         .await;
-    assert!(res.ok);
+    assert!(res.ok, "unexpected error: {}", res.snippet);
+    assert_eq!(res.snippet, "Done via Hermes");
 
-    assert_eq!(sink.starts.lock().unwrap().len(), 1);
-    assert_eq!(sink.starts.lock().unwrap()[0].repo.as_deref(), Some("acme/widgets"));
-    assert_eq!(sink.starts.lock().unwrap()[0].pr, Some(9));
-
-    let steps = sink.steps.lock().unwrap();
-    assert_eq!(steps.len(), 3);
-    assert_eq!(steps[0].step_type, "assistant");
-    assert_eq!(steps[1].step_type, "tool");
-    assert_eq!(steps[1].command.as_deref(), Some("ls"));
-    assert_eq!(steps[1].exit_code, Some(0));
-    assert_eq!(steps[2].step_type, "assistant");
+    let starts = sink.starts.lock().unwrap();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].repo.as_deref(), Some("acme/widgets"));
+    assert_eq!(starts[0].pr, Some(9));
 
     let finishes = sink.finishes.lock().unwrap();
     assert_eq!(finishes.len(), 1);
     assert_eq!(finishes[0].status, "success");
-    assert_eq!(finishes[0].turns_used, 2);
-    assert_eq!(finishes[0].tool_calls_count, 1);
-    assert_eq!(finishes[0].total_tokens, 39);
+    assert_eq!(finishes[0].turns_used, 3);
+    assert_eq!(finishes[0].final_response.as_deref(), Some("Done via Hermes"));
 }
 
 #[laravel::test]
-async fn agent_client_records_retry_step_when_reconnecting_after_timeout(_app: Application) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
-        (408, json!({ "error": { "message": "request timed out" } })),
-        (
-            200,
-            json!({
-                "choices": [{
-                    "finish_reason": "stop",
-                    "message": { "role": "assistant", "content": "recovered after reconnect" }
-                }]
-            }),
-        ),
-    ])));
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            let header_end;
-            loop {
-                let n = match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => return,
-                    Ok(n) => n,
-                };
-                raw.extend_from_slice(&buf[..n]);
-                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = pos + 4;
-                    break;
-                }
-            }
-            let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
-            let len = headers
-                .lines()
-                .find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                })
-                .unwrap_or(0);
-            while raw.len() < header_end + len {
-                let n = match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                raw.extend_from_slice(&buf[..n]);
-            }
-            let (status, body) = replies.lock().unwrap().pop_front().unwrap();
-            let payload = body.to_string();
-            let reason = if status == 200 { "OK" } else { "ERR" };
-            let resp = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                payload.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        }
-    });
-
+async fn agent_client_emits_budget_exhausted_on_max_iterations(_app: Application) {
     let sink = Arc::new(RecordingSink::default());
     let client = AgentClient::new(AgentClientOptions {
-        base_url: Some(format!("http://{addr}")),
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
         api_key: Some("k".to_string()),
+        max_turns: Some(12),
         is_root: Some(Arc::new(|| false)),
-        request_retries: Some(3),
-        retry_backoff_base_ms: Some(10),
         trace: Some(sink.clone()),
-        ..Default::default()
-    });
-
-    let res = client.post("retry test", PostOptions::default()).await;
-    assert!(res.ok, "unexpected failure: {}", res.snippet);
-    assert_eq!(res.snippet, "recovered after reconnect");
-
-    let steps = sink.steps.lock().unwrap();
-    assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].step_type, "retry");
-    assert!(steps[0].timed_out);
-    assert!(steps[0].content.as_deref().unwrap_or("").contains("Reconnecting (1/3)"));
-    assert_eq!(steps[1].step_type, "assistant");
-}
-
-#[laravel::test]
-async fn agent_client_switches_to_fallback_model_after_503_and_stays_sticky(_app: Application) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let seen_models = Arc::new(Mutex::new(Vec::<String>::new()));
-    let seen_models_srv = seen_models.clone();
-    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(vec![
-        (503, json!({ "message": "Server Error" })),
-        (503, json!({ "message": "Server Error" })),
-        (
-            200,
-            json!({
-                "model": "claude-opus-5-5",
-                "choices": [{
-                    "finish_reason": "tool_calls",
-                    "message": {
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": [{
-                            "id": "call_1",
-                            "type": "function",
-                            "function": { "name": "terminal", "arguments": "{\"command\":\"echo hi\"}" }
-                        }]
-                    }
-                }]
-            }),
-        ),
-        (
-            200,
-            json!({
-                "model": "claude-opus-5-5",
-                "choices": [{
-                    "finish_reason": "stop",
-                    "message": { "role": "assistant", "content": "done on fallback" }
-                }]
-            }),
-        ),
-    ])));
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            let header_end;
-            loop {
-                let n = match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => return,
-                    Ok(n) => n,
-                };
-                raw.extend_from_slice(&buf[..n]);
-                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = pos + 4;
-                    break;
-                }
-            }
-            let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
-            let len = headers
-                .lines()
-                .find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+        spawn: Some(Arc::new(|argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            let result_file = spec["resultFile"].as_str().unwrap();
+            let _ = std::fs::write(
+                result_file,
+                json!({
+                    "ok": true,
+                    "completed": false,
+                    "apiCalls": 12,
+                    "turnExitReason": "max_iterations_reached(12/12)",
+                    "finalResponse": "stopped at cap"
                 })
-                .unwrap_or(0);
-            while raw.len() < header_end + len {
-                let n = match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                raw.extend_from_slice(&buf[..n]);
-            }
-            let req_body: serde_json::Value = serde_json::from_slice(&raw[header_end..header_end + len]).unwrap();
-            seen_models_srv
-                .lock()
-                .unwrap()
-                .push(req_body["model"].as_str().unwrap_or("").to_string());
-            let (status, body) = replies.lock().unwrap().pop_front().unwrap();
-            let payload = body.to_string();
-            let reason = if status == 200 { "OK" } else { "ERR" };
-            let resp = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                payload.len()
+                .to_string(),
             );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        }
-    });
-
-    let sink = Arc::new(RecordingSink::default());
-    let client = AgentClient::new(AgentClientOptions {
-        base_url: Some(format!("http://{addr}")),
-        api_key: Some("k".to_string()),
-        model: Some("claude-sonnet-5-5".to_string()),
-        fallback_models: Some(vec!["claude-opus-5-5".to_string()]),
-        terminal: Some(Arc::new(|_| {
-            Box::pin(async {
-                app::worker::agent::TerminalOutput {
-                    exit_code: 0,
-                    stdout: "hi".to_string(),
-                    ..Default::default()
-                }
-            })
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
         })),
-        is_root: Some(Arc::new(|| false)),
-        request_retries: Some(1),
-        retry_backoff_base_ms: Some(1),
-        trace: Some(sink.clone()),
         ..Default::default()
     });
 
-    let res = client.post("fallback test", PostOptions::default()).await;
-    assert!(res.ok, "unexpected failure: {}", res.snippet);
-    assert_eq!(res.snippet, "done on fallback");
-    assert_eq!(
-        *seen_models.lock().unwrap(),
-        vec![
-            "claude-sonnet-5-5",
-            "claude-sonnet-5-5",
-            "claude-opus-5-5",
-            "claude-opus-5-5",
-        ]
-    );
+    let res = client.post("budget test", PostOptions::default()).await;
+    assert!(!res.ok);
+    assert!(res.snippet.contains("12-turn budget"));
 
-    let steps = sink.steps.lock().unwrap();
-    assert!(steps.iter().any(|s| {
-        s.step_type == "retry"
-            && s.content
-                .as_deref()
-                .unwrap_or("")
-                .contains("Switching to fallback model claude-opus-5-5")
-    }));
+    let finishes = sink.finishes.lock().unwrap();
+    assert_eq!(finishes.len(), 1);
+    assert_eq!(finishes[0].status, "budget_exhausted");
+    assert_eq!(finishes[0].turns_used, 12);
+}
+
+#[laravel::test]
+async fn agent_client_emits_timed_out_when_driver_times_out(_app: Application) {
+    let sink = Arc::new(RecordingSink::default());
+    let client = AgentClient::new(AgentClientOptions {
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
+        api_key: Some("k".to_string()),
+        timeout_sec: Some(5),
+        is_root: Some(Arc::new(|| false)),
+        trace: Some(sink.clone()),
+        spawn: Some(Arc::new(|_argv, _opts| ProcResult {
+            code: 124,
+            stdout: String::new(),
+            stderr: String::new(),
+            exited_due_to_timeout: true,
+        })),
+        ..Default::default()
+    });
+
+    let res = client.post("timeout test", PostOptions::default()).await;
+    assert!(!res.ok);
+    assert!(res.snippet.contains("timed out after 5s"));
+
+    let finishes = sink.finishes.lock().unwrap();
+    assert_eq!(finishes.len(), 1);
+    assert_eq!(finishes[0].status, "timed_out");
 }
