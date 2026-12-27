@@ -1,3 +1,10 @@
+# [1.28.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.27.2...v1.28.0) (2026-12-27)
+
+
+### Features
+
+* skip private repositories across webhooks and worker ([93385d1](https://github.com/MythEclipse/pr-agent-server/commit/93385d1638788a55fe240dfd9956aa2018597a16))
+
 ## [1.27.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.27.1...v1.27.2) (2026-12-27)
 
 ## [1.27.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.27.0...v1.27.1) (2026-12-27)
