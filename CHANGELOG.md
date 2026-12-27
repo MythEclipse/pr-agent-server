@@ -1,3 +1,10 @@
+## [1.26.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.26.0...v1.26.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **worker:** add conflict context, job-log CI evidence, and dependabot escalation ([fcb4fb5](https://github.com/MythEclipse/pr-agent-server/commit/fcb4fb59de78a713ac226c2efbbb33aa29f1f5e9))
+
 # [1.26.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.25.1...v1.26.0) (2026-12-26)
 
 
