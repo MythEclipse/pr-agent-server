@@ -1,3 +1,10 @@
+# [1.27.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.26.1...v1.27.0) (2026-12-27)
+
+
+### Features
+
+* **worker:** switch agent back to spawning Hermes driver ([0493ae9](https://github.com/MythEclipse/pr-agent-server/commit/0493ae94b8bed26201b15e0587fbdb04c2b8f776))
+
 ## [1.26.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.26.0...v1.26.1) (2026-12-27)
 
 
