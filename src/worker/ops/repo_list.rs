@@ -68,13 +68,14 @@ pub async fn list_all_owned_repos(api: &GitHubApi, token: &str) -> RepoList {
 }
 
 /// A listing row -> `RepoInfo`, or `None` when the row cannot be acted on.
-/// Archived and disabled repos are dropped here, at the edge.
+/// Private, archived and disabled repos are dropped here, at the edge.
 pub fn to_owned_repo(row: &serde_json::Value) -> Option<RepoInfo> {
     let full_name = row.get("full_name").and_then(|v| v.as_str())?;
     if full_name.is_empty() {
         return None;
     }
-    if row.get("archived") == Some(&serde_json::Value::Bool(true))
+    if row.get("private") == Some(&serde_json::Value::Bool(true))
+        || row.get("archived") == Some(&serde_json::Value::Bool(true))
         || row.get("disabled") == Some(&serde_json::Value::Bool(true))
     {
         return None;

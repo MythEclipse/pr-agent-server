@@ -196,8 +196,12 @@ pub async fn gather_open_prs(deps: &WorkerDeps) -> Vec<OpenPr> {
         let repo_names: Vec<String> = list
             .into_iter()
             .filter_map(|repo| {
-                repo.as_object()
-                    .and_then(|o| o.get("full_name").and_then(|v| v.as_str()))
+                let obj = repo.as_object()?;
+                if obj.get("private").and_then(|v| v.as_bool()) == Some(true) {
+                    return None;
+                }
+                obj.get("full_name")
+                    .and_then(|v| v.as_str())
                     .filter(|full| crate::support::owner_scope::repo_allowed(full))
                     .map(str::to_string)
             })

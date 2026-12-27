@@ -121,6 +121,9 @@ pub async fn list_fork_repos(api: &GitHubApi) -> Vec<ForkRepo> {
             continue;
         };
         for r in list {
+            if r.get("private").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
             let full = r.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
             if full.is_empty() || !crate::support::owner_scope::repo_allowed(full) {
                 continue;

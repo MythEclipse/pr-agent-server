@@ -184,6 +184,36 @@ async fn webhook_enqueues_an_opened_pr_once_and_records_queued_history(app: Appl
 }
 
 #[laravel::test]
+async fn webhook_ignores_private_repositories(app: Application) {
+    let body = json!({
+        "action": "opened",
+        "repository": { "private": true, "full_name": "MythEclipse/secret" },
+        "pull_request": {
+            "number": 9,
+            "state": "open",
+            "merged": false,
+            "draft": false,
+            "url": "https://api.github.com/repos/MythEclipse/secret/pulls/9",
+            "head": { "sha": "def456" }
+        }
+    })
+    .to_string();
+    let response = app
+        .post("/api/v1/github_webhooks")
+        .header("x-github-event", "pull_request")
+        .header("x-hub-signature-256", sign_webhook(&body, "test-secret"))
+        .body(body)
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json(),
+        json!({ "ok": true, "ignored": true, "error": "private repo skipped" })
+    );
+    let jobs = db::query!("SELECT key FROM review_queue_jobs").select().await.unwrap();
+    assert!(jobs.is_empty());
+}
+
+#[laravel::test]
 async fn webhook_ignores_draft_prs(app: Application) {
     let body = pr_payload("opened", "open", true);
     let response = app

@@ -147,6 +147,23 @@ pub async fn handle_webhook(
         );
     }
 
+    let is_private = payload_obj
+        .get("repository")
+        .and_then(|r| r.get("private"))
+        .or_else(|| {
+            pr.get("base")
+                .and_then(|b| b.get("repo"))
+                .and_then(|r| r.get("private"))
+        })
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if is_private {
+        return (
+            200,
+            json!({ "ok": true, "ignored": true, "error": "private repo skipped" }),
+        );
+    }
+
     if action == "closed" || merged || state == "closed" {
         if pr_number > 0 && !owner.is_empty() && !repo.is_empty() && laravel::context::Context::current().is_some() {
             match crate::services::queue::cancel(&owner, &repo, pr_number as i32).await {

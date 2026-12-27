@@ -3737,7 +3737,9 @@ fn vuln_with_derived_lanes_appends_missing_lanes() {
 // ======================================================================
 
 #[test]
-fn repo_list_to_owned_repo_drops_archived_and_disabled() {
+fn repo_list_to_owned_repo_drops_private_archived_and_disabled() {
+    assert!(to_owned_repo(&json!({ "full_name": "o/r", "private": true })).is_none());
+    assert!(to_owned_repo(&json!({ "full_name": "o/r", "private": false })).is_some());
     assert!(to_owned_repo(&json!({ "full_name": "o/r", "archived": true })).is_none());
     assert!(to_owned_repo(&json!({ "full_name": "o/r", "disabled": true })).is_none());
     assert!(to_owned_repo(&json!({ "full_name": "o/r" })).is_some());
