@@ -49,7 +49,7 @@ async fn webhook_rejects_signature_made_with_unconfigured_secret() {
     let mut cfg = test_cfg();
     cfg.webhook_secret = String::new();
     let body = "{}";
-    let (status, _) = handle_webhook(&cfg, body, Some(&sign_with("", body)), "ping").await;
+    let (status, _) = handle_webhook(&cfg, body, Some(&sign_with(&cfg.webhook_secret, body)), "ping").await;
     assert_eq!(status, 403);
 }
 
