@@ -281,7 +281,7 @@ impl AgentClient {
             max_turns: opts.max_turns.unwrap_or(AI_FIX_MAX_TURNS),
             model: opts
                 .model
-                .or_else(|| env_nonempty(&["PR_AGENT_HERMES_MODEL", "PR_AGENT_AGENT_MODEL"]))
+                .or_else(|| env_nonempty(&["PR_AGENT_HERMES_MODEL", "PR_AGENT_AGENT_MODEL", "PR_AGENT_MODEL"]))
                 .unwrap_or_else(|| DEFAULT_HERMES_MODEL.to_string()),
             base_url: opts
                 .base_url
