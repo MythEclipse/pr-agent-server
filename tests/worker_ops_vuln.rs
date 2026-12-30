@@ -3537,15 +3537,20 @@ async fn security_scan_vulns_iterates_repos(_app: laravel::Application) {
 // Tests ported from legacy/worker/test/maintenance.test.ts
 // ---------------------------------------------------------------------------
 
-/// diskGuard: reaps only directories this worker owns, and only stale ones.
+/// diskGuard: reaps stale entries in its dedicated work base regardless of
+/// their name, while leaving in-flight work alone.
 #[test]
-fn disk_guard_reaps_only_owned_stale_dirs() {
+fn disk_guard_reaps_stale_entries_in_work_base() {
     let _env_guard = env_guard();
     let base = tmp_dir("diskguard-reap");
-    fs::create_dir_all(base.join("_vuln_o_r_pkg-1.0.0")).unwrap();
-    fs::create_dir_all(base.join("pr-queue-old")).unwrap();
-    fs::create_dir_all(base.join("someones-checkout")).unwrap();
-    fs::create_dir_all(base.join("_vuln_in-flight")).unwrap();
+    let stale_dir = base.join("MythEclipse_GMW");
+    let stale_file = base.join("agent_pr_12.prompt.txt");
+    let fresh_dir = base.join("_vuln_in-flight");
+    fs::create_dir_all(&stale_dir).unwrap();
+    fs::write(&stale_file, "prompt").unwrap();
+    fs::create_dir_all(&fresh_dir).unwrap();
+    backdate(&stale_dir, 8);
+    backdate(&stale_file, 8);
 
     let deps = node_disk_deps(
         Arc::new(|_args, _cwd, _timeout| app::worker::git::GitResult {
@@ -3559,11 +3564,21 @@ fn disk_guard_reaps_only_owned_stale_dirs() {
         &deps,
         &DiskGuardOptions {
             base: base.to_string_lossy().to_string(),
-            reap_at_pct: Some(85),
+            reap_at_pct: Some(0),
             system_path: Some(base.to_string_lossy().to_string()),
         },
     );
     assert!(!result.refuse);
+    assert_eq!(result.removed, 2);
+    assert!(!stale_dir.exists());
+    assert!(!stale_file.exists());
+    assert!(fresh_dir.exists());
+}
+
+fn backdate(path: &Path, hours: u64) {
+    let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+    let file = fs::File::open(path).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
 }
 
 /// diskGuard: does nothing at all below the reap threshold.
