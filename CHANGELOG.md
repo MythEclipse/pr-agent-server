@@ -1,3 +1,10 @@
+## [1.28.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.3...v1.28.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* **security:** resolve dependabot and codeql alerts ([3f1bd65](https://github.com/MythEclipse/pr-agent-server/commit/3f1bd65fb1cb4c0e950420677e1c18b0b465b0be))
+
 ## [1.28.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.2...v1.28.3) (2026-12-30)
 
 
