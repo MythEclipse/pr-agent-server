@@ -1,3 +1,10 @@
+## [1.28.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.1...v1.28.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **worker:** reap stale workdirs and set git identity for vuln autofix ([#73](https://github.com/MythEclipse/pr-agent-server/issues/73)) ([a24ba33](https://github.com/MythEclipse/pr-agent-server/commit/a24ba334920401a6801d5fd1c9c4862aabad2476))
+
 ## [1.28.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.0...v1.28.1) (2026-12-27)
 
 
