@@ -1,3 +1,10 @@
+## [1.28.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.4...v1.28.5) (2026-12-30)
+
+
+### Bug Fixes
+
+* **security:** remove final empty literal secret in api_http test ([a53f89f](https://github.com/MythEclipse/pr-agent-server/commit/a53f89ff00e33ddcfcc84205fdfe8660949c26f2))
+
 ## [1.28.4](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.3...v1.28.4) (2026-12-30)
 
 
