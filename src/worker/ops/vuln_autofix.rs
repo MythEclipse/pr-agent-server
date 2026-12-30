@@ -2,7 +2,7 @@
 //! branches and open fix PRs. Ported from `legacy/worker/src/ops/vulnAutofix.ts`.
 
 use crate::worker::deps::{TMP_BASE, run_proc};
-use crate::worker::git::{GitResult, redact_credentials, run_git};
+use crate::worker::git::{GitResult, redact_credentials, run_git, set_bot_identity};
 use crate::worker::github::{GitHubApi, RequestOpts};
 use crate::worker::ops::security::fetch_open_dependabot_alerts_result;
 use crate::worker::ops::vuln_fixer::{VulnAlert, dependabot_url};
@@ -1254,6 +1254,7 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
             head(&redact_credentials(&cloned.stderr), 200)
         ));
     }
+    set_bot_identity(&workdir, None);
     let checked_out = run_git(
         &["checkout".to_string(), "-B".to_string(), branch.clone()],
         Some(&workdir),

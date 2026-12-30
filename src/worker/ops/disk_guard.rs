@@ -129,20 +129,21 @@ fn worst_pct(base: &str, system_path: &str) -> u8 {
     pct(&space_of(base)).max(pct(&space_of(system_path)))
 }
 
-fn reap_workdirs(deps: &DiskGuardDeps, base: &str, max_age_ms: u64, prefixes: &[&str]) -> usize {
-    let _cutoff = now_ms().saturating_sub(max_age_ms);
+/// Reap stale entries directly inside `base`, which is this worker's dedicated
+/// temp tree: repo checkouts, fix workdirs, and prompt audit files.
+fn reap_stale(deps: &DiskGuardDeps, base: &str, max_age_ms: u64) -> usize {
     let mut removed = 0;
     let Ok(entries) = fs::read_dir(base) else {
         return 0;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() && !ft.is_file() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
-        if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        if !prefixes.iter().any(|prefix| name.starts_with(prefix)) {
-            continue;
-        }
         let path = format!("{base}/{name}");
         let Ok(meta) = fs::metadata(&path) else {
             continue;
@@ -156,7 +157,7 @@ fn reap_workdirs(deps: &DiskGuardDeps, base: &str, max_age_ms: u64, prefixes: &[
         if now_ms().saturating_sub(mtime_ms) < max_age_ms {
             continue;
         }
-        let result = if meta.is_dir() {
+        let result = if ft.is_dir() {
             fs::remove_dir_all(&path)
         } else {
             fs::remove_file(&path)
@@ -240,7 +241,6 @@ pub fn guard_disk(deps: &DiskGuardDeps, opts: &DiskGuardOptions) -> DiskGuardRes
     let reap_at_pct = opts.reap_at_pct.unwrap_or(85);
     const REFUSE_AT_PCT: u8 = 95;
     const MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
-    const OWNED_PREFIXES: &[&str] = &["_vuln_", "pr-queue-"];
     let cache_home = env::var("HOME")
         .ok()
         .or_else(|| env::home_dir().map(|p| p.to_string_lossy().to_string()))
@@ -261,7 +261,7 @@ pub fn guard_disk(deps: &DiskGuardDeps, opts: &DiskGuardOptions) -> DiskGuardRes
             "disk: {used_pct_before}% used ({} free) — reaping workdirs older than {hours}h",
             format_bytes(free_min)
         ));
-        removed = reap_workdirs(deps, base, MAX_AGE_MS, OWNED_PREFIXES);
+        removed = reap_stale(deps, base, MAX_AGE_MS);
         if removed > 0 {
             (deps.say)(format!("disk: removed {removed} stale workdir(s)"));
         }
