@@ -1,3 +1,10 @@
+## [1.28.3](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.2...v1.28.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **worker:** honor PR_AGENT_MODEL in agent driver runs ([#74](https://github.com/MythEclipse/pr-agent-server/issues/74)) ([59b6606](https://github.com/MythEclipse/pr-agent-server/commit/59b6606fe07c432305f400e6721e4895edac96b9))
+
 ## [1.28.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.1...v1.28.2) (2026-12-30)
 
 
