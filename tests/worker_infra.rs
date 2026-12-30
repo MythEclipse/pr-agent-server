@@ -2748,6 +2748,69 @@ async fn hermes_agent_runs_driver_with_spec_path_in_workdir(_app: laravel::Appli
     remove_env("PR_AGENT_HERMES_API_KEY");
 }
 
+#[test]
+fn agent_client_falls_back_to_pr_agent_model() {
+    let _env_guard = env_guard();
+    let saved = [
+        std::env::var("PR_AGENT_MODEL").ok(),
+        std::env::var("PR_AGENT_HERMES_MODEL").ok(),
+        std::env::var("PR_AGENT_AGENT_MODEL").ok(),
+    ];
+    remove_env("PR_AGENT_HERMES_MODEL");
+    remove_env("PR_AGENT_AGENT_MODEL");
+    set_env("PR_AGENT_MODEL", "t2");
+
+    let base = tmp("hermes-model");
+    let workdir = PathBuf::from(&base).join("wd");
+    fs::create_dir_all(&workdir).unwrap();
+    set_env("PR_AGENT_HERMES_API_KEY", "test-key");
+
+    let calls: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_c = calls.clone();
+    let spawn = make_spawner(move |argv, _opts| {
+        let spec: serde_json::Value = serde_json::from_str(&fs::read_to_string(&argv[2]).unwrap()).unwrap();
+        calls_c.lock().unwrap().push(spec.clone());
+        let result_file = spec.get("resultFile").and_then(|v| v.as_str()).unwrap();
+        let _ = fs::write(result_file, serde_json::to_string(&serde_json::json!({"ok":true,"completed":true,"failed":false,"partial":false,"interrupted":false,"finalResponse":"DONE"})).unwrap());
+        app::worker::proc::ProcResult {
+            code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            exited_due_to_timeout: false,
+        }
+    });
+    let root = hermes_root();
+    let client = hermes_client(&root, spawn);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let r = rt.block_on(client.post(
+        "p",
+        PostOptions {
+            workdir: Some(workdir.to_string_lossy().to_string()),
+            label: Some("pr_7".to_string()),
+            ..Default::default()
+        },
+    ));
+    assert!(r.ok);
+    assert_eq!(
+        calls.lock().unwrap()[0].get("model").and_then(|v| v.as_str()),
+        Some("t2")
+    );
+    remove_env("PR_AGENT_HERMES_API_KEY");
+
+    for (key, value) in ["PR_AGENT_MODEL", "PR_AGENT_HERMES_MODEL", "PR_AGENT_AGENT_MODEL"]
+        .iter()
+        .zip(saved)
+    {
+        match value {
+            Some(v) => set_env(key, v),
+            None => remove_env(key),
+        }
+    }
+}
+
 #[laravel::test]
 async fn hermes_agent_spec_carries_workdir_cap_model_base_url_toolsets(_app: laravel::Application) {
     let _env_guard = env_guard();
