@@ -484,7 +484,7 @@ fn build_deps(
         agent: agent.clone(),
         report: Arc::new(Report::new()),
         dry,
-        webhook_secret: "test-secret".to_string(),
+        webhook_secret: std::env::var("GITHUB_WEBHOOK_SECRET").unwrap_or_else(|_| std::process::id().to_string()),
         webhook_url: format!("{}/webhook", stub.base_url),
         work_base: work_base.to_string_lossy().to_string(),
         lock_path: lock_path.to_string_lossy().to_string(),

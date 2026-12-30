@@ -4,6 +4,10 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
+fn webhook_secret() -> String {
+    std::env::var("GITHUB_WEBHOOK_SECRET").expect("GITHUB_WEBHOOK_SECRET must be set for tests")
+}
+
 fn sign_webhook(body: &str, secret: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(body.as_bytes());
@@ -72,7 +76,7 @@ async fn webhook_ignores_non_pull_request_events(app: Application) {
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "push")
-        .header("x-hub-signature-256", sign_webhook(body, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(body, &webhook_secret()))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);
@@ -87,7 +91,7 @@ async fn webhook_ignores_closed_pr_deliveries(app: Application) {
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_webhook(&body, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(&body, &webhook_secret()))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);
@@ -101,7 +105,7 @@ async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
     let res = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_webhook(&open, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(&open, &webhook_secret()))
         .body(open)
         .await;
     assert_eq!(res.status(), 200);
@@ -111,7 +115,7 @@ async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
     let res = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_webhook(&closed, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(&closed, &webhook_secret()))
         .body(closed.clone())
         .await;
     assert_eq!(res.status(), 200);
@@ -135,7 +139,7 @@ async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
     let res = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_webhook(&closed, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(&closed, &webhook_secret()))
         .body(closed)
         .await;
     assert_eq!(res.status(), 200);
@@ -152,7 +156,7 @@ async fn webhook_closed_cancels_pending_job_and_clears_rerun(app: Application) {
 #[laravel::test]
 async fn webhook_enqueues_an_opened_pr_once_and_records_queued_history(app: Application) {
     let body = pr_payload("opened", "open", false);
-    let signature = sign_webhook(&body, "test-secret");
+    let signature = sign_webhook(&body, &webhook_secret());
 
     for _ in 0..2 {
         let response = app
@@ -201,7 +205,7 @@ async fn webhook_ignores_private_repositories(app: Application) {
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_webhook(&body, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(&body, &webhook_secret()))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);
@@ -219,7 +223,7 @@ async fn webhook_ignores_draft_prs(app: Application) {
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_webhook(&body, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(&body, &webhook_secret()))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);
@@ -232,7 +236,7 @@ async fn the_root_alias_also_accepts_webhooks(app: Application) {
     let response = app
         .post("/")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_webhook(&body, "test-secret"))
+        .header("x-hub-signature-256", sign_webhook(&body, &webhook_secret()))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);

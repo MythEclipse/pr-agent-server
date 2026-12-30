@@ -6,7 +6,13 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-const SECRET: &str = "s3cret";
+fn unit_secret() -> String {
+    std::env::var("GITHUB_WEBHOOK_SECRET").unwrap_or_else(|_| std::process::id().to_string())
+}
+
+fn webhook_secret() -> String {
+    std::env::var("GITHUB_WEBHOOK_SECRET").expect("GITHUB_WEBHOOK_SECRET must be set for tests")
+}
 
 fn sign_with(secret: &str, body: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
@@ -15,12 +21,12 @@ fn sign_with(secret: &str, body: &str) -> String {
 }
 
 fn sign(body: &str) -> String {
-    sign_with(SECRET, body)
+    sign_with(&unit_secret(), body)
 }
 
 fn test_cfg() -> PrAgentConfig {
     let mut cfg = PrAgentConfig::load(&Env::default());
-    cfg.webhook_secret = SECRET.to_string();
+    cfg.webhook_secret = unit_secret();
     cfg.discord_webhook_url = String::new();
     cfg
 }
@@ -121,7 +127,7 @@ async fn webhook_enqueues_open_pr_and_passes_head_sha(app: Application) {
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign_with("test-secret", &body))
+        .header("x-hub-signature-256", sign_with(&webhook_secret(), &body))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);
@@ -146,7 +152,7 @@ async fn notify_review_accepts_signed_post(app: Application) {
     let response = app
         .post("/api/v1/notify_review")
         .header("content-type", "application/json")
-        .header("x-pr-agent-signature-256", notify_sign_with("test-secret", &body))
+        .header("x-pr-agent-signature-256", notify_sign_with(&webhook_secret(), &body))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);
@@ -162,11 +168,12 @@ fn notify_sign_with(secret: &str, body: &str) -> String {
 
 #[laravel::test]
 async fn notify_review_rejects_unsigned_or_wrong_signatures(app: Application) {
+    let secret = webhook_secret();
     let bad_signatures = [
         String::new(),
         "sha256=bad".to_string(),
-        sign_with("test-secret", "{}"),
-        notify_sign_with("test-secret", "{ }"),
+        sign_with(&secret, "{}"),
+        notify_sign_with(&secret, "{ }"),
     ];
     for signature in bad_signatures {
         let response = app

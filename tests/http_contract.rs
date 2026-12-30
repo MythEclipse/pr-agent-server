@@ -3,6 +3,10 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
+fn webhook_secret() -> String {
+    std::env::var("GITHUB_WEBHOOK_SECRET").expect("GITHUB_WEBHOOK_SECRET must be set for tests")
+}
+
 fn sign(secret: &str, body: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(body.as_bytes());
@@ -100,7 +104,7 @@ async fn hmac_verifies_the_raw_body_including_trailing_whitespace(app: Applicati
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign("test-secret", body))
+        .header("x-hub-signature-256", sign(&webhook_secret(), body))
         .body(body)
         .await;
     assert_eq!(response.status(), 200);
@@ -110,7 +114,7 @@ async fn hmac_verifies_the_raw_body_including_trailing_whitespace(app: Applicati
     let response = app
         .post("/api/v1/github_webhooks")
         .header("x-github-event", "pull_request")
-        .header("x-hub-signature-256", sign("test-secret", trimmed))
+        .header("x-hub-signature-256", sign(&webhook_secret(), trimmed))
         .body(body)
         .await;
     assert_eq!(response.status(), 403);

@@ -18,6 +18,9 @@ on:
 # NO WORKFLOW-LEVEL CONCURRENCY: a second push must never cancel a deploy
 # mid-SSH. Each job carries its own concurrency below.
 
+permissions:
+    contents: read
+
 jobs:
     frontend:
         name: frontend

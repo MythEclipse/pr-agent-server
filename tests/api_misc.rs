@@ -216,7 +216,8 @@ async fn legacy_root_alias_accepts_signed_webhook(app: Application) {
         }
     })
     .to_string();
-    let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").unwrap();
+    let secret = std::env::var("GITHUB_WEBHOOK_SECRET").expect("GITHUB_WEBHOOK_SECRET must be set for tests");
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(body.as_bytes());
     let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
     let response = app
