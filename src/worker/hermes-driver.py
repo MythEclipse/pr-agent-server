@@ -80,7 +80,8 @@ class EventLog:
         self._agent: object | None = None
 
     def attach(self, agent: object) -> None:
-        self._agent = agent
+        with self._state_lock:
+            self._agent = agent
 
     def _counters(self) -> dict[str, object]:
         agent = self._agent
@@ -101,9 +102,11 @@ class EventLog:
     def emit(self, event_type: str, **fields: object) -> None:
         if not self._path:
             return
+        with self._state_lock:
+            turn = self._turn
         with self._lock:
             self._seq += 1
-            payload = {"t": int(time.time() * 1000), "seq": self._seq, "turn": self._turn, "type": event_type}
+            payload = {"t": int(time.time() * 1000), "seq": self._seq, "turn": turn, "type": event_type}
             for key, value in fields.items():
                 if key in ("command", "content", "error", "final_response") and isinstance(value, str):
                     value = _redact(value)
@@ -130,29 +133,33 @@ class EventLog:
             call_id = str(kwargs.get("tool_call_id") or "")
             if event_type == "tool.started":
                 command = _tool_command(tool_name, display_args, preview)
-                if call_id:
-                    self._tools[call_id] = {"command": command, "turn": self._turn}
-                self._tool_calls += 1
+                with self._state_lock:
+                    turn = self._turn
+                    if call_id:
+                        self._tools[call_id] = {"command": command, "turn": turn}
+                    self._tool_calls += 1
                 self.emit(
                     "tool",
                     phase="start",
                     tool_call_id=call_id or None,
                     tool_name=str(tool_name or ""),
                     command=command,
-                    turn=self._turn,
+                    turn=turn,
                 )
             elif event_type == "tool.completed":
-                known = self._tools.pop(call_id, {})
                 raw = kwargs.get("result")
                 text, exit_code, timed_out = _tool_result(raw, kwargs.get("is_error"))
                 duration = kwargs.get("duration")
+                with self._state_lock:
+                    known = self._tools.pop(call_id, {})
+                    turn = known.get("turn", self._turn)
                 self.emit(
                     "tool",
                     phase="result",
                     tool_call_id=call_id or None,
                     tool_name=str(tool_name or ""),
                     command=known.get("command"),
-                    turn=known.get("turn", self._turn),
+                    turn=turn,
                     content=text,
                     exit_code=exit_code,
                     timed_out=timed_out,
@@ -164,10 +171,14 @@ class EventLog:
 
     def on_interim(self, text: object, *_args: object, **_kwargs: object) -> None:
         try:
-            if self._assistant_events >= _MAX_ASSISTANT_EVENTS or not isinstance(text, str) or not text.strip():
+            if not isinstance(text, str) or not text.strip():
                 return
-            self._assistant_events += 1
-            self.emit("assistant", content=text, prompt_tokens=None, completion_tokens=None, turn=self._turn)
+            with self._state_lock:
+                if self._assistant_events >= _MAX_ASSISTANT_EVENTS:
+                    return
+                self._assistant_events += 1
+                turn = self._turn
+            self.emit("assistant", content=text, prompt_tokens=None, completion_tokens=None, turn=turn)
         except Exception:  # noqa: BLE001
             pass
 
@@ -222,6 +233,23 @@ def _int_field(payload: dict, key: str, fallback: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else fallback
 
 
+def _emit_failure(events: EventLog, model: object, error: str) -> None:
+    with events._state_lock:
+        counters = events._counters()
+    if not counters.get("served_model") and model:
+        counters["served_model"] = str(model)
+    events.emit("progress", **counters)
+    events.emit(
+        "final",
+        ok=False,
+        completed=False,
+        final_response="",
+        error=error,
+        turn_exit_reason=None,
+        apiCalls=counters.get("turns_used", 0),
+    )
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: hermes_driver.py <spec.json>", file=sys.stderr)
@@ -241,8 +269,9 @@ def main() -> int:
 
     api_key = os.environ.pop("PR_AGENT_HERMES_API_KEY", "")
     if not api_key:
-        events.emit("final", ok=False, completed=False, final_response="", error="no PR_AGENT_HERMES_API_KEY in the environment", turn_exit_reason=None, apiCalls=0)
-        _write(result_file, {"ok": False, "error": "no PR_AGENT_HERMES_API_KEY in the environment"})
+        message = "no PR_AGENT_HERMES_API_KEY in the environment"
+        _emit_failure(events, spec.get("model"), message)
+        _write(result_file, {"ok": False, "error": message})
         return 0
 
     install_root = spec["installRoot"]
@@ -258,9 +287,11 @@ def main() -> int:
     try:
         from run_agent import AIAgent
     except Exception as exc:  # noqa: BLE001 - any import failure is a deploy fault
+        message = f"cannot import AIAgent from {install_root}: {exc}"
+        _emit_failure(events, spec.get("model"), message)
         _write(
             result_file,
-            {"ok": False, "error": f"cannot import AIAgent from {install_root}: {exc}"},
+            {"ok": False, "error": message},
         )
         return 0
 
@@ -292,7 +323,7 @@ def main() -> int:
         result = agent.run_conversation(spec["prompt"], system_message=spec.get("systemMessage"))
     except Exception as exc:  # noqa: BLE001 - a crashed turn is a failed run, not a crash
         message = f"{type(exc).__name__}: {exc}"
-        events.emit("final", ok=False, completed=False, final_response="", error=message, turn_exit_reason=None, apiCalls=0)
+        _emit_failure(events, spec.get("model"), message)
         _write(
             result_file,
             {
@@ -306,10 +337,13 @@ def main() -> int:
     final_response = result.get("final_response") or ""
     error = result.get("error")
     api_calls = result.get("api_calls")
+    with events._state_lock:
+        fallback_turns = events._turn
+        tool_calls_count = events._tool_calls
     events.emit(
         "progress",
-        turns_used=_int_field(result, "api_calls", events._turn),
-        tool_calls_count=events._tool_calls,
+        turns_used=_int_field(result, "api_calls", fallback_turns),
+        tool_calls_count=tool_calls_count,
         prompt_tokens=_int_field(result, "prompt_tokens", _int_attr(agent, "session_prompt_tokens")),
         completion_tokens=_int_field(result, "completion_tokens", _int_attr(agent, "session_completion_tokens")),
         total_tokens=_int_field(result, "total_tokens", _int_attr(agent, "session_total_tokens")),

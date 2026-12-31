@@ -276,10 +276,15 @@ struct EventsTailer {
 }
 
 impl EventsTailer {
-    async fn shutdown(self) {
+    async fn shutdown(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake.notify_one();
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.handle).await;
+        if tokio::time::timeout(Duration::from_secs(3), &mut self.handle)
+            .await
+            .is_err()
+        {
+            self.handle.abort();
+        }
     }
 }
 
@@ -348,6 +353,80 @@ fn step_from_event(event: &Value) -> Option<TraceStep> {
     }
 }
 
+async fn process_event_line(
+    line: &str,
+    run_id: i64,
+    trace: &Arc<dyn AgentTraceSink>,
+    accumulator: &Arc<Mutex<TraceAccumulator>>,
+) {
+    if line.is_empty() {
+        return;
+    }
+    let Ok(event) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let seq = int_field(&event, "seq").unwrap_or(0);
+    let step = step_from_event(&event);
+    let progress = {
+        let mut acc = match accumulator.lock() {
+            Ok(acc) => acc,
+            Err(_) => return,
+        };
+        if seq <= acc.last_seq {
+            return;
+        }
+        acc.last_seq = seq;
+        acc.merge(&event);
+        (event.get("type").and_then(Value::as_str) == Some("progress")).then(|| acc.progress())
+    };
+    if let Some(step) = step {
+        let _ = trace.record_step(run_id, step).await;
+    }
+    if let Some(progress) = progress {
+        let _ = trace.update_progress(run_id, progress).await;
+    }
+}
+
+async fn drain_events(
+    path: &Path,
+    offset: &mut u64,
+    pending: &mut Vec<u8>,
+    flush_pending: bool,
+    run_id: i64,
+    trace: &Arc<dyn AgentTraceSink>,
+    accumulator: &Arc<Mutex<TraceAccumulator>>,
+) {
+    if let Ok(meta) = tokio::fs::metadata(path).await {
+        let len = meta.len().min(MAX_EVENTS_BYTES);
+        if len > *offset {
+            let start = *offset;
+            let path = path.to_path_buf();
+            if let Ok(Some((chunk, read_bytes))) =
+                tokio::task::spawn_blocking(move || read_from(&path, start, len)).await
+            {
+                *offset += read_bytes;
+                pending.extend_from_slice(&chunk);
+            }
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    while let Some(idx) = pending.iter().position(|&b| b == b'\n') {
+        let line_bytes: Vec<u8> = pending.drain(..=idx).collect();
+        lines.push(
+            String::from_utf8_lossy(&line_bytes[..line_bytes.len() - 1])
+                .trim()
+                .to_string(),
+        );
+    }
+    if flush_pending && !pending.is_empty() {
+        lines.push(String::from_utf8_lossy(pending).trim().to_string());
+        pending.clear();
+    }
+    for line in lines {
+        process_event_line(&line, run_id, trace, accumulator).await;
+    }
+}
+
 fn spawn_events_tailer(
     events_path: PathBuf,
     run_id: i64,
@@ -360,54 +439,45 @@ fn spawn_events_tailer(
     let wake_c = wake.clone();
     let handle = tokio::spawn(async move {
         let mut offset: u64 = 0;
-        let mut pending = String::new();
+        let mut pending: Vec<u8> = Vec::new();
         loop {
-            if let Ok(meta) = tokio::fs::metadata(&events_path).await {
-                let len = meta.len().min(MAX_EVENTS_BYTES);
-                if len > offset {
-                    let start = offset;
-                    let path = events_path.clone();
-                    let read = tokio::task::spawn_blocking(move || read_from(&path, start, len)).await;
-                    if let Ok(Some((chunk, read_bytes))) = read {
-                        offset += read_bytes;
-                        pending.push_str(&chunk);
-                        let mut lines: Vec<String> = Vec::new();
-                        while let Some(idx) = pending.find('\n') {
-                            let line: String = pending.drain(..=idx).collect();
-                            lines.push(line.trim().to_string());
-                        }
-                        for line in lines {
-                            if line.is_empty() {
-                                continue;
-                            }
-                            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                                continue;
-                            };
-                            let seq = int_field(&event, "seq").unwrap_or(0);
-                            let step = step_from_event(&event);
-                            let progress = {
-                                let mut acc = match accumulator.lock() {
-                                    Ok(acc) => acc,
-                                    Err(_) => continue,
-                                };
-                                if seq <= acc.last_seq {
-                                    continue;
-                                }
-                                acc.last_seq = seq;
-                                acc.merge(&event);
-                                (event.get("type").and_then(Value::as_str) == Some("progress")).then(|| acc.progress())
-                            };
-                            if let Some(step) = step {
-                                let _ = trace.record_step(run_id, step).await;
-                            }
-                            if let Some(progress) = progress {
-                                let _ = trace.update_progress(run_id, progress).await;
-                            }
-                        }
+            drain_events(
+                &events_path,
+                &mut offset,
+                &mut pending,
+                false,
+                run_id,
+                &trace,
+                &accumulator,
+            )
+            .await;
+            if stop_c.load(Ordering::Relaxed) {
+                loop {
+                    let before = offset;
+                    drain_events(
+                        &events_path,
+                        &mut offset,
+                        &mut pending,
+                        false,
+                        run_id,
+                        &trace,
+                        &accumulator,
+                    )
+                    .await;
+                    if offset == before {
+                        break;
                     }
                 }
-            }
-            if stop_c.load(Ordering::Relaxed) {
+                drain_events(
+                    &events_path,
+                    &mut offset,
+                    &mut pending,
+                    true,
+                    run_id,
+                    &trace,
+                    &accumulator,
+                )
+                .await;
                 break;
             }
             let _ = tokio::time::timeout(Duration::from_millis(TAIL_INTERVAL_MS), wake_c.notified()).await;
@@ -416,13 +486,13 @@ fn spawn_events_tailer(
     EventsTailer { stop, wake, handle }
 }
 
-fn read_from(path: &Path, start: u64, end: u64) -> Option<(String, u64)> {
+fn read_from(path: &Path, start: u64, end: u64) -> Option<(Vec<u8>, u64)> {
     let mut file = fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::with_capacity((end - start) as usize);
     file.take(end - start).read_to_end(&mut buf).ok()?;
     let read = buf.len() as u64;
-    Some((String::from_utf8_lossy(&buf).to_string(), read))
+    Some((buf, read))
 }
 
 #[derive(Debug, Clone)]
