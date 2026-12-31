@@ -12,7 +12,7 @@ use app::review::tools::agent_review::{
     stage_patches,
 };
 use app::review::tools::review::large_pr_notice;
-use app::review::yaml::load_yaml;
+use app::review::yaml::{load_yaml, looks_like_tool_call_leak};
 use app::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
 use app::worker::proc::ProcResult;
 use laravel::config::Env;
@@ -465,6 +465,59 @@ fn render_review_response_parses_yaml_and_rejects_garbage() {
     assert!(md.contains("## PR Reviewer Guide 🔍"));
     assert!(render_review_response("still not yaml: [", &cfg).is_none());
     assert!(render_review_response("foo: bar", &cfg).is_none());
+}
+
+#[test]
+fn load_yaml_strips_unopened_thinking_prose_with_suffixed_close_tag() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let raw = "I'll analyze the PR diff carefully.\nLet me produce the final YAML output.</think:6124c78e>```yaml\nreview:\n  ticket_compliance_check: []\n  estimated_effort_to_review_[1-5]: 1\n  score: 95\n  relevant_tests: |\n    Yes\n  key_issues_to_review: []\n  security_concerns: |\n    No\n```";
+    let (md, data) = render_review_response(raw, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 95);
+    assert!(md.contains("## PR Reviewer Guide 🔍"));
+}
+
+#[test]
+fn load_yaml_prefers_last_yaml_fence_and_repairs_extracted_block() {
+    let raw = [
+        "<think>",
+        "```rust",
+        "fn helper() {}",
+        "```",
+        "</think>",
+        "```yaml",
+        "review:",
+        "  estimated_effort_to_review_[1-5]: 2",
+        "  key_issues_to_review:",
+        "    - relevant_file: |",
+        " src/main.rs",
+        "      issue_header: Possible Bug",
+        "      issue_content: Check error path: timeout handling",
+        "      start_line: 10",
+        "      end_line: 12",
+        "  security_concerns: |",
+        "    No",
+        "```",
+    ]
+    .join("\n");
+    let data = load_yaml(&raw, &["issue_content:"], "review", "security_concerns").unwrap();
+    assert_eq!(data["review"]["estimated_effort_to_review_[1-5]"], 2);
+    assert_eq!(data["review"]["key_issues_to_review"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn load_yaml_extracts_unfenced_review_without_security_concerns() {
+    let raw =
+        "Here is my analysis:\n\nreview:\n  score: 91\n  relevant_tests: |\n    Yes\n  key_issues_to_review: []\n";
+    let data = load_yaml(raw, &[], "review", "security_concerns").unwrap();
+    assert_eq!(data["review"]["score"], 91);
+}
+
+#[test]
+fn render_review_response_rejects_raw_tool_call_leak() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let leaked = "I'll analyze this PR diff.<tool_calls:6124c78e><tool_call:6124c78e>execute.call>{\"tool\":\"bash\",\"args\":{\"command\":\"ls\"}}</tool_call:6124c78e></tool_calls:6124c78e>";
+    assert!(looks_like_tool_call_leak(leaked));
+    assert!(render_review_response(leaked, &cfg).is_none());
 }
 
 #[tokio::test]

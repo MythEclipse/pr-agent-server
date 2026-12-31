@@ -161,8 +161,16 @@ pub async fn call_with_fallback(
     let mut last: String = "unknown".to_string();
     let mut rejected: Vec<String> = Vec::new();
     for model in models {
+        let mut retry_hint: Option<String> = None;
         for attempt in 0..=retries {
-            match chat_completion(model, system, user, temperature, None, cfg).await {
+            let effective_user = match &retry_hint {
+                Some(complaint) if attempt > 0 => format!(
+                    "{user}\n\nIMPORTANT: Your previous response was rejected ({complaint}). \
+Do NOT emit tool calls or inspect any workspace. Output ONLY the required YAML object directly."
+                ),
+                _ => user.to_string(),
+            };
+            match chat_completion(model, system, &effective_user, temperature, None, cfg).await {
                 Ok(response) => {
                     if let Some(validator) = validate {
                         let complaint = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -170,7 +178,24 @@ pub async fn call_with_fallback(
                         }))
                         .unwrap_or_else(|_| Some("validator panicked".to_string()));
                         if let Some(complaint) = complaint {
+                            let preview: String = response
+                                .content
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .chars()
+                                .take(300)
+                                .collect();
+                            tracing::warn!(
+                                model = %model,
+                                served_model = ?response.served_model,
+                                attempt,
+                                complaint = %complaint,
+                                preview = %preview,
+                                "LLM response rejected by validator"
+                            );
                             rejected.push(format!("{model}: {complaint}"));
+                            retry_hint = Some(complaint.clone());
                             last = complaint;
                             if attempt == retries {
                                 break;

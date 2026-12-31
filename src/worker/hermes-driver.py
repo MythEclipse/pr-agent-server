@@ -24,7 +24,9 @@ exit code cannot carry this contract.
 THE CONTRACT WITH THE CALLER (`hermes-agent.ts`)
 ------------------------------------------------
 argv:  driver.py <spec.json>
-spec:  {workdir, prompt, maxTurns, model, baseUrl, resultFile, eventsFile, toolsets}
+spec:  {workdir, prompt, maxTurns, model, baseUrl, resultFile, eventsFile,
+        toolsets, disabledToolsets, skipContextFiles, skipMemory,
+        loadSoulIdentity, skipBackgroundReview}
 env:   PR_AGENT_HERMES_API_KEY (never argv, never the spec file)
 out:   the JSON result at `resultFile`, always, even on failure.
 live:  append-only JSONL at `eventsFile` (tool/assistant/progress/final) so the
@@ -34,11 +36,11 @@ Exit status is 0 whenever the driver could write its result — the caller reads
 the result, not the status. A non-zero exit means the driver itself broke
 (import error, unreadable spec), and the caller reports that as `[INFRA]`.
 
-ISOLATION IS LOAD-BEARING. Without `skip_context_files` / `skip_memory` /
-`load_soul_identity=False` the turn loads the operator's SOUL.md rules, memory
-and skills, and a coding instruction competes with a standing-rules prompt. The
-probe that first ran with the defaults edited the wrong files and committed
-twice on its own. These four flags keep the turn a bare coding agent.
+By default the driver enables the full Hermes toolset (`["all"]`) with only
+interactive `clarify` disabled, and loads context files, memory, SOUL identity,
+and background review. Callers that need a bare coding turn can opt into
+isolation via `skipContextFiles`, `skipMemory`, `loadSoulIdentity=False`, and
+`skipBackgroundReview=True` (set by `PR_AGENT_HERMES_ISOLATED=1`).
 """
 from __future__ import annotations
 
@@ -296,19 +298,20 @@ def main() -> int:
         return 0
 
     try:
+        enabled_toolsets = list(spec.get("toolsets") or ["all"])
+        disabled_toolsets = list(spec.get("disabledToolsets") if "disabledToolsets" in spec else ["clarify"])
         agent = AIAgent(
             base_url=spec["baseUrl"],
             api_key=api_key,
             model=spec["model"],
             max_iterations=int(spec["maxTurns"]),
-            enabled_toolsets=list(spec["toolsets"]),
+            enabled_toolsets=enabled_toolsets,
+            disabled_toolsets=disabled_toolsets or None,
             cwd=workdir,
-            # See the module docstring: these four keep the operator's identity
-            # out of the turn.
-            skip_context_files=True,
-            skip_memory=True,
-            load_soul_identity=False,
-            skip_background_review=True,
+            skip_context_files=bool(spec.get("skipContextFiles", False)),
+            skip_memory=bool(spec.get("skipMemory", False)),
+            load_soul_identity=bool(spec.get("loadSoulIdentity", True)),
+            skip_background_review=bool(spec.get("skipBackgroundReview", False)),
             # No TTY and nobody to answer a prompt: silence the console surface
             # rather than let a progress line corrupt the result stream.
             quiet_mode=True,

@@ -807,7 +807,7 @@ fn run_hermes_driver_case(
         "baseUrl": "https://example.test/v1",
         "resultFile": result_file.to_string_lossy(),
         "eventsFile": events_file.to_string_lossy(),
-        "toolsets": ["terminal", "file"],
+        "toolsets": ["all"],
         "installRoot": install_root.to_string_lossy(),
     });
     std::fs::write(&spec_file, spec.to_string()).unwrap();
@@ -895,6 +895,46 @@ fn hermes_driver_failure_paths_emit_progress_and_final_events() {
             "{name}: final error leaked credentials"
         );
     }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hermes_driver_enables_full_hermes_toolsets_and_features_by_default() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::temp_dir().join(format!("pr-agent-hermes-driver-full-{}-{stamp}", std::process::id()));
+    let capture = base.join("kwargs.json");
+    let script = format!(
+        r#"
+import json
+class AIAgent:
+    def __init__(self, **kwargs):
+        safe = {{
+            k: kwargs.get(k)
+            for k in (
+                "enabled_toolsets",
+                "disabled_toolsets",
+                "skip_context_files",
+                "skip_memory",
+                "load_soul_identity",
+                "skip_background_review",
+            )
+        }}
+        with open({:?}, "w", encoding="utf-8") as fh:
+            json.dump(safe, fh)
+    def run_conversation(self, prompt, system_message=None):
+        return {{"completed": True, "api_calls": 1, "final_response": "ok"}}
+"#,
+        capture.to_string_lossy()
+    );
+    let (result, _events) = run_hermes_driver_case(&base, "full-features", Some(&script), Some("k"));
+    assert_eq!(result["ok"], true);
+    let kwargs: Value = serde_json::from_str(&std::fs::read_to_string(&capture).unwrap()).unwrap();
+    assert_eq!(kwargs["enabled_toolsets"], json!(["all"]));
+    assert_eq!(kwargs["disabled_toolsets"], json!(["clarify"]));
+    assert_eq!(kwargs["skip_context_files"], json!(false));
+    assert_eq!(kwargs["skip_memory"], json!(false));
+    assert_eq!(kwargs["load_soul_identity"], json!(true));
+    assert_eq!(kwargs["skip_background_review"], json!(false));
     let _ = std::fs::remove_dir_all(&base);
 }
 

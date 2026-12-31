@@ -14,12 +14,22 @@ use crate::review::yaml::load_yaml;
 use crate::worker::agent::{AgentClient, PostOptions};
 
 /// Shared with `run_review`: the same repair hints and markdown contract.
-const REVIEW_KEYS_FIX: [&str; 7] = [
-    "ticket_compliance_check",
+const REVIEW_KEYS_FIX: [&str; 17] = [
+    "ticket_compliance_check:",
+    "ticket_url:",
+    "ticket_requirements:",
+    "fully_compliant_requirements:",
+    "not_compliant_requirements:",
+    "requires_further_human_verification:",
+    "overall_compliance_level:",
+    "explanation:",
     "estimated_effort_to_review_[1-5]:",
-    "security_concerns:",
+    "relevant_tests:",
     "key_issues_to_review:",
     "relevant_file:",
+    "issue_header:",
+    "issue_content:",
+    "security_concerns:",
     "relevant_line:",
     "suggestion:",
 ];
@@ -136,7 +146,7 @@ pub fn build_agent_prompt(vars: &Map<String, Value>, file_count: usize) -> Resul
 #### Complete PR diff (agent workflow)\n\
 The complete diff of all {file_count} changed file(s) is staged as numbered `.patch` files in `./diff/`.\n\
 `./diff/DIFF_INDEX.txt` maps each patch filename back to its real repository path.\n\
-BEFORE answering, use your terminal and file tools (`ls ./diff`, `cat ./diff/DIFF_INDEX.txt`, `cat ./diff/<patch>`)\
+BEFORE answering, use your full Hermes toolset (file, terminal, search, code execution, skills, memory, subagent delegation, and web/docs if relevant) — starting with `ls ./diff`, `cat ./diff/DIFF_INDEX.txt`, and reading `./diff/<patch>` —\
  to read EVERY `.patch` file in `./diff/`, in batches if needed, so that no file is skipped.\n\
 Each patch uses the same `__new hunk__` / `__old hunk__` line-numbered format described above.\n\
 Use the real paths from `DIFF_INDEX.txt` for `relevant_file` in your findings.\n\
@@ -201,6 +211,23 @@ async fn run_agent_review_in(
     if !post.ok {
         return Err(format!("Hermes agent review failed: {}", post.snippet));
     }
-    render_review_response(&post.final_response, cfg)
-        .ok_or_else(|| "Hermes agent review returned unparsable YAML".to_string())
+    if let Some(rendered) = render_review_response(&post.final_response, cfg) {
+        return Ok(rendered);
+    }
+    let preview: String = post
+        .final_response
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    tracing::warn!(
+        owner = repo_owner,
+        repo = repo_name,
+        pr = pr_number,
+        preview = %preview,
+        "Hermes agent review returned unparsable YAML"
+    );
+    Err("Hermes agent review returned unparsable YAML".to_string())
 }

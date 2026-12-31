@@ -37,7 +37,7 @@ pub const AI_FIX_TIMEOUT: u64 = 1800;
 pub const DEFAULT_HERMES_CONCURRENCY: usize = 4;
 pub const DEFAULT_AGENT_CONCURRENCY: usize = DEFAULT_HERMES_CONCURRENCY;
 pub const SNIPPET_TAIL: usize = 400;
-pub const TOOL_NAME: &str = "terminal,file";
+pub const TOOL_NAME: &str = "all";
 const DETAIL_HEAD: usize = 300;
 
 /// How often the events tailer re-reads the driver's JSONL trace file.
@@ -45,7 +45,8 @@ pub const TAIL_INTERVAL_MS: u64 = 400;
 /// Hard ceiling on how much of the events file the tailer will read.
 pub const MAX_EVENTS_BYTES: u64 = 8_388_608;
 
-pub const HERMES_TOOLSETS: [&str; 2] = ["terminal", "file"];
+pub const HERMES_TOOLSETS: [&str; 1] = ["all"];
+pub const HERMES_DISABLED_TOOLSETS: [&str; 1] = ["clarify"];
 
 pub const NOTIFY_ENV_VARS: [&str; 3] = [
     "DISCORD_WEBHOOK_URL",
@@ -54,7 +55,7 @@ pub const NOTIFY_ENV_VARS: [&str; 3] = [
 ];
 
 /// Byte-exact: tells the agent it is in a PR worktree and must not push.
-pub const AGENT_SYSTEM_PROMPT: &str = "You are an autonomous coding agent inside a git worktree. Use your terminal and file tools to complete the task. Work ONLY inside the current working directory. Do NOT push.";
+pub const AGENT_SYSTEM_PROMPT: &str = "You are an autonomous Hermes coding agent inside a git worktree. Use your available tools, skills, memory, and subagent delegation to complete the task. Work ONLY inside the current working directory. Do NOT push.";
 
 const ALLOWED_INHERITED_ENV: [&str; 16] = [
     "USER",
@@ -90,7 +91,7 @@ pub struct PostOptions {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AgentRuntimeSummary {
     pub mode: &'static str,
-    pub tools: Vec<&'static str>,
+    pub tools: Vec<String>,
     pub model: String,
     pub base_url: String,
     pub max_turns: u64,
@@ -437,7 +438,7 @@ fn spawn_events_tailer(
     let wake = Arc::new(Notify::new());
     let stop_c = stop.clone();
     let wake_c = wake.clone();
-    let handle = tokio::spawn(async move {
+    let fut = async move {
         let mut offset: u64 = 0;
         let mut pending: Vec<u8> = Vec::new();
         loop {
@@ -482,7 +483,12 @@ fn spawn_events_tailer(
             }
             let _ = tokio::time::timeout(Duration::from_millis(TAIL_INTERVAL_MS), wake_c.notified()).await;
         }
-    });
+    };
+    let handle = if laravel::context::Context::current().is_some() {
+        laravel::task::spawn(fut)
+    } else {
+        tokio::spawn(fut)
+    };
     EventsTailer { stop, wake, handle }
 }
 
@@ -566,6 +572,60 @@ fn env_nonempty(keys: &[&str]) -> Option<String> {
         .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
 }
 
+fn parse_csv_env(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn resolved_toolsets() -> Vec<String> {
+    match env_nonempty(&["PR_AGENT_HERMES_TOOLSETS"]) {
+        Some(raw) => {
+            let list = parse_csv_env(&raw);
+            if list.is_empty() {
+                HERMES_TOOLSETS.iter().map(|s| (*s).to_string()).collect()
+            } else {
+                list
+            }
+        }
+        None => HERMES_TOOLSETS.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+fn resolved_disabled_toolsets() -> Vec<String> {
+    match std::env::var("PR_AGENT_HERMES_DISABLED_TOOLSETS") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                Vec::new()
+            } else {
+                parse_csv_env(trimmed)
+            }
+        }
+        Err(_) => HERMES_DISABLED_TOOLSETS.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+fn isolated_mode() -> bool {
+    std::env::var("PR_AGENT_HERMES_ISOLATED")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+fn resolve_hermes_home(scratch: &Path, stem: &str, isolated: bool) -> (PathBuf, bool) {
+    if isolated {
+        return (scratch.join(format!("{stem}.hermes")), true);
+    }
+    if let Some(explicit) = env_nonempty(&["PR_AGENT_HERMES_HOME", "HERMES_HOME"]) {
+        return (PathBuf::from(explicit), false);
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/var/lib/pr-agent-server".to_string());
+    (PathBuf::from(home).join(".hermes"), false)
+}
+
 fn env_concurrency(keys: &[&str], default: usize) -> usize {
     keys.iter()
         .find_map(|key| {
@@ -599,7 +659,7 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
     );
     AgentRuntimeSummary {
         mode: "hermes",
-        tools: HERMES_TOOLSETS.to_vec(),
+        tools: resolved_toolsets(),
         model,
         base_url: redact_credentials(&base_url),
         max_turns: AI_FIX_MAX_TURNS,
@@ -788,7 +848,8 @@ impl AgentClient {
         let spec_path = scratch.join(format!("{stem}.spec.json"));
         let result_path = scratch.join(format!("{stem}.result.json"));
         let events_path = scratch.join(format!("{stem}.events.jsonl"));
-        let hermes_home = scratch.join(format!("{stem}.hermes"));
+        let isolated = isolated_mode();
+        let (hermes_home, cleanup_hermes_home) = resolve_hermes_home(&scratch, &stem, isolated);
 
         // The driver is embedded in the binary; stage it beside the run so the
         // deployment never has to install a loose Python file.
@@ -805,12 +866,10 @@ impl AgentClient {
             }
         };
         let cleanup_paths = {
-            let mut paths = vec![
-                spec_path.clone(),
-                result_path.clone(),
-                events_path.clone(),
-                hermes_home.clone(),
-            ];
+            let mut paths = vec![spec_path.clone(), result_path.clone(), events_path.clone()];
+            if cleanup_hermes_home {
+                paths.push(hermes_home.clone());
+            }
             if self.driver.is_none() {
                 paths.push(PathBuf::from(&driver_path));
             }
@@ -826,7 +885,12 @@ impl AgentClient {
             "baseUrl": self.base_url,
             "resultFile": result_path.to_string_lossy(),
             "eventsFile": events_path.to_string_lossy(),
-            "toolsets": HERMES_TOOLSETS,
+            "toolsets": resolved_toolsets(),
+            "disabledToolsets": resolved_disabled_toolsets(),
+            "skipContextFiles": isolated,
+            "skipMemory": isolated,
+            "loadSoulIdentity": !isolated,
+            "skipBackgroundReview": isolated,
             "installRoot": root,
         });
         if let Err(err) = fs::write(&spec_path, spec.to_string()) {
