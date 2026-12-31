@@ -1,3 +1,10 @@
+# [1.29.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.6...v1.29.0) (2026-12-31)
+
+
+### Features
+
+* **agent:** stream Hermes run trace to /agent live ([#76](https://github.com/MythEclipse/pr-agent-server/issues/76)) ([9af00c2](https://github.com/MythEclipse/pr-agent-server/commit/9af00c2c26a75c3dfcc5f139cb898d34ee43fafc))
+
 ## [1.28.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.5...v1.28.6) (2026-12-31)
 
 
