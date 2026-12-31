@@ -20,14 +20,16 @@
 use crate::worker::deps::WorkerDeps;
 use crate::worker::pr::autofix;
 use crate::worker::pr::ci::{STALE_CI_CLOSE_DAYS, close_stale_ci_pr};
+use crate::worker::pr::close;
 use crate::worker::pr::context::{
-    self, AI_FIX_BUDGET_CEILING, AI_FIX_ENABLED, CONFLICT_ATTEMPT_CEILING, UNRESOLVABLE_CONFLICT,
+    self, AI_FIX_BUDGET_CEILING, AI_FIX_ENABLED, CONFLICT_ATTEMPT_CEILING, SAFETY_GATE_CLOSE_ATTEMPTS,
+    UNRESOLVABLE_CONFLICT,
 };
 use crate::worker::pr::merge;
 use crate::worker::pr::rebase;
 use crate::worker::pr::safety;
 use crate::worker::state::{
-    budget_run_count, bump_attempt, bump_budget_run, bump_conflict_run, bump_rebase_failure, conflict_run_count,
+    self, budget_run_count, bump_attempt, bump_budget_run, bump_conflict_run, bump_rebase_failure, conflict_run_count,
     mark_fixed, mark_rebase_step, mark_skip, rebase_requested_at, rebase_step_at,
 };
 
@@ -463,6 +465,36 @@ pub async fn step_safety_and_ci(deps: &WorkerDeps, c: &mut context::Ctx, review:
     if !safety.safe {
         deps.report
             .push(format!("   🔴 Merge blocked by review (score: {}/10)", safety.score));
+        let attempts = state::attempt_count(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
+        if attempts >= SAFETY_GATE_CLOSE_ATTEMPTS && !c.is_fork_pr && !is_external_contributor(c) {
+            if deps.dry {
+                deps.report.push(format!(
+                    "   🧪 dry run: would close #{} (unresolved review blockers)",
+                    c.pr_num
+                ));
+            } else {
+                let closed = close::close_blocked_review_pr(
+                    deps.api.as_ref(),
+                    &c.token,
+                    &c.repo,
+                    c.pr_num,
+                    safety.score,
+                    &safety.reasons,
+                )
+                .await;
+                if (200..300).contains(&closed.status) {
+                    deps.report
+                        .push(format!("   ✅ Closed #{} (unresolved review blockers)", c.pr_num));
+                    c.closed = true;
+                    c.out.skipped = true;
+                    return true;
+                }
+                deps.report.push(format!(
+                    "   ⚠️  Could not close PR (HTTP {}) — PR remains open",
+                    closed.status
+                ));
+            }
+        }
         context::note_failure(
             deps,
             c,

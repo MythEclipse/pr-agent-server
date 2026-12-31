@@ -17,6 +17,7 @@ use crate::worker::deps::WorkerDeps;
 use crate::worker::pr::autofix;
 use crate::worker::pr::bump_guard;
 use crate::worker::pr::ci;
+use crate::worker::pr::close;
 use crate::worker::pr::context::{self, AI_FIX_BUDGET_CEILING, AI_FIX_ENABLED, AI_FIX_RETRY_CEILING, NO_CODE_REVIEW};
 use crate::worker::pr::fix_loop;
 use crate::worker::pr::lockfix;
@@ -130,6 +131,46 @@ fn trigger_result_number(r: &review::TriggerResult) -> u16 {
 
 fn context_review_status_ok(r: &review::TriggerResult) -> bool {
     matches!(r, review::TriggerResult::Status(s) if (200..300).contains(s))
+}
+
+// ── STEP A3 — empty-diff PR close ─────────────────────────────────────────
+
+/** True when the PR's turn is over. Closes a PR with no diff against its base. */
+pub async fn step_noop_pr(deps: &WorkerDeps, c: &mut context::Ctx, review: &str) -> bool {
+    if !review.to_lowercase().contains("no reviewable code changes found") {
+        return false;
+    }
+    let Some(pr) = context::refetch_head(deps, c).await else {
+        return false;
+    };
+    let empty = pr.get("changed_files").and_then(|v| v.as_i64()) == Some(0)
+        || (pr.get("additions").and_then(|v| v.as_i64()) == Some(0)
+            && pr.get("deletions").and_then(|v| v.as_i64()) == Some(0));
+    if !empty {
+        return false;
+    }
+    deps.report.push(format!(
+        "   ⛔ Empty PR #{}: no changed files against base — nothing to review or repair",
+        c.pr_num
+    ));
+    if deps.dry {
+        deps.report
+            .push(format!("   🧪 dry run: would close #{} (empty diff)", c.pr_num));
+        c.out.skipped = true;
+        return true;
+    }
+    let closed = close::close_empty_pr(deps.api.as_ref(), &c.token, &c.repo, c.pr_num).await;
+    if (200..300).contains(&closed.status) {
+        deps.report.push(format!("   ✅ Closed #{} (empty diff)", c.pr_num));
+        c.closed = true;
+        c.out.skipped = true;
+    } else {
+        deps.report.push(format!(
+            "   ⚠️  Could not close PR (HTTP {}) — PR remains open",
+            closed.status
+        ));
+    }
+    true
 }
 
 // ── STEP A2 — lockfile pre-fix for trivial PRs (1953-1986) ─────────────────

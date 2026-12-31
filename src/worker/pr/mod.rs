@@ -13,6 +13,7 @@ pub mod autofix;
 pub mod bump_guard;
 pub mod ci;
 pub mod ci_evidence;
+pub mod close;
 pub mod commit_status;
 pub mod context;
 pub mod fix_loop;
