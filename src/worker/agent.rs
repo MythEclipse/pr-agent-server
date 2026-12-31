@@ -1,15 +1,17 @@
 use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::JoinHandle;
 
 use super::proc::{ProcResult, SpawnOptions, spawn_sync_compat};
 
@@ -37,6 +39,11 @@ pub const DEFAULT_AGENT_CONCURRENCY: usize = DEFAULT_HERMES_CONCURRENCY;
 pub const SNIPPET_TAIL: usize = 400;
 pub const TOOL_NAME: &str = "terminal,file";
 const DETAIL_HEAD: usize = 300;
+
+/// How often the events tailer re-reads the driver's JSONL trace file.
+pub const TAIL_INTERVAL_MS: u64 = 400;
+/// Hard ceiling on how much of the events file the tailer will read.
+pub const MAX_EVENTS_BYTES: u64 = 8_388_608;
 
 pub const HERMES_TOOLSETS: [&str; 2] = ["terminal", "file"];
 
@@ -155,6 +162,269 @@ pub trait AgentTraceSink: Send + Sync {
     fn finish(&self, run_id: i64, finish: TraceFinish) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
+/// Live counters the events tailer folds out of the driver's JSONL trace, so
+/// `TraceFinish` carries real numbers instead of zeros.
+#[derive(Debug, Clone, Default)]
+struct TraceAccumulator {
+    turns_used: i32,
+    tool_calls_count: i32,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+    total_tokens: i64,
+    served_model: Option<String>,
+    last_seq: i64,
+    final_response: Option<String>,
+    error: Option<String>,
+    tool_starts: i32,
+}
+
+impl TraceAccumulator {
+    fn merge(&mut self, event: &Value) {
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let turns = int_field(event, "turns_used").or_else(|| int_field(event, "apiCalls"));
+        if let Some(turns) = turns {
+            self.turns_used = self.turns_used.max(turns as i32);
+        }
+        if let Some(count) = int_field(event, "tool_calls_count") {
+            self.tool_calls_count = self.tool_calls_count.max(count as i32);
+        }
+        if kind == "tool" && event.get("phase").and_then(Value::as_str) == Some("start") {
+            self.tool_starts += 1;
+            self.tool_calls_count = self.tool_calls_count.max(self.tool_starts);
+        }
+        if let Some(tokens) = int_field(event, "prompt_tokens") {
+            self.prompt_tokens = self.prompt_tokens.max(tokens);
+        }
+        if let Some(tokens) = int_field(event, "completion_tokens") {
+            self.completion_tokens = self.completion_tokens.max(tokens);
+        }
+        if let Some(tokens) = int_field(event, "total_tokens") {
+            self.total_tokens = self.total_tokens.max(tokens);
+        }
+        if let Some(model) = event.get("served_model").and_then(Value::as_str)
+            && !model.is_empty()
+        {
+            self.served_model = Some(model.to_string());
+        }
+        if kind == "final" {
+            if let Some(text) = event.get("final_response").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                self.final_response = Some(text.to_string());
+            }
+            if let Some(err) = event.get("error").and_then(Value::as_str)
+                && !err.is_empty()
+            {
+                self.error = Some(err.to_string());
+            }
+        }
+    }
+
+    fn progress(&self) -> TraceProgress {
+        TraceProgress {
+            turns_used: self.turns_used,
+            tool_calls_count: self.tool_calls_count,
+            served_model: self.served_model.clone(),
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+            total_tokens: self.total_tokens,
+        }
+    }
+
+    fn finish(
+        &self,
+        status: &str,
+        error: Option<String>,
+        final_response: Option<String>,
+        requested_model: &str,
+        result_api_calls: i32,
+    ) -> TraceFinish {
+        let turns_used = if result_api_calls > 0 {
+            result_api_calls
+        } else {
+            self.turns_used
+        };
+        let total_tokens = if self.total_tokens > 0 {
+            self.total_tokens
+        } else {
+            self.prompt_tokens + self.completion_tokens
+        };
+        TraceFinish {
+            status: status.to_string(),
+            turns_used,
+            tool_calls_count: self.tool_calls_count,
+            served_model: self.served_model.clone().or_else(|| Some(requested_model.to_string())),
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+            total_tokens,
+            final_response: final_response.or_else(|| self.final_response.clone()),
+            error: error.or_else(|| self.error.clone()),
+        }
+    }
+}
+
+fn int_field(event: &Value, key: &str) -> Option<i64> {
+    event.get(key).and_then(Value::as_i64)
+}
+
+/// Background reader of the driver's events file. Stopped before the run is
+/// finished so every recorded step is already in the sink.
+struct EventsTailer {
+    stop: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+    handle: JoinHandle<()>,
+}
+
+impl EventsTailer {
+    async fn shutdown(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.wake.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.handle).await;
+    }
+}
+
+async fn stop_tailer(tailer: &mut Option<EventsTailer>) {
+    if let Some(tailer) = tailer.take() {
+        tailer.shutdown().await;
+    }
+}
+
+/// Parse one JSONL event line into a trace step, or `None` for lines that only
+/// update counters (progress/final) or are malformed.
+fn step_from_event(event: &Value) -> Option<TraceStep> {
+    let kind = event.get("type").and_then(Value::as_str)?;
+    let seq = int_field(event, "seq")? as i32;
+    let turn = int_field(event, "turn").unwrap_or(0) as i32;
+    let text = |key: &str| {
+        event
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+    };
+    match kind {
+        "tool" => {
+            let phase = event.get("phase").and_then(Value::as_str).unwrap_or("result");
+            let command = text("command");
+            let tool_name = text("tool_name");
+            let tool_call_id = text("tool_call_id");
+            let is_start = phase == "start";
+            Some(TraceStep {
+                seq,
+                turn,
+                step_type: "tool".to_string(),
+                tool_call_id,
+                tool_name,
+                command,
+                content: if is_start { None } else { text("content") },
+                exit_code: int_field(event, "exit_code").map(|v| v as i32),
+                timed_out: event.get("timed_out").and_then(Value::as_bool).unwrap_or(false),
+                truncated_bytes: int_field(event, "truncated_bytes").unwrap_or(0) as i32,
+                duration_ms: if is_start {
+                    None
+                } else {
+                    int_field(event, "duration_ms").map(|v| v as i32)
+                },
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+        }
+        "assistant" => Some(TraceStep {
+            seq,
+            turn,
+            step_type: "assistant".to_string(),
+            tool_call_id: None,
+            tool_name: None,
+            command: None,
+            content: text("content"),
+            exit_code: None,
+            timed_out: false,
+            truncated_bytes: 0,
+            duration_ms: None,
+            prompt_tokens: int_field(event, "prompt_tokens").map(|v| v as i32),
+            completion_tokens: int_field(event, "completion_tokens").map(|v| v as i32),
+        }),
+        _ => None,
+    }
+}
+
+fn spawn_events_tailer(
+    events_path: PathBuf,
+    run_id: i64,
+    trace: Arc<dyn AgentTraceSink>,
+    accumulator: Arc<Mutex<TraceAccumulator>>,
+) -> EventsTailer {
+    let stop = Arc::new(AtomicBool::new(false));
+    let wake = Arc::new(Notify::new());
+    let stop_c = stop.clone();
+    let wake_c = wake.clone();
+    let handle = tokio::spawn(async move {
+        let mut offset: u64 = 0;
+        let mut pending = String::new();
+        loop {
+            if let Ok(meta) = tokio::fs::metadata(&events_path).await {
+                let len = meta.len().min(MAX_EVENTS_BYTES);
+                if len > offset {
+                    let start = offset;
+                    let path = events_path.clone();
+                    let read = tokio::task::spawn_blocking(move || read_from(&path, start, len)).await;
+                    if let Ok(Some((chunk, read_bytes))) = read {
+                        offset += read_bytes;
+                        pending.push_str(&chunk);
+                        let mut lines: Vec<String> = Vec::new();
+                        while let Some(idx) = pending.find('\n') {
+                            let line: String = pending.drain(..=idx).collect();
+                            lines.push(line.trim().to_string());
+                        }
+                        for line in lines {
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                                continue;
+                            };
+                            let seq = int_field(&event, "seq").unwrap_or(0);
+                            let step = step_from_event(&event);
+                            let progress = {
+                                let mut acc = match accumulator.lock() {
+                                    Ok(acc) => acc,
+                                    Err(_) => continue,
+                                };
+                                if seq <= acc.last_seq {
+                                    continue;
+                                }
+                                acc.last_seq = seq;
+                                acc.merge(&event);
+                                (event.get("type").and_then(Value::as_str) == Some("progress")).then(|| acc.progress())
+                            };
+                            if let Some(step) = step {
+                                let _ = trace.record_step(run_id, step).await;
+                            }
+                            if let Some(progress) = progress {
+                                let _ = trace.update_progress(run_id, progress).await;
+                            }
+                        }
+                    }
+                }
+            }
+            if stop_c.load(Ordering::Relaxed) {
+                break;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(TAIL_INTERVAL_MS), wake_c.notified()).await;
+        }
+    });
+    EventsTailer { stop, wake, handle }
+}
+
+fn read_from(path: &Path, start: u64, end: u64) -> Option<(String, u64)> {
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((end - start) as usize);
+    file.take(end - start).read_to_end(&mut buf).ok()?;
+    let read = buf.len() as u64;
+    Some((String::from_utf8_lossy(&buf).to_string(), read))
+}
+
 #[derive(Debug, Clone)]
 pub struct PostResult {
     pub ok: bool,
@@ -214,7 +484,10 @@ pub struct AgentClient {
 
 impl Default for AgentClient {
     fn default() -> Self {
-        Self::new(AgentClientOptions::default())
+        Self::new(AgentClientOptions {
+            trace: super::deps::default_trace_sink(),
+            ..Default::default()
+        })
     }
 }
 
@@ -370,18 +643,10 @@ impl AgentClient {
             None => None,
         };
 
+        let accumulator = Arc::new(Mutex::new(TraceAccumulator::default()));
         let finish_err = |status: &str, msg: String, turns_used: i32| {
-            let trace_finish = TraceFinish {
-                status: status.to_string(),
-                turns_used,
-                tool_calls_count: 0,
-                served_model: Some(self.model.clone()),
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                total_tokens: 0,
-                final_response: None,
-                error: Some(msg.clone()),
-            };
+            let acc = accumulator.lock().map(|a| a.clone()).unwrap_or_default();
+            let trace_finish = acc.finish(status, Some(msg.clone()), None, &self.model, turns_used);
             (AgentPostResult::err(msg), trace_finish)
         };
 
@@ -452,6 +717,7 @@ impl AgentClient {
             .unwrap_or_else(|| PathBuf::from("."));
         let spec_path = scratch.join(format!("{stem}.spec.json"));
         let result_path = scratch.join(format!("{stem}.result.json"));
+        let events_path = scratch.join(format!("{stem}.events.jsonl"));
         let hermes_home = scratch.join(format!("{stem}.hermes"));
 
         // The driver is embedded in the binary; stage it beside the run so the
@@ -469,7 +735,12 @@ impl AgentClient {
             }
         };
         let cleanup_paths = {
-            let mut paths = vec![spec_path.clone(), result_path.clone(), hermes_home.clone()];
+            let mut paths = vec![
+                spec_path.clone(),
+                result_path.clone(),
+                events_path.clone(),
+                hermes_home.clone(),
+            ];
             if self.driver.is_none() {
                 paths.push(PathBuf::from(&driver_path));
             }
@@ -484,6 +755,7 @@ impl AgentClient {
             "model": self.model,
             "baseUrl": self.base_url,
             "resultFile": result_path.to_string_lossy(),
+            "eventsFile": events_path.to_string_lossy(),
             "toolsets": HERMES_TOOLSETS,
             "installRoot": root,
         });
@@ -520,6 +792,15 @@ impl AgentClient {
             env: Some(env),
         };
         let spawner = self.spawn.clone();
+        let mut tailer = match (&self.trace, run_id) {
+            (Some(trace), Some(run_id)) => Some(spawn_events_tailer(
+                events_path.clone(),
+                run_id,
+                trace.clone(),
+                accumulator.clone(),
+            )),
+            _ => None,
+        };
         let spawn_outcome = tokio::task::spawn_blocking(move || match spawner {
             Some(spawn) => Ok(spawn(&argv, &spawn_options)),
             None => spawn_sync_compat(&argv, &spawn_options),
@@ -528,12 +809,14 @@ impl AgentClient {
         let result = match spawn_outcome {
             Ok(Ok(result)) => result,
             Ok(Err(err)) => {
+                stop_tailer(&mut tailer).await;
                 cleanup(&cleanup_paths);
                 let (res, tf) = finish_err("failed", format!("[INFRA] failed to launch {python}: {err}"), 0);
                 self.trace_finish(run_id, tf).await;
                 return res;
             }
             Err(err) => {
+                stop_tailer(&mut tailer).await;
                 cleanup(&cleanup_paths);
                 let (res, tf) = finish_err("failed", format!("[INFRA] failed to join {python} task: {err}"), 0);
                 self.trace_finish(run_id, tf).await;
@@ -543,6 +826,7 @@ impl AgentClient {
 
         let output = format!("{}{}", result.stdout, result.stderr).trim().to_string();
         if result.exited_due_to_timeout {
+            stop_tailer(&mut tailer).await;
             cleanup(&cleanup_paths);
             let (res, tf) = finish_err(
                 "timed_out",
@@ -554,6 +838,7 @@ impl AgentClient {
         }
 
         let driver_result = read_result(&result_path);
+        stop_tailer(&mut tailer).await;
         cleanup(&cleanup_paths);
 
         let Some(driver_result) = driver_result else {
@@ -686,20 +971,16 @@ impl AgentClient {
         } else {
             said.to_string()
         };
-        self.trace_finish(
-            run_id,
-            TraceFinish {
-                status: "success".to_string(),
+        self.trace_finish(run_id, {
+            let acc = accumulator.lock().map(|a| a.clone()).unwrap_or_default();
+            acc.finish(
+                "success",
+                None,
+                if said.is_empty() { None } else { Some(said.to_string()) },
+                &self.model,
                 turns_used,
-                tool_calls_count: 0,
-                served_model: Some(self.model.clone()),
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                total_tokens: 0,
-                final_response: if said.is_empty() { None } else { Some(said.to_string()) },
-                error: None,
-            },
-        )
+            )
+        })
         .await;
         AgentPostResult {
             ok: true,

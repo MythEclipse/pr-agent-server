@@ -323,6 +323,117 @@ async fn agent_client_emits_budget_exhausted_on_max_iterations(_app: Application
 }
 
 #[laravel::test]
+async fn agent_client_tails_events_file_into_steps_and_counters(_app: Application) {
+    let sink = Arc::new(RecordingSink::default());
+    let client = AgentClient::new(AgentClientOptions {
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
+        api_key: Some("k".to_string()),
+        is_root: Some(Arc::new(|| false)),
+        trace: Some(sink.clone()),
+        spawn: Some(Arc::new(|argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            let result_file = spec["resultFile"].as_str().unwrap();
+            let events_file = spec["eventsFile"].as_str().unwrap();
+            let events = [
+                json!({"t": 1, "seq": 1, "turn": 1, "type": "progress", "turns_used": 1, "tool_calls_count": 0, "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "served_model": "served-model"}),
+                json!({"t": 2, "seq": 2, "turn": 1, "type": "tool", "phase": "start", "tool_call_id": "c1", "tool_name": "terminal", "command": "ls"}),
+                json!({"t": 3, "seq": 3, "turn": 1, "type": "tool", "phase": "result", "tool_call_id": "c1", "tool_name": "terminal", "command": "ls", "content": "ok", "exit_code": 0, "timed_out": false, "truncated_bytes": 0, "duration_ms": 42}),
+                json!({"t": 4, "seq": 4, "turn": 2, "type": "assistant", "content": "Done"}),
+                json!({"t": 5, "seq": 5, "turn": 2, "type": "final", "ok": true, "completed": true, "apiCalls": 2}),
+            ];
+            let body: String = events.iter().map(|e| format!("{e}\n")).collect();
+            let _ = std::fs::write(events_file, body);
+            let _ = std::fs::write(
+                result_file,
+                json!({"ok": true, "completed": true, "apiCalls": 2, "finalResponse": "Done"}).to_string(),
+            );
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
+        })),
+        ..Default::default()
+    });
+
+    let res = client.post("trace test", PostOptions::default()).await;
+    assert!(res.ok, "unexpected error: {}", res.snippet);
+
+    let steps = sink.steps.lock().unwrap();
+    assert_eq!(steps.len(), 3, "expected tool start, tool result and assistant steps");
+    assert_eq!(steps[0].step_type, "tool");
+    assert_eq!(steps[0].command.as_deref(), Some("ls"));
+    assert_eq!(steps[1].exit_code, Some(0));
+    assert_eq!(steps[1].duration_ms, Some(42));
+    assert_eq!(steps[2].step_type, "assistant");
+    assert_eq!(steps[2].content.as_deref(), Some("Done"));
+
+    let progress = sink.progress.lock().unwrap();
+    assert!(!progress.is_empty());
+    assert_eq!(progress.last().unwrap().served_model.as_deref(), Some("served-model"));
+
+    let finishes = sink.finishes.lock().unwrap();
+    assert_eq!(finishes.len(), 1);
+    assert_eq!(finishes[0].turns_used, 2);
+    assert_eq!(finishes[0].tool_calls_count, 1);
+    assert_eq!(finishes[0].prompt_tokens, 10);
+    assert_eq!(finishes[0].completion_tokens, 5);
+    assert_eq!(finishes[0].total_tokens, 15);
+    assert_eq!(finishes[0].served_model.as_deref(), Some("served-model"));
+}
+
+#[laravel::test]
+async fn agent_client_flushes_steps_before_finishing_timed_out_run(_app: Application) {
+    let sink = Arc::new(RecordingSink::default());
+    let client = AgentClient::new(AgentClientOptions {
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
+        api_key: Some("k".to_string()),
+        timeout_sec: Some(5),
+        is_root: Some(Arc::new(|| false)),
+        trace: Some(sink.clone()),
+        spawn: Some(Arc::new(|argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            let events_file = spec["eventsFile"].as_str().unwrap();
+            let body = [
+                json!({"t": 1, "seq": 1, "turn": 1, "type": "tool", "phase": "result", "tool_call_id": "c1", "tool_name": "terminal", "command": "sleep 999", "content": "", "exit_code": 124, "timed_out": true, "truncated_bytes": 0, "duration_ms": 5000}),
+                json!({"t": 2, "seq": 2, "turn": 1, "type": "progress", "turns_used": 1, "tool_calls_count": 1, "prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48}),
+            ]
+            .iter()
+            .map(|e| format!("{e}\n"))
+            .collect::<String>();
+            let _ = std::fs::write(events_file, body);
+            ProcResult {
+                code: 124,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: true,
+            }
+        })),
+        ..Default::default()
+    });
+
+    let res = client.post("timeout trace", PostOptions::default()).await;
+    assert!(!res.ok);
+
+    let steps = sink.steps.lock().unwrap();
+    assert_eq!(steps.len(), 1, "tool step must be recorded before the run finishes");
+    assert!(steps[0].timed_out);
+    assert_eq!(steps[0].exit_code, Some(124));
+
+    let finishes = sink.finishes.lock().unwrap();
+    assert_eq!(finishes.len(), 1);
+    assert_eq!(finishes[0].status, "timed_out");
+    assert_eq!(finishes[0].tool_calls_count, 1);
+    assert_eq!(finishes[0].turns_used, 1);
+    assert_eq!(finishes[0].total_tokens, 48);
+}
+
+#[laravel::test]
 async fn agent_client_emits_timed_out_when_driver_times_out(_app: Application) {
     let sink = Arc::new(RecordingSink::default());
     let client = AgentClient::new(AgentClientOptions {

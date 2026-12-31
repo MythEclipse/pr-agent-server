@@ -24,9 +24,11 @@ exit code cannot carry this contract.
 THE CONTRACT WITH THE CALLER (`hermes-agent.ts`)
 ------------------------------------------------
 argv:  driver.py <spec.json>
-spec:  {workdir, prompt, maxTurns, model, baseUrl, resultFile, toolsets}
+spec:  {workdir, prompt, maxTurns, model, baseUrl, resultFile, eventsFile, toolsets}
 env:   PR_AGENT_HERMES_API_KEY (never argv, never the spec file)
 out:   the JSON result at `resultFile`, always, even on failure.
+live:  append-only JSONL at `eventsFile` (tool/assistant/progress/final) so the
+       worker can tail the run into the /agent dashboard while it is active.
 
 Exit status is 0 whenever the driver could write its result — the caller reads
 the result, not the status. A non-zero exit means the driver itself broke
@@ -42,8 +44,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import threading
+import time
 import traceback
+
+_CRED_RE = re.compile(r"(?i)(https?://)[^/@\s]+@")
+_MAX_ASSISTANT_EVENTS = 24
+
+
+def _redact(text: object) -> str:
+    return _CRED_RE.sub(r"\1[REDACTED]@", str(text))
 
 
 def _write(path: str, payload: dict) -> None:
@@ -51,6 +63,163 @@ def _write(path: str, payload: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
     os.replace(tmp, path)
+
+
+class EventLog:
+    """Append-only JSONL sink for the live /agent trace. Never raises."""
+
+    def __init__(self, path: str | None) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._seq = 0
+        self._turn = 0
+        self._tool_calls = 0
+        self._tools: dict[str, dict] = {}
+        self._assistant_events = 0
+        self._agent: object | None = None
+
+    def attach(self, agent: object) -> None:
+        self._agent = agent
+
+    def _counters(self) -> dict[str, object]:
+        agent = self._agent
+        prompt = _int_attr(agent, "session_prompt_tokens")
+        completion = _int_attr(agent, "session_completion_tokens")
+        total = _int_attr(agent, "session_total_tokens") or (prompt + completion)
+        turns = _int_attr(agent, "session_api_calls") or self._turn
+        served = getattr(agent, "last_served_model", None) or getattr(agent, "model", None)
+        return {
+            "turns_used": turns,
+            "tool_calls_count": self._tool_calls,
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+            "served_model": str(served) if served else None,
+        }
+
+    def emit(self, event_type: str, **fields: object) -> None:
+        if not self._path:
+            return
+        with self._lock:
+            self._seq += 1
+            payload = {"t": int(time.time() * 1000), "seq": self._seq, "turn": self._turn, "type": event_type}
+            for key, value in fields.items():
+                if key in ("command", "content", "error", "final_response") and isinstance(value, str):
+                    value = _redact(value)
+                payload[key] = value
+            line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            try:
+                with open(self._path, "a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            except OSError:
+                pass
+
+    def on_step(self, api_call_count: object, *_args: object, **_kwargs: object) -> None:
+        try:
+            with self._state_lock:
+                self._turn = int(api_call_count or 0)
+                counters = self._counters()
+            self.emit("progress", **counters)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_tool_progress(self, event_type: object, tool_name: object = None, preview: object = None,
+                         display_args: object = None, **kwargs: object) -> None:
+        try:
+            call_id = str(kwargs.get("tool_call_id") or "")
+            if event_type == "tool.started":
+                command = _tool_command(tool_name, display_args, preview)
+                if call_id:
+                    self._tools[call_id] = {"command": command, "turn": self._turn}
+                self._tool_calls += 1
+                self.emit(
+                    "tool",
+                    phase="start",
+                    tool_call_id=call_id or None,
+                    tool_name=str(tool_name or ""),
+                    command=command,
+                    turn=self._turn,
+                )
+            elif event_type == "tool.completed":
+                known = self._tools.pop(call_id, {})
+                raw = kwargs.get("result")
+                text, exit_code, timed_out = _tool_result(raw, kwargs.get("is_error"))
+                duration = kwargs.get("duration")
+                self.emit(
+                    "tool",
+                    phase="result",
+                    tool_call_id=call_id or None,
+                    tool_name=str(tool_name or ""),
+                    command=known.get("command"),
+                    turn=known.get("turn", self._turn),
+                    content=text,
+                    exit_code=exit_code,
+                    timed_out=timed_out,
+                    truncated_bytes=0,
+                    duration_ms=int(float(duration) * 1000) if isinstance(duration, (int, float)) else None,
+                )
+        except Exception:  # noqa: BLE001 - a broken trace must never break the turn
+            pass
+
+    def on_interim(self, text: object, *_args: object, **_kwargs: object) -> None:
+        try:
+            if self._assistant_events >= _MAX_ASSISTANT_EVENTS or not isinstance(text, str) or not text.strip():
+                return
+            self._assistant_events += 1
+            self.emit("assistant", content=text, prompt_tokens=None, completion_tokens=None, turn=self._turn)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _tool_command(tool_name: object, display_args: object, preview: object) -> str | None:
+    if isinstance(display_args, dict):
+        for key in ("command", "code", "path", "query", "pattern", "url", "prompt", "name"):
+            value = display_args.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    if isinstance(preview, str) and preview.strip():
+        return preview
+    return None
+
+
+def _tool_result(raw: object, is_error: object) -> tuple[str, int | None, bool]:
+    text = raw if isinstance(raw, str) else ("" if raw is None else str(raw))
+    exit_code: int | None = None
+    timed_out = False
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        code = parsed.get("exit_code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            exit_code = code
+            timed_out = code == 124
+        output = parsed.get("output")
+        error = parsed.get("error")
+        if isinstance(output, str):
+            text = output
+        elif isinstance(error, str) and error:
+            text = error
+        if isinstance(error, str) and error and isinstance(output, str) and output:
+            text = f"{output}\n{error}"
+    if exit_code is None and isinstance(is_error, bool) and is_error:
+        exit_code = 1
+    return text, exit_code, timed_out
+
+
+def _int_attr(obj: object, name: str) -> int:
+    try:
+        value = getattr(obj, name, 0)
+    except Exception:  # noqa: BLE001
+        return 0
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _int_field(payload: dict, key: str, fallback: int) -> int:
+    value = payload.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else fallback
 
 
 def main() -> int:
@@ -68,9 +237,11 @@ def main() -> int:
 
     result_file = spec["resultFile"]
     workdir = spec["workdir"]
+    events = EventLog(spec.get("eventsFile"))
 
     api_key = os.environ.pop("PR_AGENT_HERMES_API_KEY", "")
     if not api_key:
+        events.emit("final", ok=False, completed=False, final_response="", error="no PR_AGENT_HERMES_API_KEY in the environment", turn_exit_reason=None, apiCalls=0)
         _write(result_file, {"ok": False, "error": "no PR_AGENT_HERMES_API_KEY in the environment"})
         return 0
 
@@ -112,18 +283,47 @@ def main() -> int:
             quiet_mode=True,
             tool_progress_mode="off",
             verbose_logging=False,
+            # Live trace only: the callbacks fire regardless of the console gating above.
+            tool_progress_callback=events.on_tool_progress,
+            step_callback=events.on_step,
+            interim_assistant_callback=events.on_interim,
         )
+        events.attach(agent)
         result = agent.run_conversation(spec["prompt"], system_message=spec.get("systemMessage"))
     except Exception as exc:  # noqa: BLE001 - a crashed turn is a failed run, not a crash
+        message = f"{type(exc).__name__}: {exc}"
+        events.emit("final", ok=False, completed=False, final_response="", error=message, turn_exit_reason=None, apiCalls=0)
         _write(
             result_file,
             {
                 "ok": False,
-                "error": f"{type(exc).__name__}: {exc}",
+                "error": message,
                 "traceback": traceback.format_exc()[-2000:],
             },
         )
         return 0
+
+    final_response = result.get("final_response") or ""
+    error = result.get("error")
+    api_calls = result.get("api_calls")
+    events.emit(
+        "progress",
+        turns_used=_int_field(result, "api_calls", events._turn),
+        tool_calls_count=events._tool_calls,
+        prompt_tokens=_int_field(result, "prompt_tokens", _int_attr(agent, "session_prompt_tokens")),
+        completion_tokens=_int_field(result, "completion_tokens", _int_attr(agent, "session_completion_tokens")),
+        total_tokens=_int_field(result, "total_tokens", _int_attr(agent, "session_total_tokens")),
+        served_model=result.get("served_model") or getattr(agent, "last_served_model", None) or spec.get("model"),
+    )
+    events.emit(
+        "final",
+        ok=True,
+        completed=bool(result.get("completed")),
+        final_response=final_response,
+        error=error,
+        turn_exit_reason=result.get("turn_exit_reason"),
+        apiCalls=api_calls,
+    )
 
     # Only the fields the worker reads. `messages` is the whole transcript and
     # would be megabytes of noise in the report.
@@ -135,12 +335,12 @@ def main() -> int:
             "failed": bool(result.get("failed")),
             "partial": bool(result.get("partial")),
             "interrupted": bool(result.get("interrupted")),
-            "apiCalls": result.get("api_calls"),
-            "error": result.get("error"),
+            "apiCalls": api_calls,
+            "error": error,
             "failureReason": result.get("failure_reason"),
             "failureRetryable": result.get("failure_retryable"),
             "turnExitReason": result.get("turn_exit_reason"),
-            "finalResponse": result.get("final_response") or "",
+            "finalResponse": final_response,
         },
     )
     return 0
