@@ -29,7 +29,7 @@ use crate::worker::pr::context::{self, ctime, head_ci_cached, notify_skip_once};
 use crate::worker::pr::gates::{resolve_conflict, step_merge, step_safety_and_ci};
 use crate::worker::pr::safety;
 use crate::worker::pr::scan;
-use crate::worker::pr::steps::{step_ai_fix, step_bump_guard, step_pin_guard, step_review};
+use crate::worker::pr::steps::{step_ai_fix, step_bump_guard, step_noop_pr, step_pin_guard, step_review};
 use crate::worker::report::Report;
 use crate::worker::state::{self, already_fixed};
 
@@ -227,6 +227,9 @@ pub async fn process_pr(deps: &WorkerDeps, open: &scan::OpenPr) -> PrResult {
         return c.out;
     }
     let mut review_str = review.unwrap();
+    if step_noop_pr(deps, &mut c, &review_str).await {
+        return c.out;
+    }
 
     let mut already = already_fixed(&mut c.fix_state, &c.repo, &c.pr_num.to_string(), &c.head_sha);
     if dependabot_status.state == "red" {

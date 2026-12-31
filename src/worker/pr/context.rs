@@ -39,6 +39,9 @@ pub const AI_FIX_BUDGET_CEILING: i64 = 3;
 /** How many conflict-resolution runs at ONE head SHA may end WITHOUT pushing a commit before the resolver stops spending the agent and escalates. */
 pub const CONFLICT_ATTEMPT_CEILING: i64 = 2;
 
+/** How many five-minute ticks an unresolvable safety-gate block may survive at one head SHA before the worker closes the PR (~1 hour). */
+pub const SAFETY_GATE_CLOSE_ATTEMPTS: i64 = 12;
+
 /** Python line 1866, `pr.get("title", "untitled")[:60]`. */
 const TITLE_CAP: usize = 60;
 /** Python line 2051, the `86400` in the dependabot age arithmetic. */

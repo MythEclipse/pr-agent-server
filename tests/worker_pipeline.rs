@@ -66,6 +66,8 @@ const BLOCKED_REVIEW: &str = "## PR Reviewer Guide 🔍\n⏱️ Estimated effort
 
 const NO_CODE_MARKER_BODY: &str = "## PR Code Suggestions\nNo code suggestions found (dependency/lockfile-only bump).";
 
+const NOOP_REVIEW: &str = "## PR Reviewer Guide 🔍\n\nNo reviewable code changes found.";
+
 const LOCKFILE_BUMP_TITLE: &str = "chore(deps): bump axios from 1.6.0 to 1.7.0";
 
 fn red_for_fix() -> Vec<Value> {
@@ -1065,6 +1067,144 @@ async fn run_empty_queue_silent(stage: &Stage, agent: &Arc<AgentClient>) -> Scen
     ok_if(lines.is_empty(), "empty queue silent".to_string())
 }
 
+fn blocked_review_state(attempts: i64) -> Value {
+    json!({ REPO: { "7": {
+        "sha": HEAD,
+        "attempt_sha": HEAD,
+        "attempts": attempts,
+        "repair_sha": HEAD,
+        "repair_runs": 3,
+        "repair_after": now_secs() as i64 + 1800,
+    } } })
+}
+
+fn close_comment(calls: &[common::StubRequest]) -> String {
+    let comment = comments_posted(calls);
+    let body: Value = serde_json::from_str(&comment.first().map(|c| c.body.as_str()).unwrap_or("")).unwrap_or_default();
+    body["body"].as_str().unwrap_or("").to_string()
+}
+
+async fn run_empty_diff_closed_without_repair(stage: &Stage, agent: &Arc<AgentClient>) -> ScenarioResult {
+    let mut cfg = stub_cfg(
+        vec![make_pr(&[])],
+        vec![review_comment(NOOP_REVIEW, HEAD)],
+        vec![agent_reply(true, "unexpected repair")],
+        false,
+        false,
+    );
+    cfg.pull_reply = Some(json!({
+        "status": 200,
+        "data": make_pr(&[
+            ("changed_files", json!(0)),
+            ("additions", json!(0)),
+            ("deletions", json!(0)),
+        ]),
+    }));
+    let stub = build_stub(cfg);
+    let deps = harness_for(stage, &stub, agent, false, false);
+    let (out, lines) = run_pr(&deps, &stub, make_pr(&[])).await;
+    ok_if(
+        out.skipped && !out.merged && !out.triggered && !out.fixed,
+        "empty diff disposition",
+    )?;
+    eq(&closes(&stub.requests()).len(), &1, "empty diff close")?;
+    eq(&comments_posted(&stub.requests()).len(), &1, "empty diff comment")?;
+    contains(
+        &close_comment(&stub.requests()),
+        "**no reviewable code changes**",
+        "empty diff comment body",
+    )?;
+    lines_contain(
+        &lines,
+        "⛔ Empty PR #7: no changed files against base",
+        "empty diff reason",
+    )?;
+    lines_contain(&lines, "✅ Closed #7 (empty diff)", "empty diff close line")?;
+    lines_not_contain(&lines, "starting a repair", "no AI repair")?;
+    lines_not_contain(&lines, "Review found blockers", "no review blocker repair")?;
+    Ok(())
+}
+
+async fn run_safety_gate_closed_at_ceiling(stage: &Stage, agent: &Arc<AgentClient>) -> ScenarioResult {
+    let pr = make_pr(&[("user", json!({ "login": "acme" }))]);
+    let stub = build_stub(stub_cfg(
+        vec![pr.clone()],
+        vec![review_comment(BLOCKED_REVIEW, HEAD)],
+        vec![],
+        false,
+        false,
+    ));
+    let deps = harness_for(stage, &stub, agent, false, false);
+    let state = blocked_review_state(context::SAFETY_GATE_CLOSE_ATTEMPTS);
+    fs::write(&stage.fix_state_file, serde_json::to_string(&state).unwrap()).map_err(|e| e.to_string())?;
+    let (out, lines) = run_pr(&deps, &stub, pr).await;
+    ok_if(
+        out.skipped && !out.merged && !out.triggered && !out.fixed,
+        "safety gate close disposition",
+    )?;
+    eq(&closes(&stub.requests()).len(), &1, "safety gate close")?;
+    eq(&comments_posted(&stub.requests()).len(), &1, "safety gate comment")?;
+    let comment = close_comment(&stub.requests());
+    contains(&comment, "**unresolved review blockers**", "blocked comment body")?;
+    contains(&comment, "scores this head 0/10", "blocked comment score")?;
+    contains(&comment, "🔴 Security concern — blocking", "blocked comment reasons")?;
+    lines_contain(
+        &lines,
+        "✅ Closed #7 (unresolved review blockers)",
+        "safety gate close line",
+    )?;
+    lines_not_contain(&lines, "🔁 safety gate blocked the review", "attempts not bumped")?;
+    eq(
+        &fix_state_of(&deps)[REPO]["7"]["attempts"].as_i64(),
+        &Some(context::SAFETY_GATE_CLOSE_ATTEMPTS),
+        "attempts unchanged",
+    )?;
+    Ok(())
+}
+
+async fn run_safety_gate_below_ceiling_skips(stage: &Stage, agent: &Arc<AgentClient>) -> ScenarioResult {
+    let pr = make_pr(&[("user", json!({ "login": "acme" }))]);
+    let stub = build_stub(stub_cfg(
+        vec![pr.clone()],
+        vec![review_comment(BLOCKED_REVIEW, HEAD)],
+        vec![],
+        false,
+        false,
+    ));
+    let deps = harness_for(stage, &stub, agent, false, false);
+    let state = blocked_review_state(context::SAFETY_GATE_CLOSE_ATTEMPTS - 1);
+    fs::write(&stage.fix_state_file, serde_json::to_string(&state).unwrap()).map_err(|e| e.to_string())?;
+    let (out, lines) = run_pr(&deps, &stub, pr).await;
+    ok_if(
+        out.skipped && !out.merged && !out.triggered && !out.fixed,
+        "below ceiling skip disposition",
+    )?;
+    ok_if(closes(&stub.requests()).is_empty(), "below ceiling no close")?;
+    ok_if(
+        comments_posted(&stub.requests()).is_empty(),
+        "below ceiling no close comment",
+    )?;
+    lines_contain(
+        &lines,
+        "🔴 Merge blocked by review (score: 0/10)",
+        "blocked review line",
+    )?;
+    lines_contain(
+        &lines,
+        &format!(
+            "🔁 safety gate blocked the review (score 0/10) (attempt {} at this SHA — retrying next tick)",
+            context::SAFETY_GATE_CLOSE_ATTEMPTS
+        ),
+        "attempt bumped to ceiling",
+    )?;
+    eq(
+        &fix_state_of(&deps)[REPO]["7"]["attempts"].as_i64(),
+        &Some(context::SAFETY_GATE_CLOSE_ATTEMPTS),
+        "attempts bumped",
+    )?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn worker_pipeline() {
     let _env = EnvGuard::apply();
@@ -1123,6 +1263,18 @@ async fn worker_pipeline() {
         (
             "runtick empty queue",
             Box::pin(run_empty_queue_silent(&stage, &agent_client)),
+        ),
+        (
+            "empty diff closed without repair",
+            Box::pin(run_empty_diff_closed_without_repair(&stage, &agent_client)),
+        ),
+        (
+            "safety gate closed at ceiling",
+            Box::pin(run_safety_gate_closed_at_ceiling(&stage, &agent_client)),
+        ),
+        (
+            "safety gate below ceiling skips",
+            Box::pin(run_safety_gate_below_ceiling_skips(&stage, &agent_client)),
         ),
     ];
 

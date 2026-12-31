@@ -7,8 +7,14 @@ use app::review::markdown::{convert_to_markdown_v2, is_value_no};
 use app::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE};
 use app::review::template::render_template;
 use app::review::token::count_tokens;
+use app::review::tools::agent_review::{
+    build_agent_prompt, cleanup_review_workdir, fresh_review_workdir, patch_filename, render_review_response,
+    stage_patches,
+};
 use app::review::tools::review::large_pr_notice;
 use app::review::yaml::load_yaml;
+use app::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
+use app::worker::proc::ProcResult;
 use laravel::config::Env;
 use serde_json::{Value, json};
 
@@ -326,4 +332,200 @@ fn is_value_no_rejects_real_findings_starting_with_no() {
     assert!(is_value_no("No"));
     assert!(is_value_no("No security concerns identified"));
     assert!(!is_value_no("No, missing auth check on /admin"));
+}
+
+#[test]
+fn agent_patch_staging_writes_every_file_with_safe_names_and_accurate_index() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let files = vec![
+        FilePatchInfo {
+            filename: "src/a.rs".into(),
+            base_file: "line1\nold\n".into(),
+            head_file: "line1\nnew\n".into(),
+            patch: "@@ -1,2 +1,2 @@\n line1\n-old\n+new\n".into(),
+            edit_type: EditType::Modified,
+            num_plus_lines: 1,
+            num_minus_lines: 1,
+        },
+        FilePatchInfo {
+            filename: "src/../../weird name; rm -rf / b.rs".into(),
+            base_file: "first\n".into(),
+            head_file: "first\nsecond\n".into(),
+            patch: "@@ -1,1 +1,2 @@\n first\n+second\n".into(),
+            edit_type: EditType::Modified,
+            num_plus_lines: 1,
+            num_minus_lines: 0,
+        },
+        FilePatchInfo {
+            filename: "src/gone.rs".into(),
+            base_file: "x".into(),
+            head_file: "".into(),
+            patch: "".into(),
+            edit_type: EditType::Deleted,
+            num_plus_lines: 0,
+            num_minus_lines: 1,
+        },
+    ];
+
+    let workdir = fresh_review_workdir("acme", "widget", 42);
+    let name = format!("{}.prompt.txt", workdir.file_name().unwrap().to_string_lossy());
+    let prompt_audit = workdir.parent().unwrap().join(&name);
+    std::fs::write(&prompt_audit, "audit").unwrap();
+
+    let index = stage_patches(&workdir, &files, &cfg).unwrap();
+    assert_eq!(index.len(), 3);
+
+    let diff_dir = workdir.join("diff");
+    let entries: Vec<String> = std::fs::read_dir(&diff_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries.len(), 4, "three patches plus DIFF_INDEX.txt");
+    assert!(entries.contains(&"DIFF_INDEX.txt".to_string()));
+
+    let index_text = std::fs::read_to_string(diff_dir.join("DIFF_INDEX.txt")).unwrap();
+    for (i, file) in files.iter().enumerate() {
+        let patch_name = patch_filename(&file.filename, i);
+        assert!(!patch_name.contains('/'));
+        assert!(!patch_name.contains(".."));
+        assert!(patch_name.ends_with(".patch"));
+        assert!(entries.contains(&patch_name));
+        let expected = format!("{patch_name}\t{}", file.filename);
+        assert!(index_text.lines().any(|line| line == expected));
+        let body = std::fs::read_to_string(diff_dir.join(&patch_name)).unwrap();
+        if file.edit_type == EditType::Deleted {
+            assert!(body.contains(&format!("## File '{}' was deleted", file.filename.trim())));
+        } else {
+            assert!(body.contains(&format!("## File: '{}'", file.filename.trim())));
+        }
+    }
+    let weird = std::fs::read_to_string(diff_dir.join(patch_filename(&files[1].filename, 1))).unwrap();
+    assert!(weird.contains("+second"));
+    let deleted = std::fs::read_to_string(diff_dir.join(patch_filename(&files[2].filename, 2))).unwrap();
+    assert!(deleted.contains("was deleted"));
+
+    cleanup_review_workdir(&workdir, workdir.file_name().unwrap().to_str().unwrap());
+    assert!(!workdir.exists());
+    assert!(!prompt_audit.exists());
+}
+
+#[test]
+fn agent_review_prompt_carries_schema_and_read_all_patch_instructions() {
+    let vars = json!({
+        "title": "feat: x",
+        "branch": "main",
+        "description": "desc",
+        "language": "TypeScript",
+        "diff": "SHOULD NOT APPEAR",
+        "num_pr_files": 2,
+        "num_max_findings": 3,
+        "require_score": true,
+        "require_tests": true,
+        "require_estimate_effort_to_review": true,
+        "require_security_review": true,
+        "require_estimate_contribution_time_cost": false,
+        "require_can_be_split_review": false,
+        "require_todo_scan": false,
+        "question_str": "",
+        "answer_str": "",
+        "extra_instructions": "",
+        "skills_context": "",
+        "repo_context": "",
+        "commit_messages_str": "1. fix",
+        "custom_labels": "",
+        "enable_custom_labels": false,
+        "is_ai_metadata": false,
+        "related_tickets": [],
+        "duplicate_prompt_examples": false,
+        "date": "2026-09-21"
+    });
+    let prompt = build_agent_prompt(vars.as_object().unwrap(), 2).unwrap();
+    assert!(prompt.contains("class PRReview(BaseModel)"));
+    assert!(prompt.contains("key_issues_to_review"));
+    assert!(prompt.contains("security_concerns"));
+    assert!(prompt.contains("Title: feat: x"));
+    assert!(prompt.contains("1. fix"));
+    assert!(!prompt.contains("SHOULD NOT APPEAR"));
+    assert!(prompt.contains("./diff/"));
+    assert!(prompt.contains("DIFF_INDEX.txt"));
+    assert!(prompt.contains("EVERY `.patch` file"));
+    assert!(prompt.contains("in batches if needed"));
+    assert!(prompt.contains("Do NOT modify any files"));
+    assert!(prompt.contains("Do NOT push"));
+    assert!(prompt.contains("Return ONLY the `$PRReview` YAML object"));
+    assert!(prompt.contains("no prose, commentary, or code fences"));
+}
+
+#[test]
+fn render_review_response_parses_yaml_and_rejects_garbage() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let yaml = "```yaml\nreview:\n  score: 89\n  estimated_effort_to_review_[1-5]: 2\n  relevant_tests: |\n    No\n  security_concerns: |\n    No\n  key_issues_to_review: []\n```";
+    let (md, data) = render_review_response(yaml, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 89);
+    assert!(md.contains("## PR Reviewer Guide 🔍"));
+    assert!(render_review_response("still not yaml: [", &cfg).is_none());
+    assert!(render_review_response("foo: bar", &cfg).is_none());
+}
+
+#[tokio::test]
+async fn agent_post_full_preserves_entire_final_response_beyond_snippet_tail() {
+    let long = format!("review:\n  score: 89\n  notes: |\n    {}\n", "x".repeat(1200));
+    let expected = long.clone();
+    let dir = std::env::temp_dir().join(format!("pr-agent-post-full-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let client = AgentClient::new(AgentClientOptions {
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
+        api_key: Some("k".to_string()),
+        is_root: Some(std::sync::Arc::new(|| false)),
+        spawn: Some(std::sync::Arc::new(move |argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            std::fs::write(
+                spec["resultFile"].as_str().unwrap(),
+                json!({
+                    "ok": true,
+                    "completed": true,
+                    "finalResponse": expected
+                })
+                .to_string(),
+            )
+            .unwrap();
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
+        })),
+        ..Default::default()
+    });
+
+    let full = client
+        .post_full(
+            "review the diff",
+            PostOptions {
+                workdir: Some(dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(full.ok, "unexpected error: {}", full.snippet);
+    assert_eq!(full.final_response, long);
+    assert!(full.snippet.chars().count() <= 400);
+    assert!(full.final_response.len() > full.snippet.len());
+    assert!(full.snippet.contains(&"x".repeat(300)));
+
+    let short = client
+        .post(
+            "review the diff",
+            PostOptions {
+                workdir: Some(dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(short.ok);
+    assert_eq!(short.snippet, full.snippet);
+    let _ = std::fs::remove_dir_all(&dir);
 }

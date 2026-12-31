@@ -161,11 +161,19 @@ pub struct PostResult {
     pub snippet: String,
 }
 
-impl PostResult {
+#[derive(Debug, Clone)]
+pub struct AgentPostResult {
+    pub ok: bool,
+    pub snippet: String,
+    pub final_response: String,
+}
+
+impl AgentPostResult {
     fn err(snippet: impl Into<String>) -> Self {
         Self {
             ok: false,
             snippet: snippet.into(),
+            final_response: String::new(),
         }
     }
 }
@@ -318,6 +326,16 @@ impl AgentClient {
 
     /// Run one Hermes Agent turn to completion. Never throws: every caller branches on `ok`.
     pub async fn post(&self, prompt: &str, opts: PostOptions) -> PostResult {
+        let full = self.post_full(prompt, opts).await;
+        PostResult {
+            ok: full.ok,
+            snippet: full.snippet,
+        }
+    }
+
+    /// Same turn as `post`, keeping the complete `finalResponse` instead of only
+    /// its tail snippet. Used by callers that parse structured agent output.
+    pub async fn post_full(&self, prompt: &str, opts: PostOptions) -> AgentPostResult {
         let workdir = opts.workdir.clone().unwrap_or_else(|| {
             std::env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
@@ -364,7 +382,7 @@ impl AgentClient {
                 final_response: None,
                 error: Some(msg.clone()),
             };
-            (PostResult::err(msg), trace_finish)
+            (AgentPostResult::err(msg), trace_finish)
         };
 
         if (self.is_root)() {
@@ -683,9 +701,10 @@ impl AgentClient {
             },
         )
         .await;
-        PostResult {
+        AgentPostResult {
             ok: true,
             snippet: collapse_ws(&tail),
+            final_response: said.to_string(),
         }
     }
 }
