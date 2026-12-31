@@ -7,13 +7,31 @@
 // http(s).
 //
 // Scope is what the review templates actually emit: headings, paragraphs,
-// bullet/numbered lists (nested), fenced code, tables, blockquotes, rules,
-// inline code, bold, italic, strike and links.
+// bullet/numbered lists (nested), fenced code, tables (GFM and legacy HTML),
+// details/summary blocks, blockquotes, rules, inline code, bold, italic,
+// strike, angle-bracket links, safe inline HTML tags, and basic entities.
 
 import { Fragment, type ReactNode } from 'react';
 import { cn } from '@/libs/clsx';
 
-const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_|~~[^~]+~~|\[[^\]]+\]\([^)]+\))/g;
+function decodeEntities(text: string): string {
+    return text
+        .replace(/&nbsp;/gi, '\u00A0')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&amp;/gi, '&');
+}
+
+function extractSafeUrl(raw: string): string | null {
+    const trimmed = raw.trim().replace(/^<|>$/g, '').trim();
+    const match = /^(https?:\/\/\S+)/i.exec(trimmed);
+    return match?.[1] ?? null;
+}
+
+const INLINE =
+    /(`[^`]+`|<(?:strong|b)>[\s\S]*?<\/(?:strong|b)>|<(?:em|i)>[\s\S]*?<\/(?:em|i)>|<code>[\s\S]*?<\/code>|<dd>[\s\S]*?<\/dd>|<a\s+[^>]*href=["'][^"']+["'][^>]*>[\s\S]*?<\/a>|<br\s*\/?>|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_|~~[^~]+~~|\[[^\]]+\]\(<[^>]+>\)|\[[^\]]+\]\((?:[^()]|\([^()]*\))+\))/gi;
 
 function inline(text: string, keyPrefix: string): ReactNode[] {
     const out: ReactNode[] = [];
@@ -21,23 +39,42 @@ function inline(text: string, keyPrefix: string): ReactNode[] {
     let n = 0;
     for (const match of text.matchAll(INLINE)) {
         const index = match.index ?? 0;
-        if (index > last) out.push(text.slice(last, index));
+        if (index > last) out.push(decodeEntities(text.slice(last, index)));
         const token = match[0];
+        const lower = token.toLowerCase();
         const key = `${keyPrefix}-${n++}`;
         if (token.startsWith('`')) {
             out.push(
                 <code key={key} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.85em] text-slate-800">
-                    {token.slice(1, -1)}
+                    {decodeEntities(token.slice(1, -1))}
                 </code>,
             );
-        } else if (token.startsWith('**') || token.startsWith('__')) {
-            out.push(<strong key={key}>{inline(token.slice(2, -2), key)}</strong>);
-        } else if (token.startsWith('~~')) {
-            out.push(<del key={key}>{inline(token.slice(2, -2), key)}</del>);
-        } else if (token.startsWith('[')) {
-            const m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
-            const href = m?.[2] ?? '';
-            if (m && /^https?:\/\//i.test(href)) {
+        } else if (/^<br\s*\/?>$/i.test(token)) {
+            out.push(<br key={key} />);
+        } else if (lower.startsWith('<strong>') || lower.startsWith('<b>')) {
+            const inner = token.replace(/^<(?:strong|b)>/i, '').replace(/<\/(?:strong|b)>$/i, '');
+            out.push(<strong key={key}>{inline(inner, key)}</strong>);
+        } else if (lower.startsWith('<em>') || lower.startsWith('<i>')) {
+            const inner = token.replace(/^<(?:em|i)>/i, '').replace(/<\/(?:em|i)>$/i, '');
+            out.push(<em key={key}>{inline(inner, key)}</em>);
+        } else if (lower.startsWith('<code>')) {
+            const inner = token.replace(/^<code>/i, '').replace(/<\/code>$/i, '');
+            out.push(
+                <code key={key} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.85em] text-slate-800">
+                    {decodeEntities(inner)}
+                </code>,
+            );
+        } else if (lower.startsWith('<dd>')) {
+            const inner = token.replace(/^<dd>/i, '').replace(/<\/dd>$/i, '');
+            out.push(
+                <span key={key} className="mt-0.5 block text-xs text-slate-500">
+                    {inline(inner, key)}
+                </span>,
+            );
+        } else if (lower.startsWith('<a ')) {
+            const m = /^<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>$/i.exec(token);
+            const href = m ? extractSafeUrl(decodeEntities(m[1] ?? '')) : null;
+            if (m && href) {
                 out.push(
                     <a
                         key={key}
@@ -46,18 +83,40 @@ function inline(text: string, keyPrefix: string): ReactNode[] {
                         rel="noreferrer noopener"
                         className="font-medium text-sky-700 underline decoration-sky-300 underline-offset-2 hover:decoration-sky-700"
                     >
-                        {m[1]}
+                        {inline(m[2] ?? '', key)}
                     </a>,
                 );
             } else {
-                out.push(token);
+                out.push(decodeEntities(token));
+            }
+        } else if (token.startsWith('**') || token.startsWith('__')) {
+            out.push(<strong key={key}>{inline(token.slice(2, -2), key)}</strong>);
+        } else if (token.startsWith('~~')) {
+            out.push(<del key={key}>{inline(token.slice(2, -2), key)}</del>);
+        } else if (token.startsWith('[')) {
+            const m = /^\[([^\]]+)\]\((<[^>]+>|[\s\S]+)\)$/.exec(token);
+            const href = m ? extractSafeUrl(decodeEntities(m[2] ?? '')) : null;
+            if (m && href) {
+                out.push(
+                    <a
+                        key={key}
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="font-medium text-sky-700 underline decoration-sky-300 underline-offset-2 hover:decoration-sky-700"
+                    >
+                        {decodeEntities(m[1] ?? '')}
+                    </a>,
+                );
+            } else {
+                out.push(decodeEntities(token));
             }
         } else {
             out.push(<em key={key}>{inline(token.slice(1, -1), key)}</em>);
         }
         last = index + token.length;
     }
-    if (last < text.length) out.push(text.slice(last));
+    if (last < text.length) out.push(decodeEntities(text.slice(last)));
     return out;
 }
 
@@ -71,7 +130,120 @@ interface ListItem {
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const HEADING = /^(#{1,6})\s+(.*)$/;
 const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
-const RULE = /^(?:-{3,}|\*{3,}|_{3,})\s*$/;
+const RULE = /^(?:-{3,}|\*{3,}|_{3,}|<hr\s*\/?>)\s*$/i;
+
+function findBalancedBlock(
+    lines: string[],
+    start: number,
+    tag: 'table' | 'details',
+): { html: string; end: number } | null {
+    const openRe = new RegExp(`<${tag}(?:\\s|>|$)`, 'gi');
+    const closeRe = new RegExp(`</${tag}>`, 'gi');
+    let depth = 0;
+    const collected: string[] = [];
+    for (let j = start; j < lines.length; j++) {
+        const line = lines[j] ?? '';
+        collected.push(line);
+        depth += (line.match(openRe) ?? []).length;
+        depth -= (line.match(closeRe) ?? []).length;
+        if (depth <= 0 && collected.length > 0) {
+            return { html: collected.join('\n'), end: j + 1 };
+        }
+    }
+    return null;
+}
+
+interface HtmlTableRow {
+    cells: { header: boolean; content: string }[];
+}
+
+function parseTopLevelTags(html: string, tag: 'tr' | 'td' | 'th'): { header: boolean; content: string }[] {
+    const tokenRe = /<\/?(table|tr|td|th)(?:\s[^>]*)?>/gi;
+    const results: { header: boolean; content: string }[] = [];
+    let nestedTableDepth = 0;
+    let captureStart = -1;
+    let captureTag: string | null = null;
+
+    for (const match of html.matchAll(tokenRe)) {
+        const raw = match[0];
+        const name = (match[1] ?? '').toLowerCase();
+        const isClose = raw.startsWith('</');
+        const index = match.index ?? 0;
+
+        if (name === 'table') {
+            nestedTableDepth += isClose ? -1 : 1;
+            continue;
+        }
+        if (nestedTableDepth > 0) continue;
+
+        const matchesTarget = tag === 'td' ? name === 'td' || name === 'th' : name === tag;
+        if (!matchesTarget) continue;
+
+        if (!isClose && captureStart === -1) {
+            captureStart = index + raw.length;
+            captureTag = name;
+        } else if (isClose && captureStart !== -1 && captureTag === name) {
+            results.push({
+                header: captureTag === 'th',
+                content: html.slice(captureStart, index).trim(),
+            });
+            captureStart = -1;
+            captureTag = null;
+        }
+    }
+    return results;
+}
+
+function parseHtmlTable(tableHtml: string): HtmlTableRow[] {
+    const inner = tableHtml.replace(/^\s*<table(?:\s[^>]*)?>/i, '').replace(/<\/table>\s*$/i, '');
+    const trBlocks = parseTopLevelTags(inner, 'tr');
+    return trBlocks.map((tr) => ({ cells: parseTopLevelTags(tr.content, 'td') })).filter((row) => row.cells.length > 0);
+}
+
+function renderHtmlTable(tableHtml: string, keyPrefix: string): ReactNode {
+    const rows = parseHtmlTable(tableHtml);
+    if (rows.length === 0) return null;
+    const isSingleColumnCards = rows.every((row) => row.cells.length === 1 && !row.cells[0]?.header);
+    if (isSingleColumnCards) {
+        return (
+            <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                {rows.map((row, rowIndex) => (
+                    <div key={`${keyPrefix}-card-${rowIndex}`} className="px-4 py-3">
+                        <Markdown source={row.cells[0]?.content ?? ''} className="space-y-2" />
+                    </div>
+                ))}
+            </div>
+        );
+    }
+    return (
+        <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <table className="w-full text-left text-sm">
+                <tbody>
+                    {rows.map((row, rowIndex) => (
+                        <tr key={`${keyPrefix}-row-${rowIndex}`} className="border-t border-slate-200 first:border-t-0">
+                            {row.cells.map((cell, cellIndex) => {
+                                const CellTag = cell.header ? 'th' : 'td';
+                                return (
+                                    <CellTag
+                                        key={`${keyPrefix}-cell-${rowIndex}-${cellIndex}`}
+                                        className={cn(
+                                            'px-3 py-2 align-top',
+                                            cell.header
+                                                ? 'bg-slate-50 text-xs font-medium tracking-wide text-slate-500 uppercase'
+                                                : 'text-slate-700',
+                                        )}
+                                    >
+                                        <Markdown source={cell.content} className="space-y-2" />
+                                    </CellTag>
+                                );
+                            })}
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+}
 
 function keyedCells(values: string[], prefix: string): { key: string; value: string }[] {
     return values.map((value, i) => ({ key: `${prefix}-${i}-${value}`, value }));
@@ -93,6 +265,7 @@ function startsBlock(lines: string[], i: number): boolean {
     if (line.startsWith('>')) return true;
     if (LIST_ITEM.test(lines[i] ?? '')) return true;
     if (line.startsWith('|') && TABLE_SEPARATOR.test(lines[i + 1] ?? '')) return true;
+    if (/^<(?:table|details)(?:\s|>|$)/i.test(line)) return true;
     return false;
 }
 
@@ -160,6 +333,42 @@ export function Markdown({ source, className }: { source: string; className?: st
         if (trimmed === '') {
             i++;
             continue;
+        }
+
+        // Legacy HTML <table>...</table> blocks.
+        if (/^<table(?:\s|>|$)/i.test(trimmed)) {
+            const block = findBalancedBlock(lines, i, 'table');
+            if (block) {
+                const rendered = renderHtmlTable(block.html, `htmltbl-${key}`);
+                if (rendered) push(rendered);
+                i = block.end;
+                continue;
+            }
+        }
+
+        // Legacy HTML <details><summary>...</summary>...</details> blocks.
+        if (/^<details(?:\s|>|$)/i.test(trimmed)) {
+            const block = findBalancedBlock(lines, i, 'details');
+            if (block) {
+                const inner = block.html.replace(/^\s*<details(?:\s[^>]*)?>/i, '').replace(/<\/details>\s*$/i, '');
+                const summaryMatch = /<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>/i.exec(inner);
+                const summary = summaryMatch?.[1]?.trim() ?? 'Details';
+                const body = summaryMatch ? inner.replace(summaryMatch[0], '').trim() : inner.trim();
+                push(
+                    <details className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2">
+                        <summary className="cursor-pointer text-sm font-medium text-slate-800">
+                            {inline(summary, `sum-${key}`)}
+                        </summary>
+                        {body ? (
+                            <div className="mt-2 border-t border-slate-200 pt-2">
+                                <Markdown source={body} className="space-y-2" />
+                            </div>
+                        ) : null}
+                    </details>,
+                );
+                i = block.end;
+                continue;
+            }
         }
 
         // Fenced code.

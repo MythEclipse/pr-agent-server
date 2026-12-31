@@ -198,6 +198,20 @@ pub fn convert_to_markdown_v2(output_data: &Value, gfm_supported: bool, _enable_
                     }
                 }
                 md.push_str("</td></tr>\n");
+            } else {
+                md.push_str(&format!("### {emoji} Can be split\n\n"));
+                if let Some(items) = value.as_array() {
+                    for item in items {
+                        let title = item.get("title").map(js_string).unwrap_or_default();
+                        md.push_str(&format!("- **{title}**\n"));
+                        if let Some(files) = item.get("relevant_files").and_then(|f| f.as_array()) {
+                            for f in files {
+                                md.push_str(&format!("  - `{}`\n", js_string(f)));
+                            }
+                        }
+                    }
+                }
+                md.push('\n');
             }
         } else if lower.contains("key issues to review") {
             let items: Vec<&Value> = match value {
@@ -359,15 +373,12 @@ pub fn emphasize_header(s: &str) -> String {
 
 fn render_ticket_compliance(emoji: &str, value: &Value, gfm: bool) -> String {
     static RE_NOT_TICKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(n/?a|none|no ticket|no\b)").unwrap());
-    static RE_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^https?://").unwrap());
+    static RE_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(https?://\S+)(?:\s+(.*))?$").unwrap());
     let Some(items) = value.as_array() else {
         return String::new();
     };
     let mut out = String::new();
     for t in items {
-        if !gfm {
-            continue;
-        }
         let field = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
         let url = field("ticket_url");
         let compliance = {
@@ -378,6 +389,7 @@ fn render_ticket_compliance(emoji: &str, value: &Value, gfm: bool) -> String {
                 a
             }
         };
+        let compliance = if compliance.is_empty() { "Partially" } else { compliance };
         let explanation = {
             let a = field("explanation");
             if a.is_empty() {
@@ -386,27 +398,37 @@ fn render_ticket_compliance(emoji: &str, value: &Value, gfm: bool) -> String {
                 a
             }
         };
-        out.push_str(&format!(
-            "<tr><td>{emoji}&nbsp;<strong>Ticket compliance check</strong><br><br>\n"
-        ));
         let url_trim = url.trim();
-        let looks_like_ticket = !url_trim.is_empty() && !RE_NOT_TICKET.is_match(url_trim) && RE_URL.is_match(url_trim);
-        if looks_like_ticket {
-            let id = url_trim.split('/').rfind(|s| !s.is_empty()).unwrap_or(url_trim);
-            out.push_str(&format!(
-                "**[{id}](<{url_trim}>) — {}**\n\n",
-                if compliance.is_empty() { "Partially" } else { compliance }
-            ));
+        let heading = if !url_trim.is_empty()
+            && !RE_NOT_TICKET.is_match(url_trim)
+            && let Some(caps) = RE_URL.captures(url_trim)
+        {
+            let clean_url = caps.get(1).map_or(url_trim, |m| m.as_str());
+            let extra = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            let id = clean_url.split('/').rfind(|s| !s.is_empty()).unwrap_or(clean_url);
+            let label = if extra.is_empty() {
+                id.to_string()
+            } else {
+                format!("{id} {extra}")
+            };
+            format!("**[{label}]({clean_url}) — {compliance}**")
         } else {
+            format!("**{compliance}**")
+        };
+        if gfm {
             out.push_str(&format!(
-                "**{}**\n\n",
-                if compliance.is_empty() { "Partially" } else { compliance }
+                "<tr><td>{emoji}&nbsp;<strong>Ticket compliance check</strong><br><br>\n{heading}\n\n"
             ));
+            if !explanation.trim().is_empty() {
+                out.push_str(&format!("{}\n", explanation.trim()));
+            }
+            out.push_str("</td></tr>\n");
+        } else {
+            out.push_str(&format!("### {emoji} Ticket compliance check\n\n{heading}\n\n"));
+            if !explanation.trim().is_empty() {
+                out.push_str(&format!("{}\n\n", explanation.trim()));
+            }
         }
-        if !explanation.trim().is_empty() {
-            out.push_str(&format!("{}\n", explanation.trim()));
-        }
-        out.push_str("</td></tr>\n");
     }
     out
 }

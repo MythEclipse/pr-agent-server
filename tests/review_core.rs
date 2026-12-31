@@ -520,6 +520,62 @@ fn render_review_response_rejects_raw_tool_call_leak() {
     assert!(render_review_response(leaked, &cfg).is_none());
 }
 
+#[test]
+fn render_review_response_emits_pure_markdown_without_html_tables() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let yaml = "```yaml\nreview:\n  ticket_compliance_check:\n    - ticket_url: https://github.com/MythEclipse/repo/security/dependabot/22 (GHSA-p9q2-3w37-w9wr)\n      overall_compliance_level: Partially\n  estimated_effort_to_review_[1-5]: 1\n  score: 85\n  relevant_tests: Yes\n  key_issues_to_review: []\n  security_concerns: No\n```";
+    let (md, data) = render_review_response(yaml, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 85);
+    assert!(md.starts_with("## PR Reviewer Guide 🔍"));
+    assert!(!md.contains("<table>"));
+    assert!(!md.contains("<tr>"));
+    assert!(!md.contains("<td>"));
+    assert!(md.contains("[22 (GHSA-p9q2-3w37-w9wr)](https://github.com/MythEclipse/repo/security/dependabot/22)"));
+
+    let safety = app::worker::pr::safety::analyze_review_safety(&md);
+    assert!(
+        safety.safe,
+        "expected pure-markdown clean review to be safe: {safety:?}"
+    );
+}
+
+#[test]
+fn render_review_response_accepts_flat_yaml_json_and_direct_markdown() {
+    let cfg = PrAgentConfig::load(&Env::default());
+
+    let flat_yaml = "estimated_effort_to_review_[1-5]: 2\nscore: 90\nrelevant_tests: No\nkey_issues_to_review: []\nsecurity_concerns: No\n";
+    let (md, data) = render_review_response(flat_yaml, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 90);
+    assert!(md.contains("## PR Reviewer Guide 🔍"));
+    assert!(!md.contains("<table>"));
+
+    let json_body = r#"{"review":{"score":77,"estimated_effort_to_review_[1-5]":1,"key_issues_to_review":[],"security_concerns":"No"}}"#;
+    let (md, data) = render_review_response(json_body, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 77);
+    assert!(md.contains("### 🏅 Score: 77"));
+
+    let direct_md = "### Summary\n\nLooks clean overall and fixes the null check.\n\n**Score**: 88\n\n### 🔒 No security concerns identified\n";
+    let (md, data) = render_review_response(direct_md, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 88);
+    assert!(md.starts_with("## PR Reviewer Guide 🔍"));
+    assert!(md.contains("Looks clean overall"));
+}
+
+#[test]
+fn convert_to_markdown_v2_splits_ticket_url_annotation_in_gfm_mode() {
+    let data = json!({
+        "review": {
+            "ticket_compliance_check": [{
+                "ticket_url": "https://github.com/MythEclipse/repo/security/dependabot/22 (GHSA-p9q2-3w37-w9wr)",
+                "overall_compliance_level": "Partially"
+            }]
+        }
+    });
+    let md = convert_to_markdown_v2(&data, true, false);
+    assert!(md.contains("<table>"));
+    assert!(md.contains("[22 (GHSA-p9q2-3w37-w9wr)](https://github.com/MythEclipse/repo/security/dependabot/22)"));
+}
+
 #[tokio::test]
 async fn agent_post_full_preserves_entire_final_response_beyond_snippet_tail() {
     let long = format!("review:\n  score: 89\n  notes: |\n    {}\n", "x".repeat(1200));
