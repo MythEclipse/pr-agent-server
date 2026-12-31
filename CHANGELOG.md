@@ -1,3 +1,10 @@
+## [1.28.6](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.5...v1.28.6) (2026-12-31)
+
+
+### Bug Fixes
+
+* **worker:** close stuck PRs and delegate full-diff review to Hermes agent ([#75](https://github.com/MythEclipse/pr-agent-server/issues/75)) ([f65399b](https://github.com/MythEclipse/pr-agent-server/commit/f65399b03909869372bb0eca4f23f05f309355fd))
+
 ## [1.28.5](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.4...v1.28.5) (2026-12-30)
 
 
