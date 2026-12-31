@@ -13,7 +13,21 @@ use super::agent::{
 };
 use crate::services::agent_history::{self, AgentProgress, FinishAgentRun, NewAgentStep, StartAgentRun};
 
-struct PostgresAgentTraceSink;
+pub struct PostgresAgentTraceSink;
+
+/// Trace sink for callers that build an `AgentClient` without explicit options
+/// (the review agent). `PR_AGENT_AGENT_TRACE=0|false` disables it.
+pub fn default_trace_sink() -> Option<Arc<dyn AgentTraceSink>> {
+    let disabled = std::env::var("PR_AGENT_AGENT_TRACE")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
+        .unwrap_or(false);
+    if disabled {
+        None
+    } else {
+        Some(Arc::new(PostgresAgentTraceSink))
+    }
+}
 
 impl AgentTraceSink for PostgresAgentTraceSink {
     fn start(&self, info: TraceStart) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<i64>> + Send + '_>> {
@@ -99,6 +113,7 @@ impl AgentTraceSink for PostgresAgentTraceSink {
         })
     }
 }
+
 use super::discord;
 use super::git::{self, GitResult};
 use super::github::GitHubApi;
