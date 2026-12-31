@@ -1,0 +1,206 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+
+use crate::config::PrAgentConfig;
+use crate::review::diff::{FilePatchInfo, decouple_and_convert_to_hunks_with_lines_numbers, extend_patch};
+use crate::review::markdown::convert_to_markdown_v2;
+use crate::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE};
+use crate::review::template::render_template;
+use crate::review::yaml::load_yaml;
+use crate::worker::agent::{AgentClient, PostOptions};
+
+/// Shared with `run_review`: the same repair hints and markdown contract.
+const REVIEW_KEYS_FIX: [&str; 7] = [
+    "ticket_compliance_check",
+    "estimated_effort_to_review_[1-5]:",
+    "security_concerns:",
+    "key_issues_to_review:",
+    "relevant_file:",
+    "relevant_line:",
+    "suggestion:",
+];
+
+static REVIEW_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn render_review_response(content: &str, cfg: &PrAgentConfig) -> Option<(String, Value)> {
+    let parsed = load_yaml(content, &REVIEW_KEYS_FIX, "review", "security_concerns")?;
+    let obj = parsed.as_object()?;
+    if !obj.contains_key("review") {
+        return None;
+    }
+    let md = convert_to_markdown_v2(&parsed, true, cfg.enable_intro_text);
+    if md.is_empty() { None } else { Some((md, parsed)) }
+}
+
+pub fn fresh_review_workdir(owner: &str, repo: &str, pr: i32) -> PathBuf {
+    let clean = |raw: &str| -> String {
+        let safe: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe = safe.trim_matches('_');
+        if safe.is_empty() {
+            "unknown".to_string()
+        } else {
+            safe.chars().take(40).collect()
+        }
+    };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = REVIEW_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "pr-agent-review-{}-{}-{}-{}-{}-{}",
+        clean(owner),
+        clean(repo),
+        pr,
+        std::process::id(),
+        stamp,
+        seq
+    ))
+}
+
+/// Numbered basename-safe patch file name; the index maps it back to the real path.
+pub fn patch_filename(filename: &str, index: usize) -> String {
+    let leaf = Path::new(filename)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let clean: String = leaf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean: String = clean.trim_matches(|c| c == '.' || c == '_').chars().take(80).collect();
+    if clean.is_empty() {
+        format!("{index:03}-file.patch")
+    } else {
+        format!("{index:03}-{clean}.patch")
+    }
+}
+
+/// Write every file's full (extended, line-numbered) patch plus the filename index.
+pub fn stage_patches(workdir: &Path, files: &[FilePatchInfo], cfg: &PrAgentConfig) -> Result<Vec<String>, String> {
+    let diff_dir = workdir.join("diff");
+    fs::create_dir_all(&diff_dir).map_err(|err| format!("cannot create {}: {err}", diff_dir.display()))?;
+
+    let mut index = Vec::with_capacity(files.len());
+    for (i, file) in files.iter().enumerate() {
+        let name = patch_filename(&file.filename, i);
+        let extended = extend_patch(
+            &file.patch,
+            &file.base_file,
+            cfg.patch_extra_lines_before,
+            cfg.patch_extra_lines_after,
+            &file.filename,
+            &file.head_file,
+            cfg,
+        );
+        let rendered = decouple_and_convert_to_hunks_with_lines_numbers(&extended, Some(file));
+        fs::write(diff_dir.join(&name), format!("{rendered}\n"))
+            .map_err(|err| format!("cannot write {}: {err}", name))?;
+        index.push(format!("{name}\t{}", file.filename));
+    }
+    let index_text = format!("{}\n", index.join("\n"));
+    fs::write(diff_dir.join("DIFF_INDEX.txt"), index_text)
+        .map_err(|err| format!("cannot write DIFF_INDEX.txt: {err}"))?;
+    Ok(index)
+}
+
+/// System prompt (with `diff=""` so the schema and rules are exact), PR info,
+/// and explicit instructions to read every staged patch via agent tools.
+pub fn build_agent_prompt(vars: &Map<String, Value>, file_count: usize) -> Result<String, String> {
+    let mut vars = vars.clone();
+    vars.insert("diff".to_string(), json!(""));
+    let vars_value = Value::Object(vars);
+    let system = render_template(REVIEW_SYSTEM_TEMPLATE, &vars_value)?;
+    let user = render_template(REVIEW_USER_TEMPLATE, &vars_value)?;
+    Ok(format!(
+        "{system}\n\n{user}\n\n\
+#### Complete PR diff (agent workflow)\n\
+The complete diff of all {file_count} changed file(s) is staged as numbered `.patch` files in `./diff/`.\n\
+`./diff/DIFF_INDEX.txt` maps each patch filename back to its real repository path.\n\
+BEFORE answering, use your terminal and file tools (`ls ./diff`, `cat ./diff/DIFF_INDEX.txt`, `cat ./diff/<patch>`)\
+ to read EVERY `.patch` file in `./diff/`, in batches if needed, so that no file is skipped.\n\
+Each patch uses the same `__new hunk__` / `__old hunk__` line-numbered format described above.\n\
+Use the real paths from `DIFF_INDEX.txt` for `relevant_file` in your findings.\n\
+Do NOT modify any files. Do NOT push or perform any git write operations.\n\
+Return ONLY the `$PRReview` YAML object (starting with `review:`), with no prose, commentary, or code fences."
+    ))
+}
+
+pub fn cleanup_review_workdir(workdir: &Path, label: &str) {
+    let _ = fs::remove_dir_all(workdir);
+    if let Some(parent) = workdir.parent() {
+        let _ = fs::remove_file(parent.join(format!("{label}.prompt.txt")));
+    }
+}
+
+/// Delegate full-diff analysis to the Hermes agent: it reads the staged patches
+/// in chunks, so no file is dropped for exceeding the one-shot prompt budget.
+pub async fn run_agent_review(
+    cfg: &PrAgentConfig,
+    repo_owner: &str,
+    repo_name: &str,
+    pr_number: i32,
+    files: &[FilePatchInfo],
+    vars: &Map<String, Value>,
+) -> Result<(String, Value), String> {
+    let workdir = fresh_review_workdir(repo_owner, repo_name, pr_number);
+    let label = workdir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "agent-review".to_string());
+    let result = run_agent_review_in(&workdir, &label, cfg, repo_owner, repo_name, pr_number, files, vars).await;
+    cleanup_review_workdir(&workdir, &label);
+    result
+}
+
+async fn run_agent_review_in(
+    workdir: &Path,
+    label: &str,
+    cfg: &PrAgentConfig,
+    repo_owner: &str,
+    repo_name: &str,
+    pr_number: i32,
+    files: &[FilePatchInfo],
+    vars: &Map<String, Value>,
+) -> Result<(String, Value), String> {
+    stage_patches(workdir, files, cfg)?;
+    let prompt = build_agent_prompt(vars, files.len())?;
+    let timeout_sec = (cfg.ai_timeout_ms / 1000).max(600);
+    let post = AgentClient::default()
+        .post_full(
+            &prompt,
+            PostOptions {
+                workdir: Some(workdir.to_string_lossy().to_string()),
+                label: Some(label.to_string()),
+                repo: Some(format!("{repo_owner}/{repo_name}")),
+                pr: Some(pr_number),
+                timeout_sec: Some(timeout_sec),
+                session_id: None,
+            },
+        )
+        .await;
+    if !post.ok {
+        return Err(format!("Hermes agent review failed: {}", post.snippet));
+    }
+    render_review_response(&post.final_response, cfg)
+        .ok_or_else(|| "Hermes agent review returned unparsable YAML".to_string())
+}

@@ -5,14 +5,13 @@ use serde_json::{Map, Value, json};
 
 use crate::config::PrAgentConfig;
 use crate::review::diff::{FilePatchInfo, clip_tokens, get_pr_diff};
-use crate::review::markdown::convert_to_markdown_v2;
 use crate::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE};
 use crate::review::template::render_template;
 use crate::review::token::{count_prompt_tokens, count_tokens};
-use crate::review::yaml::load_yaml;
 use crate::services::github::GitHubProvider;
 use crate::services::llm::call_with_fallback;
 
+use super::agent_review::{self, render_review_response};
 use super::dependency_facts::{analyse_dependency_pr, render_dependency_facts};
 use super::publish::publish_persistent;
 
@@ -145,10 +144,76 @@ pub async fn run_review(
     };
 
     let publish = opts.as_ref().and_then(|o| o.publish).unwrap_or(true);
+    let dep_report = analyse_dependency_pr(&raw_files);
+    let dep_facts = render_dependency_facts(&dep_report);
+    let render = |content: &str| render_review_response(content, cfg);
+
+    if !remaining_files.is_empty() {
+        match agent_review::run_agent_review(
+            cfg,
+            repo_owner,
+            repo_name,
+            pr_number,
+            &files,
+            vars_value.as_object().unwrap_or(&Map::new()),
+        )
+        .await
+        {
+            Ok((markdown, data)) => {
+                let Some(with_facts) = publish_review_markdown(
+                    cfg,
+                    &provider,
+                    repo_owner,
+                    repo_name,
+                    pr_number,
+                    &pr.head_sha,
+                    &markdown,
+                    &dep_facts,
+                    publish,
+                )
+                .await?
+                else {
+                    return Ok(ReviewResult {
+                        markdown: String::new(),
+                        data: None,
+                        model: agent_review_model(),
+                        served_model: None,
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        cached_tokens: 0,
+                        remaining_files: Vec::new(),
+                        diff: String::new(),
+                        status: "skipped".to_string(),
+                        head_sha: pr.head_sha,
+                    });
+                };
+                return Ok(ReviewResult {
+                    markdown: with_facts,
+                    data: Some(data),
+                    model: agent_review_model(),
+                    served_model: None,
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cached_tokens: 0,
+                    remaining_files: Vec::new(),
+                    diff: String::new(),
+                    status: "success".to_string(),
+                    head_sha: pr.head_sha,
+                });
+            }
+            Err(err) => {
+                tracing::warn!(
+                    owner = repo_owner,
+                    repo = repo_name,
+                    pr = pr_number,
+                    error = %err,
+                    "agent review failed; falling back to one-shot partial review"
+                );
+            }
+        }
+    }
 
     if files.is_empty() || diff.trim().is_empty() {
-        let dep_report = analyse_dependency_pr(&raw_files);
-        let dep_facts = render_dependency_facts(&dep_report);
         let fallback_md = if !dep_facts.is_empty() {
             format!(
                 "{dep_facts}\n\n## PR Reviewer Guide 🔍\n\nNo reviewable code changes found (dependency/lockfile-only bump)."
@@ -191,26 +256,6 @@ pub async fn run_review(
     let system_prompt = render_template(REVIEW_SYSTEM_TEMPLATE, &full_vars)?;
     let user_prompt = render_template(REVIEW_USER_TEMPLATE, &full_vars)?;
 
-    let keys_fix = [
-        "ticket_compliance_check",
-        "estimated_effort_to_review_[1-5]:",
-        "security_concerns:",
-        "key_issues_to_review:",
-        "relevant_file:",
-        "relevant_line:",
-        "suggestion:",
-    ];
-
-    let render = |content: &str| -> Option<(String, Value)> {
-        let parsed = load_yaml(content, &keys_fix, "review", "security_concerns")?;
-        let obj = parsed.as_object()?;
-        if !obj.contains_key("review") {
-            return None;
-        }
-        let md = convert_to_markdown_v2(&parsed, true, cfg.enable_intro_text);
-        if md.is_empty() { None } else { Some((md, parsed)) }
-    };
-
     let mut models = vec![cfg.model_review.clone()];
     models.extend(cfg.fallback_models.iter().cloned());
     let validate = |content: &str, _model: &str| -> Option<String> {
@@ -235,64 +280,42 @@ pub async fn run_review(
         return Err("All models failed: failed to parse review response into markdown".to_string());
     };
 
-    let dep_report = analyse_dependency_pr(&raw_files);
-    let dep_facts = render_dependency_facts(&dep_report);
-
     let published = if !remaining_files.is_empty() {
         format!("{markdown}\n\n{}", large_pr_notice(&remaining_files))
     } else {
         markdown
     };
-    let with_facts = if !dep_facts.is_empty() {
-        format!("{dep_facts}\n\n{published}")
-    } else {
-        published
+    let Some(with_facts) = publish_review_markdown(
+        cfg,
+        &provider,
+        repo_owner,
+        repo_name,
+        pr_number,
+        &pr.head_sha,
+        &published,
+        &dep_facts,
+        publish,
+    )
+    .await?
+    else {
+        return Ok(ReviewResult {
+            markdown: String::new(),
+            data: None,
+            model: llm.model,
+            served_model: llm.served_model,
+            prompt_tokens: if llm.usage.prompt_tokens > 0 {
+                llm.usage.prompt_tokens
+            } else {
+                prompt_tokens
+            },
+            completion_tokens: llm.usage.completion_tokens,
+            cached_tokens: llm.usage.cached_tokens,
+            remaining_files,
+            diff,
+            status: "skipped".to_string(),
+            head_sha: pr.head_sha,
+        });
     };
-
-    if publish && !with_facts.is_empty() {
-        if let Ok(false) = provider.fetch_pr_is_open().await {
-            tracing::info!(
-                owner = repo_owner,
-                repo = repo_name,
-                pr = pr_number,
-                "skipping review publish: PR was merged or closed during analysis"
-            );
-            return Ok(ReviewResult {
-                markdown: String::new(),
-                data: None,
-                model: llm.model,
-                served_model: llm.served_model,
-                prompt_tokens: if llm.usage.prompt_tokens > 0 {
-                    llm.usage.prompt_tokens
-                } else {
-                    prompt_tokens
-                },
-                completion_tokens: llm.usage.completion_tokens,
-                cached_tokens: llm.usage.cached_tokens,
-                remaining_files,
-                diff,
-                status: "skipped".to_string(),
-                head_sha: pr.head_sha,
-            });
-        }
-        if cfg.persistent_comment {
-            publish_persistent(
-                &provider,
-                &with_facts,
-                "## PR Reviewer Guide 🔍",
-                "review",
-                cfg.final_update_message,
-            )
-            .await?;
-        } else {
-            provider
-                .publish_comment(
-                    &format!("{with_facts}\n\n#### (Review updated until commit {})", pr.head_sha),
-                    false,
-                )
-                .await?;
-        }
-    }
 
     Ok(ReviewResult {
         markdown: with_facts,
@@ -311,6 +334,67 @@ pub async fn run_review(
         status: "success".to_string(),
         head_sha: pr.head_sha,
     })
+}
+
+fn agent_review_model() -> String {
+    std::env::var("PR_AGENT_MODEL")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .unwrap_or("hermes-agent")
+        .to_string()
+}
+
+/// Shared publish path for the agent review and the one-shot fallback.
+/// Returns `None` when the PR closed while the review was running.
+async fn publish_review_markdown(
+    cfg: &PrAgentConfig,
+    provider: &GitHubProvider<'_>,
+    repo_owner: &str,
+    repo_name: &str,
+    pr_number: i32,
+    head_sha: &str,
+    published: &str,
+    dep_facts: &str,
+    publish: bool,
+) -> Result<Option<String>, String> {
+    let with_facts = if dep_facts.is_empty() {
+        published.to_string()
+    } else {
+        format!("{dep_facts}\n\n{published}")
+    };
+
+    if publish && !with_facts.is_empty() {
+        if let Ok(false) = provider.fetch_pr_is_open().await {
+            tracing::info!(
+                owner = repo_owner,
+                repo = repo_name,
+                pr = pr_number,
+                "skipping review publish: PR was merged or closed during analysis"
+            );
+            return Ok(None);
+        }
+        if cfg.persistent_comment {
+            publish_persistent(
+                provider,
+                &with_facts,
+                "## PR Reviewer Guide 🔍",
+                "review",
+                cfg.final_update_message,
+            )
+            .await?;
+        } else {
+            provider
+                .publish_comment(
+                    &format!("{with_facts}\n\n#### (Review updated until commit {head_sha})"),
+                    false,
+                )
+                .await?;
+        }
+    }
+
+    Ok(Some(with_facts))
 }
 
 struct PrDiff {
