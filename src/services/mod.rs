@@ -8,3 +8,4 @@ pub mod notify;
 pub mod queue;
 pub mod review_history;
 pub mod setup;
+pub mod worker_scheduler;
