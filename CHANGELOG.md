@@ -1,3 +1,5 @@
+## [1.31.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.31.0...v1.31.1) (2027-01-02)
+
 # [1.31.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.30.2...v1.31.0) (2027-01-02)
 
 
