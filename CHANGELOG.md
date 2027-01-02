@@ -1,3 +1,10 @@
+# [1.31.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.30.2...v1.31.0) (2027-01-02)
+
+
+### Features
+
+* **security:** add automated autofix for GitHub Code Scanning alerts ([#82](https://github.com/MythEclipse/pr-agent-server/issues/82)) ([9417f0f](https://github.com/MythEclipse/pr-agent-server/commit/9417f0ff8629c16a4f8b715099b893904753a0d8))
+
 ## [1.30.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.30.1...v1.30.2) (2027-01-02)
 
 
