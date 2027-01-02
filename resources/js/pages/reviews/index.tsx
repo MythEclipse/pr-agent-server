@@ -70,8 +70,8 @@ function scoreClass(score: number | string | null | undefined): string {
     if (score === null || score === undefined || !Number.isFinite(value)) {
         return 'bg-slate-100 text-slate-500 ring-slate-200';
     }
-    if (value >= 8) return 'bg-emerald-50 text-emerald-700 ring-emerald-200';
-    if (value >= 5) return 'bg-amber-50 text-amber-800 ring-amber-200';
+    if (value >= 70) return 'bg-emerald-50 text-emerald-700 ring-emerald-200';
+    if (value >= 50) return 'bg-amber-50 text-amber-800 ring-amber-200';
     return 'bg-red-50 text-red-700 ring-red-200';
 }
 

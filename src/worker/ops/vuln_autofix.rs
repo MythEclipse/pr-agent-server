@@ -627,6 +627,39 @@ fn walk_npm_deps(deps: &serde_json::Map<String, Value>, pkg: &str, out: &mut Vec
     }
 }
 
+/// Extract a bare semver-like version string from a pinned range/value (e.g. `"^11.0.31"` -> `"11.0.31"`).
+fn extract_pinned_version(raw: &str) -> Option<&str> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim_start_matches(">=")
+        .trim_start_matches("<=")
+        .trim_start_matches(['=', '^', '~'])
+        .trim();
+    trimmed
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+        .then_some(trimmed)
+}
+
+fn workspace_override_version<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
+    let lines: Vec<&str> = raw.split('\n').collect();
+    let start = lines.iter().position(|line| OVERRIDES_HEADER_RE.is_match(line))?;
+    let mut end = start + 1;
+    while end < lines.len() && OVERRIDES_BLOCK_RE.is_match(lines[end]) {
+        end += 1;
+    }
+    let escaped = regex::escape(key);
+    let key_re = regex::Regex::new(&format!("^\\s+['\"]?{escaped}['\"]?\\s*:\\s*(.*)$")).unwrap();
+    for line in &lines[start + 1..end] {
+        if let Some(caps) = key_re.captures(line) {
+            return caps.get(1).and_then(|m| extract_pinned_version(m.as_str()));
+        }
+    }
+    None
+}
+
 /// Write the ecosystem's own "resolve this package to that version" entry
 /// into package.json (or pnpm-workspace.yaml for pnpm 10+).
 pub fn write_forced_version(
@@ -649,6 +682,11 @@ pub fn write_forced_version(
                 let key = opts
                     .scope_to_range
                     .map_or_else(|| pkg.to_string(), |scope| format!("{pkg}@{}", npm_range(scope)));
+                if let Some(existing_ver) = workspace_override_version(opts.workspace_yaml, &key)
+                    && compare_versions(patched_version, existing_ver) <= 0
+                {
+                    return None;
+                }
                 return Some(ForcedWrite {
                     text: write_workspace_override(opts.workspace_yaml, &key, patched_version),
                     label: "overrides (pnpm-workspace.yaml)".to_string(),
@@ -687,6 +725,12 @@ pub fn write_forced_version(
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     let existing_map = existing.as_object().cloned().unwrap_or_default();
+    if let Some(existing_val) = existing_map.get(&key).and_then(Value::as_str)
+        && let Some(existing_ver) = extract_pinned_version(existing_val)
+        && compare_versions(patched_version, existing_ver) <= 0
+    {
+        return None;
+    }
     let mut new_map = serde_json::Map::with_capacity(existing_map.len() + 1);
     for (k, v) in existing_map {
         new_map.insert(k, v);
@@ -741,6 +785,13 @@ pub fn write_workspace_override(raw: &str, key: &str, version: &str) -> String {
             let existing = (start + 1..end).position(|i| key_re.is_match(&lines[i]));
             match existing {
                 Some(i) => {
+                    if let Some(existing_ver) = lines[start + 1 + i]
+                        .split_once(':')
+                        .and_then(|(_, rhs)| extract_pinned_version(rhs))
+                        && compare_versions(version, existing_ver) <= 0
+                    {
+                        return lines.join("\n") + "\n";
+                    }
                     lines[start + 1 + i] = entry;
                     lines.join("\n") + "\n"
                 }
@@ -1275,6 +1326,20 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
     };
     let lock_path = format!("{cwd}/{}", basename(&plan.manifest_path));
     let lock_baseline = lock_package_count(&lock_path);
+
+    if let Some(versions) = locked_versions_of(&lock_path, &plan.package_name)
+        && !versions.is_empty()
+        && versions.iter().all(|v| compare_versions(v, &plan.patched_version) >= 0)
+    {
+        let uniq: Vec<String> = dedup_vec(versions);
+        let _ = fs::remove_dir_all(&workdir);
+        return already_patched_result(format!(
+            "{} resolves only {}, all at or above {} — the advisory is stale",
+            basename(&plan.manifest_path),
+            uniq.join(", "),
+            plan.patched_version
+        ));
+    }
 
     let yarn_berry = is_yarn_berry(&workdir, &cwd);
     let command = fix_command_for(plan, yarn_berry);

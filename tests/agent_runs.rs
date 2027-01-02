@@ -939,6 +939,40 @@ class AIAgent:
 }
 
 #[test]
+fn hermes_driver_preserves_command_without_tool_call_id() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::temp_dir().join(format!("pr-agent-hermes-driver-noid-{}-{stamp}", std::process::id()));
+    let script = r#"
+class AIAgent:
+    def __init__(self, **kwargs):
+        self.tool_progress_callback = kwargs["tool_progress_callback"]
+    def run_conversation(self, prompt, system_message=None):
+        self.tool_progress_callback(
+            "tool.started",
+            tool_name="read_file",
+            display_args={"path": "./diff/000-package.json.patch"},
+        )
+        self.tool_progress_callback(
+            "tool.completed",
+            tool_name="read_file",
+            result="file contents",
+            duration=0.05,
+        )
+        return {"completed": True, "api_calls": 1, "final_response": "ok"}
+"#;
+    let (result, events) = run_hermes_driver_case(&base, "no-call-id", Some(script), Some("k"));
+    assert_eq!(result["ok"], true);
+    let completed = events
+        .iter()
+        .find(|e| e["type"] == "tool" && e["phase"] == "result")
+        .expect("tool result event");
+    assert_eq!(completed["tool_name"], "read_file");
+    assert_eq!(completed["command"], "./diff/000-package.json.patch");
+    assert_eq!(completed["duration_ms"], 50);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn hermes_driver_redacts_credentials_in_trace_events() {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let base = std::env::temp_dir().join(format!("pr-agent-hermes-driver-redact-{}-{stamp}", std::process::id()));

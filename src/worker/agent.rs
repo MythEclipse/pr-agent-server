@@ -512,6 +512,9 @@ pub struct AgentPostResult {
     pub ok: bool,
     pub snippet: String,
     pub final_response: String,
+    pub served_model: Option<String>,
+    pub prompt_tokens: usize,
+    pub completion_tokens: usize,
 }
 
 impl AgentPostResult {
@@ -520,6 +523,9 @@ impl AgentPostResult {
             ok: false,
             snippet: snippet.into(),
             final_response: String::new(),
+            served_model: None,
+            prompt_tokens: 0,
+            completion_tokens: 0,
         }
     }
 }
@@ -1105,21 +1111,28 @@ impl AgentClient {
         } else {
             said.to_string()
         };
-        self.trace_finish(run_id, {
-            let acc = accumulator.lock().map(|a| a.clone()).unwrap_or_default();
+        let acc = accumulator.lock().map(|a| a.clone()).unwrap_or_default();
+        let served_model = acc.served_model.clone().or_else(|| Some(self.model.clone()));
+        let prompt_tokens = acc.prompt_tokens.max(0) as usize;
+        let completion_tokens = acc.completion_tokens.max(0) as usize;
+        self.trace_finish(
+            run_id,
             acc.finish(
                 "success",
                 None,
                 if said.is_empty() { None } else { Some(said.to_string()) },
                 &self.model,
                 turns_used,
-            )
-        })
+            ),
+        )
         .await;
         AgentPostResult {
             ok: true,
             snippet: collapse_ws(&tail),
             final_response: said.to_string(),
+            served_model,
+            prompt_tokens,
+            completion_tokens,
         }
     }
 }

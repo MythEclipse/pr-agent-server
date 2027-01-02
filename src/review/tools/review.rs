@@ -193,10 +193,11 @@ pub async fn run_review(
         pr_number,
         &files,
         vars_value.as_object().unwrap_or(&Map::new()),
+        &dep_facts,
     )
     .await
     {
-        Ok((markdown, data)) => {
+        Ok(outcome) => {
             let Some(with_facts) = publish_review_markdown(
                 cfg,
                 &provider,
@@ -204,7 +205,7 @@ pub async fn run_review(
                 repo_name,
                 pr_number,
                 &pr.head_sha,
-                &markdown,
+                &outcome.markdown,
                 &dep_facts,
                 publish,
             )
@@ -214,9 +215,9 @@ pub async fn run_review(
                     markdown: String::new(),
                     data: None,
                     model: agent_review_model(),
-                    served_model: None,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
+                    served_model: outcome.served_model,
+                    prompt_tokens: outcome.prompt_tokens,
+                    completion_tokens: outcome.completion_tokens,
                     cached_tokens: 0,
                     remaining_files: Vec::new(),
                     diff: String::new(),
@@ -226,11 +227,11 @@ pub async fn run_review(
             };
             return Ok(ReviewResult {
                 markdown: with_facts,
-                data: Some(data),
+                data: Some(outcome.data),
                 model: agent_review_model(),
-                served_model: None,
-                prompt_tokens: 0,
-                completion_tokens: 0,
+                served_model: outcome.served_model,
+                prompt_tokens: outcome.prompt_tokens,
+                completion_tokens: outcome.completion_tokens,
                 cached_tokens: 0,
                 remaining_files: Vec::new(),
                 diff: String::new(),

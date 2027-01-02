@@ -45,16 +45,47 @@ function MetaRow({ label, children }: { label: string; children: ReactNode }) {
 
 function StepCard({ step }: { step: AgentStepRow }) {
     if (step.step_type === 'tool') {
+        const isTerminal = !step.tool_name || step.tool_name === 'terminal';
+        const isRunning =
+            !step.timed_out && step.exit_code === null && step.duration_ms === null && step.content === null;
         const failed = step.timed_out || (step.exit_code !== null && step.exit_code !== 0);
+        const statusLabel = step.timed_out
+            ? 'TIMEOUT'
+            : step.exit_code !== null
+              ? `exit ${step.exit_code}`
+              : isRunning
+                ? 'running'
+                : 'done';
+        const statusTone = step.timed_out
+            ? 'bg-amber-500/20 text-amber-300'
+            : failed
+              ? 'bg-red-500/20 text-red-300'
+              : isRunning
+                ? 'bg-sky-500/20 text-sky-300'
+                : 'bg-emerald-500/20 text-emerald-300';
+        const showOutput = step.content !== null || step.duration_ms !== null || step.exit_code !== null;
         return (
             <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950 text-slate-100 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5 text-xs">
+                <div
+                    className={cn(
+                        'flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 px-4 py-2.5 text-xs',
+                        showOutput && 'border-b border-slate-800',
+                    )}
+                >
                     <div className="flex min-w-0 items-center gap-2">
                         <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
                             T{step.turn} · #{step.seq}
                         </span>
-                        <span className="shrink-0 font-mono text-emerald-400">$</span>
-                        <code className="truncate font-mono text-slate-100">{step.command ?? '(empty command)'}</code>
+                        {isTerminal ? (
+                            <span className="shrink-0 font-mono text-emerald-400">$</span>
+                        ) : (
+                            <span className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
+                                {step.tool_name}
+                            </span>
+                        )}
+                        <code className="truncate font-mono text-slate-100">
+                            {step.command || step.tool_name || 'tool'}
+                        </code>
                     </div>
                     <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
                         {step.duration_ms !== null ? (
@@ -65,23 +96,14 @@ function StepCard({ step }: { step: AgentStepRow }) {
                                 truncated {step.truncated_bytes}B
                             </span>
                         ) : null}
-                        <span
-                            className={cn(
-                                'rounded px-1.5 py-0.5 font-semibold',
-                                step.timed_out
-                                    ? 'bg-amber-500/20 text-amber-300'
-                                    : failed
-                                      ? 'bg-red-500/20 text-red-300'
-                                      : 'bg-emerald-500/20 text-emerald-300',
-                            )}
-                        >
-                            {step.timed_out ? 'TIMEOUT' : `exit ${step.exit_code ?? '?'}`}
-                        </span>
+                        <span className={cn('rounded px-1.5 py-0.5 font-semibold', statusTone)}>{statusLabel}</span>
                     </div>
                 </div>
-                <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-200">
-                    {step.content ?? '(no output)'}
-                </pre>
+                {showOutput ? (
+                    <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-200">
+                        {step.content ?? '(no output)'}
+                    </pre>
+                ) : null}
             </div>
         );
     }
