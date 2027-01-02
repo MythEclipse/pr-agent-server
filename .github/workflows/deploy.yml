@@ -1,0 +1,305 @@
+name: Deploy
+
+# Push-to-main deployment: build the static musl amd64 payload and systemd unit
+# once on the runner, upload them as a workflow artifact, then let the VPS PULL
+# that artifact from the GitHub API over the deploy key. Nothing is uploaded to
+# the host over scp, which avoids stalled runner->VPS binary transfers.
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: deploy
+    cancel-in-progress: false
+
+jobs:
+    build:
+        name: Build release payload (amd64 musl)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: Build frontend assets
+              run: |
+                  npm ci
+                  npm run build
+                  rm -f public/hot
+                  test -f public/build/manifest.json
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: x86_64-unknown-linux-musl
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: musl-amd64
+                  cache-on-failure: true
+
+            - name: Install musl build tools
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends musl-tools cmake
+
+            # --locked refuses to update Cargo.lock, so the deployed binary is
+            # built from exactly the dependency versions that were committed.
+            - name: Build release binary (static musl)
+              run: cargo build --release --locked --target x86_64-unknown-linux-musl --bin pr-agent-server
+
+            - name: Assemble deployment artifact
+              run: |
+                  set -Eeuo pipefail
+                  rm -rf deploy-payload
+                  mkdir -p deploy-payload payload/public payload/resources payload/deploy
+                  cp target/x86_64-unknown-linux-musl/release/pr-agent-server payload/pr-agent-server
+                  strip payload/pr-agent-server 2>/dev/null || true
+                  chmod 0755 payload/pr-agent-server
+                  file payload/pr-agent-server
+                  cp -a public/. payload/public/
+                  rm -f payload/public/hot
+                  cp -a resources/views payload/resources/views
+                  cp deploy/pr-agent-server.service payload/deploy/pr-agent-server.service
+                  test -f payload/public/build/manifest.json
+                  tar -C payload -czf deploy-payload/pr-agent-server-linux-amd64.tar.gz .
+                  sha256sum deploy-payload/pr-agent-server-linux-amd64.tar.gz \
+                    | awk '{print $1}' > deploy-payload/pr-agent-server-linux-amd64.sha256
+                  cp deploy/pr-agent-server.service deploy-payload/pr-agent-server.service
+                  ls -lh deploy-payload
+
+            - name: Upload deployment artifact
+              uses: actions/upload-artifact@v4
+              with:
+                  name: pr-agent-server-deploy
+                  path: |
+                      deploy-payload/pr-agent-server-linux-amd64.tar.gz
+                      deploy-payload/pr-agent-server-linux-amd64.sha256
+                      deploy-payload/pr-agent-server.service
+                  retention-days: 14
+                  if-no-files-found: error
+
+    deploy:
+        name: Deploy to production
+        needs: build
+        if: github.ref == 'refs/heads/main'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        permissions:
+            contents: read
+            # Required to resolve this run's artifact id for the VPS token pull.
+            actions: read
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ github.sha }}
+
+            - name: Resolve the artifact id for this run
+              id: artifact
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  ARTIFACT_NAME: pr-agent-server-deploy
+              run: |
+                  set -Eeuo pipefail
+                  response=$(curl --fail --silent --show-error \
+                    --retry 3 --retry-delay 2 --retry-all-errors \
+                    -H "Authorization: Bearer $GH_TOKEN" \
+                    -H "Accept: application/vnd.github+json" \
+                    "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts")
+                  id=$(printf '%s' "$response" \
+                    | jq -r --arg name "$ARTIFACT_NAME" '.artifacts[] | select(.name == $name) | .id' \
+                    | head -1)
+                  [ -n "$id" ] && [ "$id" != "null" ] \
+                    || { echo "::error::$ARTIFACT_NAME artifact not found on run $GITHUB_RUN_ID"; exit 1; }
+                  echo "id=$id" >> "$GITHUB_OUTPUT"
+                  echo "resolved artifact $id"
+
+            - name: Setup SSH key
+              env:
+                  SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+              run: |
+                  set -Eeuo pipefail
+                  install -m 600 -D /dev/null ~/.ssh/id_ed25519
+                  printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+                  sed -i 's/\r$//' ~/.ssh/id_ed25519
+                  ssh-keygen -y -f ~/.ssh/id_ed25519 >/dev/null
+                  ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+            - name: Check disk space on the box
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+              run: |
+                  NEED_MB=200
+                  ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" "NEED_MB=$NEED_MB bash -s" <<'DISK_REMOTE'
+                  set -euo pipefail
+                  rc=0
+                  for mount in /tmp /; do
+                    avail_mb=$(df -Pm "$mount" | awk 'NR==2 {print $4}')
+                    if [ "$avail_mb" -lt "$NEED_MB" ]; then
+                      echo "::error::$mount has ${avail_mb}MB free, need ${NEED_MB}MB."
+                      rc=1
+                    else
+                      echo "$mount: ${avail_mb}MB free (ok)"
+                    fi
+                  done
+                  df -h /tmp / || true
+                  exit $rc
+                  DISK_REMOTE
+
+            # The token arrives on stdin, never as an argv argument visible in ps.
+            - name: Ship the GitHub token to the VPS
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  printf '%s' "$GH_TOKEN" | ssh -o StrictHostKeyChecking=accept-new \
+                    "$VPS_USER@$VPS_HOST" 'umask 077; cat > /tmp/pr-agent-gh-token'
+
+            - name: Pull artifact and deploy
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+                  ARTIFACT_ID: ${{ steps.artifact.outputs.id }}
+                  REPO: ${{ github.repository }}
+                  DEPLOY_SHA: ${{ github.sha }}
+              run: |
+                  ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" \
+                    bash -s -- "$ARTIFACT_ID" "$REPO" "$DEPLOY_SHA" <<'DEPLOY_REMOTE'
+                  set -Eeuo pipefail
+                  artifact="$1"; repo="$2"; sha="$3"
+                  work=/tmp/pr-agent-payload
+                  stage=/tmp/pr-agent-artifact
+                  zip=/tmp/pr-agent-payload.zip
+
+                  rm -rf "$work" "$stage" "$zip"
+                  mkdir -p "$work" "$stage"
+
+                  # -L follows the 302 from the artifacts API to signed storage.
+                  curl -L --fail --silent --show-error \
+                    --retry 3 --retry-delay 2 --retry-all-errors \
+                    --max-time 300 --connect-timeout 20 \
+                    -H "Authorization: Bearer $(cat /tmp/pr-agent-gh-token)" \
+                    -H "Accept: application/vnd.github+json" \
+                    -o "$zip" \
+                    "https://api.github.com/repos/${repo}/actions/artifacts/${artifact}/zip"
+
+                  unzip -q "$zip" -d "$stage"
+                  echo "$(cat "$stage/pr-agent-server-linux-amd64.sha256")  pr-agent-server-linux-amd64.tar.gz" \
+                    | (cd "$stage" && sha256sum -c -)
+
+                  # --- the release payload ------------------------------------------
+                  cd /opt/pr-agent-server
+                  sudo -n rm -rf .prev
+                  sudo -n mkdir -p .prev
+                  for item in pr-agent-server public resources; do
+                    [ -e "$item" ] && sudo -n cp -a "$item" .prev/ || true
+                  done
+                  tar -xzf "$stage/pr-agent-server-linux-amd64.tar.gz" -C "$work"
+                  sudo -n rm -rf pr-agent-server public resources
+                  for item in pr-agent-server public resources; do
+                    sudo -n mv "$work/$item" ./"$item"
+                  done
+                  sudo -n chown -R root:root /opt/pr-agent-server
+                  sudo -n chmod -R a+rX /opt/pr-agent-server
+                  sudo -n chmod 0755 /opt/pr-agent-server/pr-agent-server
+                  echo "installed payload for $sha"
+
+                  # Migrations run as their own step, decoupled from application boot,
+                  # so a schema rollback and a code rollback stay independent.
+                  if [ -z "${DATABASE_URL:-}" ] && ! sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent printenv DATABASE_URL >/dev/null 2>&1; then
+                    echo "::error::DATABASE_URL is not available to bws-exec pr-agent."
+                    exit 1
+                  fi
+                  sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent \
+                    /opt/pr-agent-server/pr-agent-server migrate --force
+
+                  # --- the single unified unit --------------------------------------
+                  if [ -f "$stage/pr-agent-server.service" ]; then
+                    sudo -n install -m 644 "$stage/pr-agent-server.service" /etc/systemd/system/pr-agent-server.service
+                    echo "installed pr-agent-server.service"
+                    for legacy in pr-agent-worker.timer pr-agent-worker.service \
+                                  pr-agent-sync-hooks.timer pr-agent-sync-hooks.service \
+                                  pr-agent-vuln-fix.timer pr-agent-vuln-fix.service \
+                                  pr-agent-maintenance.timer pr-agent-maintenance.service \
+                                  'pr-agent-alert@.service' pr-agent-bun.service; do
+                      sudo -n systemctl stop "$legacy" 2>/dev/null || true
+                      sudo -n systemctl disable "$legacy" 2>/dev/null || true
+                      sudo -n rm -f "/etc/systemd/system/$legacy"
+                    done
+                    sudo -n find /etc/systemd/system -maxdepth 1 -name 'pr-agent-worker.service.bak.*' -delete
+                    sudo -n rm -f /usr/local/bin/pr-agent-alert.sh
+                    sudo -n systemctl daemon-reload
+                    sudo -n systemctl reset-failed 'pr-agent*' 2>/dev/null || true
+                    sudo -n systemctl enable pr-agent-server.service
+                  else
+                    echo "::warning::no pr-agent-server.service in artifact; the unit was NOT updated on this box"
+                  fi
+
+                  if sudo -n systemctl cat pr-agent-server.service >/dev/null 2>&1; then
+                    sudo -n systemctl restart pr-agent-server.service
+                  else
+                    echo "::warning::pr-agent-server.service is not installed on this box; the server half was NOT restarted."
+                  fi
+                  DEPLOY_REMOTE
+
+            - name: Wait for health
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+              run: |
+                  for i in $(seq 1 30); do
+                    if ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" '\
+                      main=$(sudo -n systemctl show -p MainPID --value pr-agent-server.service 2>/dev/null)
+                      [ "$main" != "0" ] || exit 1
+                      sudo -n ss -ltnp 2>/dev/null | grep -q ":4023.*pid=$main" || exit 1
+                      curl -fsS -m 2 http://127.0.0.1:4023/health' 2>/dev/null; then
+                      echo "pr-agent-server (unit MainPID) owns :4023 after ${i}s"
+                      exit 0
+                    fi
+                    sleep 1
+                  done
+                  echo "::error::pr-agent-server did not take :4023 within 30s"
+                  ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" \
+                    'sudo -n journalctl -u pr-agent-server.service -n 40 --no-pager -o cat' || true
+                  exit 1
+
+            - name: Verify the public URL
+              env:
+                  DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+              if: vars.DEPLOY_URL != ''
+              run: |
+                  set -euo pipefail
+                  for i in $(seq 1 12); do
+                    code=$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$DEPLOY_URL/health" || true)
+                    if [ "$code" = "200" ]; then
+                      echo "$DEPLOY_URL/health -> 200"
+                      exit 0
+                    fi
+                    sleep 5
+                  done
+                  echo "::error::$DEPLOY_URL/health did not return 200"
+                  exit 1
+
+            - name: Clean up staging and the token
+              if: always()
+              env:
+                  VPS_HOST: ${{ secrets.VPS_HOST }}
+                  VPS_USER: ${{ secrets.VPS_USER }}
+              run: |
+                  ssh -o StrictHostKeyChecking=accept-new "$VPS_USER@$VPS_HOST" \
+                    'rm -rf /tmp/pr-agent-payload /tmp/pr-agent-artifact /tmp/pr-agent-payload.zip /tmp/pr-agent-gh-token' || true

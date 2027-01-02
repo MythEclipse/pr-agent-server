@@ -1,20 +1,32 @@
 # syntax=docker/dockerfile:1
-# Fast multi-arch release image: packages prebuilt static musl binaries
-# (amd64 & arm64) built once in CI, avoiding duplicate Node/Rust builds inside
-# Docker. Use `Dockerfile` for standalone source builds.
-FROM alpine:3.21 AS runtime
+# Multi-arch runtime image built from prebuilt static musl binaries
+# (amd64 & arm64), built once each in .github/workflows/release.yml.
+# Expected build context (staged by the release workflow):
+#   amd64/pr-agent-server   arm64/pr-agent-server
+#   public/                 resources/views/
+FROM alpine:3.21
 
 ARG TARGETARCH
 
-RUN apk add --no-cache ca-certificates git openssh-client curl
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S pr-agent \
+    && adduser -S -G pr-agent pr-agent \
+    && mkdir -p /opt/pr-agent-server \
+    && chown pr-agent:pr-agent /opt/pr-agent-server
 
 WORKDIR /opt/pr-agent-server
 
-COPY --chmod=0755 ${TARGETARCH}/pr-agent-server ./pr-agent-server
-COPY public ./public
-COPY resources/views ./resources/views
+COPY --chown=pr-agent:pr-agent --chmod=0755 ${TARGETARCH}/pr-agent-server ./pr-agent-server
+COPY --chown=pr-agent:pr-agent public ./public
+COPY --chown=pr-agent:pr-agent resources/views ./resources/views
 
 ENV PORT=4023
 EXPOSE 4023
+USER pr-agent
+
+# BusyBox wget ships in alpine, so no extra HTTP client is needed.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:4023/health || exit 1
+
 ENTRYPOINT ["./pr-agent-server"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "4023"]
