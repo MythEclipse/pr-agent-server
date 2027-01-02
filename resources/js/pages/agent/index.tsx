@@ -169,6 +169,7 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
         const nextOffset = next.offset ?? 0;
         if (nextStatus) query.status = nextStatus;
         if (nextRepo) query.repo = nextRepo;
+        if (filters.kind) query.kind = filters.kind;
         if (nextOffset > 0) query.offset = nextOffset;
         setFetching(true);
         router.get('/agent', query, {

@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, KIND_LABEL, STATUS_LABEL, STATUS_TONE } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -135,7 +135,6 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
     const [repoFilter, setRepoFilter] = useState(filters.repo ?? '');
     const [debouncedRepo, setDebouncedRepo] = useState(filters.repo ?? '');
     const [fetching, setFetching] = useState(false);
-    const firstRender = useRef(true);
 
     const live = (counts?.queued ?? 0) + (counts?.running ?? 0);
     const totalAll = (counts?.queued ?? 0) + (counts?.running ?? 0) + (counts?.success ?? 0) + (counts?.failed ?? 0);
@@ -147,6 +146,9 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
         const nextOffset = next.offset ?? 0;
         if (nextStatus) query.status = nextStatus;
         if (nextRepo) query.repo = nextRepo;
+        if (filters.owner) query.owner = filters.owner;
+        if (filters.pr !== null && filters.pr !== undefined) query.pr = filters.pr;
+        if (filters.kind) query.kind = filters.kind;
         if (nextOffset > 0) query.offset = nextOffset;
         setFetching(true);
         router.get('/reviews', query, {
@@ -169,10 +171,6 @@ export default function ReviewsIndex({ rows, total, counts, queue, filters }: Pr
     }, [repoFilter]);
 
     useEffect(() => {
-        if (firstRender.current) {
-            firstRender.current = false;
-            return;
-        }
         const countsTimer = setInterval(() => {
             router.reload({ only: ['counts', 'queue'] });
         }, COUNTS_POLL_MS);

@@ -189,6 +189,33 @@ pub async fn finish_run(input: FinishAgentRun<'_>) {
     }
 }
 
+/// Fail unfinished `running` agent runs matching `kinds` from before `before`.
+pub async fn mark_interrupted(before: chrono::DateTime<chrono::Utc>, message: &str, kinds: &[&str]) -> usize {
+    if kinds.is_empty() {
+        return 0;
+    }
+    let before_ms = before.timestamp_millis();
+    let kind_strings: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
+    let result = db::query!(
+        "UPDATE agent_runs
+         SET status = 'failed', error = {message}, finished_at = now(), updated_at = now()
+         WHERE status = 'running'
+           AND kind IN ({...kind_strings})
+           AND finished_at IS NULL
+           AND started_at < to_timestamp({before_ms}::double precision / 1000)
+         RETURNING id"
+    )
+    .update_returning_all()
+    .await;
+    match result {
+        Ok(rows) => rows.len(),
+        Err(err) => {
+            tracing::error!(%err, "failed to mark interrupted agent runs");
+            0
+        }
+    }
+}
+
 pub async fn count_by_status() -> laravel::Result<AgentRunCounts> {
     let rows = db::query!("SELECT status, count(*)::bigint AS value FROM agent_runs GROUP BY status")
         .select()

@@ -68,7 +68,7 @@ pub enum SecurityVerdict {
  * was wrong in a different way. `</td>` and the next emoji heading are exactly
  * what the format emits only when a section ends.
  */
-const SEC_SECTION_END: &str = r"(?m)</td>|^\s*###\s|\n\s*(?:🔒|⚡|🧪|⏱️|🏅|🔫|📝|🔀|✨|🎫|🔍)\s";
+const SEC_SECTION_END: &str = r"(?m)</td>|^\s*#{2,6}\s|^\s*---\s*$|\n\s*(?:🔒|⚡|🧪|⏱️|🏅|🔫|📝|🔀|✨|🎫|🔍)\s";
 
 /**
  * The verdict words a model's YAML produced for "nothing wrong here". Matched

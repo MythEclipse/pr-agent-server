@@ -677,7 +677,13 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
         max_concurrency,
         request_retries: 0,
         per_request_timeout_sec: 0,
-        credential_configured: env_nonempty(&["PR_AGENT_HERMES_API_KEY", "PR_AGENT_AGENT_API_KEY"]).is_some(),
+        credential_configured: env_nonempty(&[
+            "PR_AGENT_HERMES_API_KEY",
+            "PR_AGENT_AGENT_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENAI_KEY",
+        ])
+        .is_some(),
     }
 }
 

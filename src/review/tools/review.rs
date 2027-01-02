@@ -150,27 +150,38 @@ pub async fn run_review(
     let render = |content: &str| render_review_response(content, cfg);
 
     if files.is_empty() || (diff.trim().is_empty() && remaining_files.is_empty()) {
-        let fallback_md = if !dep_facts.is_empty() {
-            format!(
-                "{dep_facts}\n\n## PR Reviewer Guide 🔍\n\nNo reviewable code changes found (dependency/lockfile-only bump)."
-            )
+        let fallback_body = if !dep_facts.is_empty() {
+            "## PR Reviewer Guide 🔍\n\nNo reviewable code changes found (dependency/lockfile-only bump)."
         } else {
-            "## PR Reviewer Guide 🔍\n\nNo reviewable code changes found.".to_string()
+            "## PR Reviewer Guide 🔍\n\nNo reviewable code changes found."
         };
-        if publish {
-            if cfg.persistent_comment {
-                publish_persistent(
-                    &provider,
-                    &fallback_md,
-                    "## PR Reviewer Guide 🔍",
-                    "review",
-                    cfg.final_update_message,
-                )
-                .await?;
-            } else {
-                provider.publish_comment(&fallback_md, false).await?;
-            }
-        }
+        let Some(fallback_md) = publish_review_markdown(
+            cfg,
+            &provider,
+            repo_owner,
+            repo_name,
+            pr_number,
+            &pr.head_sha,
+            fallback_body,
+            &dep_facts,
+            publish,
+        )
+        .await?
+        else {
+            return Ok(ReviewResult {
+                markdown: String::new(),
+                data: None,
+                model: cfg.model_review.clone(),
+                served_model: None,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cached_tokens: 0,
+                head_sha: pr.head_sha,
+                remaining_files: Vec::new(),
+                diff: String::new(),
+                status: "skipped".to_string(),
+            });
+        };
         return Ok(ReviewResult {
             markdown: fallback_md,
             data: Some(json!({})),
@@ -214,7 +225,7 @@ pub async fn run_review(
                 return Ok(ReviewResult {
                     markdown: String::new(),
                     data: None,
-                    model: agent_review_model(),
+                    model: agent_review_model(cfg),
                     served_model: outcome.served_model,
                     prompt_tokens: outcome.prompt_tokens,
                     completion_tokens: outcome.completion_tokens,
@@ -228,7 +239,7 @@ pub async fn run_review(
             return Ok(ReviewResult {
                 markdown: with_facts,
                 data: Some(outcome.data),
-                model: agent_review_model(),
+                model: agent_review_model(cfg),
                 served_model: outcome.served_model,
                 prompt_tokens: outcome.prompt_tokens,
                 completion_tokens: outcome.completion_tokens,
@@ -345,14 +356,12 @@ and output ONLY the `$PRReview` YAML object starting with `review:`.",
     })
 }
 
-fn agent_review_model() -> String {
-    std::env::var("PR_AGENT_MODEL")
-        .ok()
-        .as_deref()
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .unwrap_or("hermes-agent")
-        .to_string()
+fn agent_review_model(cfg: &PrAgentConfig) -> String {
+    ["PR_AGENT_HERMES_MODEL", "PR_AGENT_AGENT_MODEL", "PR_AGENT_MODEL"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| (!cfg.model_review.trim().is_empty()).then(|| cfg.model_review.clone()))
+        .unwrap_or_else(|| "hermes-agent".to_string())
 }
 
 /// Shared publish path for the agent review and the one-shot fallback.
