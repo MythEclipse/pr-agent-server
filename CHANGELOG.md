@@ -5,6 +5,15 @@
 
 * unify CI/CD pipelines across ci.yml, release.yml, deploy.yml and Dockerfile.release: tag-driven multi-arch musl releases, GHCR multi-arch images from prebuilt binaries, and push-to-main artifact-pull VPS deployment.
 
+## [1.32.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.32.0...v1.32.1) (2027-01-02)
+
+# [1.32.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.31.1...v1.32.0) (2027-01-02)
+
+
+### Features
+
+* **agent:** remove default max_turns cap for Hermes runs ([#84](https://github.com/MythEclipse/pr-agent-server/issues/84)) ([c1448af](https://github.com/MythEclipse/pr-agent-server/commit/c1448afb030388227c8434375637c91129a3d049))
+
 ## [1.31.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.31.0...v1.31.1) (2027-01-02)
 
 # [1.31.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.30.2...v1.31.0) (2027-01-02)
