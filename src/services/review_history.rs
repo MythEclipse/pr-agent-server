@@ -147,6 +147,38 @@ pub async fn cancel_queued(owner: &str, repo: &str, pr: i32) -> usize {
     }
 }
 
+/// Close `queued` review rows whose queue job is no longer active (`done` with
+/// no rerun requested, or missing) after a short grace window so missed/raced
+/// close webhooks or deploys can never leave rows stuck in `queued` forever.
+pub async fn reconcile_orphaned_queued() -> usize {
+    let result = db::query!(
+        "UPDATE reviews r
+         SET status = 'success',
+             markdown = 'Skipped: PR was merged or closed before review started.',
+             finished_at = now(),
+             updated_at = now()
+         WHERE r.kind = 'review'
+           AND r.status = 'queued'
+           AND r.finished_at IS NULL
+           AND r.created_at < now() - interval '30 seconds'
+           AND NOT EXISTS (
+               SELECT 1 FROM review_queue_jobs j
+               WHERE j.key = (r.owner || '/' || r.repo || '#' || r.pr::text)
+                 AND (j.state IN ('pending', 'running') OR j.rerun_requested = true)
+           )
+         RETURNING r.id"
+    )
+    .update_returning_all()
+    .await;
+    match result {
+        Ok(rows) => rows.len(),
+        Err(err) => {
+            tracing::error!(%err, "failed to reconcile orphaned queued reviews");
+            0
+        }
+    }
+}
+
 /// Fail unfinished rows from before `before`, returning how many were healed.
 pub async fn mark_interrupted(before: chrono::DateTime<chrono::Utc>, message: &str, statuses: &[&str]) -> usize {
     if statuses.is_empty() {

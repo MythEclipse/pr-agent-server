@@ -132,6 +132,10 @@ pub fn configure() -> ApplicationBuilder {
                 .every(Duration::from_secs(1800), tick_requeue_failed)
                 .name("review-queue-retry")
                 .when(|host| host.is_server());
+            ticks
+                .every(Duration::from_secs(60), tick_reconcile_queued)
+                .name("review-queue-reconcile")
+                .when(|host| host.is_server());
             let _ = &cfg;
         })
         .booted(|app| async move {
@@ -152,6 +156,10 @@ pub fn configure() -> ApplicationBuilder {
             .await;
             if healed > 0 {
                 tracing::info!(healed, "marked interrupted review(s) as failed");
+            }
+            let reconciled = review_history::reconcile_orphaned_queued().await;
+            if reconciled > 0 {
+                tracing::info!(reconciled, "closed orphaned queued review row(s)");
             }
             let healed_agents = crate::services::agent_history::mark_interrupted(
                 chrono::Utc::now(),
@@ -226,6 +234,14 @@ async fn tick_requeue_failed() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn tick_reconcile_queued() -> laravel::Result<()> {
+    let reconciled = review_history::reconcile_orphaned_queued().await;
+    if reconciled > 0 {
+        tracing::info!(reconciled, "closed orphaned queued review row(s)");
+    }
+    Ok(())
+}
+
 /// Run one claimed review job to completion, writing history, analytics and
 /// the terminal queue state. Failures are recorded and surfaced through the
 /// queue's `failed` state (and retried on the next re-arm window).
@@ -253,20 +269,16 @@ pub async fn run_job(job: crate::models::ReviewQueueJob, cfg: PrAgentConfig) {
                     pr = job.pr,
                     "review skipped: PR is already merged or closed"
                 );
-                let review_id = review_history::start(&job.owner, &job.repo, job.pr, "review").await;
-                review_history::finish(
-                    review_id,
-                    FinishInput {
-                        status: "success",
-                        model: None,
-                        served_model: None,
-                        markdown: Some("Skipped: PR is already merged or closed."),
-                        score: None,
-                        error: None,
-                        head_sha: job.head_sha.as_deref(),
-                    },
-                )
-                .await;
+                let cancelled = review_history::cancel_queued(&job.owner, &job.repo, job.pr).await;
+                if cancelled > 0 {
+                    tracing::info!(
+                        owner = %job.owner,
+                        repo = %job.repo,
+                        pr = job.pr,
+                        cancelled,
+                        "marked queued review row(s) skipped for closed/merged PR"
+                    );
+                }
                 if let Err(err) = queue::complete(&job.key, None).await {
                     tracing::error!(%err, key = %job.key, "failed to mark skipped review job done");
                 }

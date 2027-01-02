@@ -759,3 +759,48 @@ async fn cancel_queued_closes_orphaned_queued_review_rows(_app: Application) -> 
     assert!(still_running.finished_at.is_none());
     Ok(())
 }
+
+#[laravel::test]
+async fn reconcile_orphaned_queued_closes_done_jobs_and_preserves_active_ones(
+    _app: Application,
+) -> laravel::Result<()> {
+    // PR 62: pending queue job + old queued review -> must stay queued.
+    enq(62, Some(FIRST)).await;
+    let active_review = insert_queued("o", "r", 62, "review").await.expect("active review");
+    db::query!("UPDATE reviews SET created_at = now() - interval '2 minutes' WHERE id = {active_review}")
+        .update()
+        .await?;
+
+    // PR 63: done/cancelled queue job + old queued review -> must be closed.
+    enq(63, Some(FIRST)).await;
+    app::services::queue::cancel("o", "r", 63).await?;
+    let orphaned_review = insert_queued("o", "r", 63, "review").await.expect("orphaned review");
+    db::query!("UPDATE reviews SET created_at = now() - interval '2 minutes' WHERE id = {orphaned_review}")
+        .update()
+        .await?;
+
+    // PR 64: no queue row yet, fresh queued review -> protected by 30s grace window.
+    let fresh_review = insert_queued("o", "r", 64, "review").await.expect("fresh review");
+
+    assert_eq!(app::services::review_history::reconcile_orphaned_queued().await, 1);
+
+    let active = get_review(active_review).await?.expect("active");
+    assert_eq!(active.status, "queued");
+    assert!(active.finished_at.is_none());
+
+    let orphaned = get_review(orphaned_review).await?.expect("orphaned");
+    assert_eq!(orphaned.status, "success");
+    assert!(orphaned.finished_at.is_some());
+    assert!(
+        orphaned
+            .markdown
+            .as_deref()
+            .unwrap_or("")
+            .contains("Skipped: PR was merged or closed")
+    );
+
+    let fresh = get_review(fresh_review).await?.expect("fresh");
+    assert_eq!(fresh.status, "queued");
+    assert!(fresh.finished_at.is_none());
+    Ok(())
+}
