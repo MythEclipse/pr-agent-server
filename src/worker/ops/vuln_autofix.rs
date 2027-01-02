@@ -1327,20 +1327,6 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
     let lock_path = format!("{cwd}/{}", basename(&plan.manifest_path));
     let lock_baseline = lock_package_count(&lock_path);
 
-    if let Some(versions) = locked_versions_of(&lock_path, &plan.package_name)
-        && !versions.is_empty()
-        && versions.iter().all(|v| compare_versions(v, &plan.patched_version) >= 0)
-    {
-        let uniq: Vec<String> = dedup_vec(versions);
-        let _ = fs::remove_dir_all(&workdir);
-        return already_patched_result(format!(
-            "{} resolves only {}, all at or above {} — the advisory is stale",
-            basename(&plan.manifest_path),
-            uniq.join(", "),
-            plan.patched_version
-        ));
-    }
-
     let yarn_berry = is_yarn_berry(&workdir, &cwd);
     let command = fix_command_for(plan, yarn_berry);
     let (mut argv, mut fallback, retry_on) = match command {
@@ -1404,6 +1390,19 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
             if compare_versions(&plan.patched_version, &locked) <= 0 {
                 let forced = force_version(plan, &pkg_path, &workspace_path, &mut ctx);
                 let Some(_forced) = forced else {
+                    if let Some(versions) = locked_versions_of(&lock_path, &plan.package_name)
+                        && !versions.is_empty()
+                        && versions.iter().all(|v| compare_versions(v, &plan.patched_version) >= 0)
+                    {
+                        let uniq: Vec<String> = dedup_vec(versions);
+                        let _ = fs::remove_dir_all(&workdir);
+                        return already_patched_result(format!(
+                            "{} resolves only {}, all at or above {} — the advisory is stale",
+                            basename(&plan.manifest_path),
+                            uniq.join(", "),
+                            plan.patched_version
+                        ));
+                    }
                     let _ = fs::remove_dir_all(&workdir);
                     return manual_result(format!(
                         "{} is a direct dependency already at {locked}; the vulnerable copy is nested under another package, and this manifest has no override field to force it with",
@@ -1412,6 +1411,19 @@ pub async fn apply_plan(deps: &VulnAutofixDeps, plan: &VulnFixPlan, opts: &Apply
                 };
             }
         } else if force_version(plan, &pkg_path, &workspace_path, &mut ctx).is_none() {
+            if let Some(versions) = locked_versions_of(&lock_path, &plan.package_name)
+                && !versions.is_empty()
+                && versions.iter().all(|v| compare_versions(v, &plan.patched_version) >= 0)
+            {
+                let uniq: Vec<String> = dedup_vec(versions);
+                let _ = fs::remove_dir_all(&workdir);
+                return already_patched_result(format!(
+                    "{} resolves only {}, all at or above {} — the advisory is stale",
+                    basename(&plan.manifest_path),
+                    uniq.join(", "),
+                    plan.patched_version
+                ));
+            }
             let _ = fs::remove_dir_all(&workdir);
             return manual_result(format!(
                 "could not write an overrides entry for {} into {}",
