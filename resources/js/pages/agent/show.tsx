@@ -339,7 +339,9 @@ export default function AgentShow({ run, steps }: Props) {
                                         </MetaRow>
                                         <MetaRow label="Turns">
                                             <span className="tabular-nums">
-                                                {run.turns_used} / {run.max_turns}
+                                                {run.max_turns > 0
+                                                    ? `${run.turns_used} / ${run.max_turns}`
+                                                    : `${run.turns_used} (unlimited)`}
                                             </span>
                                         </MetaRow>
                                         <MetaRow label="Commands">

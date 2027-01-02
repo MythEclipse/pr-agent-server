@@ -2858,7 +2858,7 @@ async fn hermes_agent_spec_carries_workdir_cap_model_base_url_toolsets(_app: lar
         spec.get("workdir").and_then(|v| v.as_str()),
         Some(workdir.to_str().unwrap())
     );
-    assert_eq!(spec.get("maxTurns").and_then(|v| v.as_u64()), Some(100));
+    assert_eq!(spec.get("maxTurns"), Some(&serde_json::Value::Null));
     assert_eq!(
         spec.get("baseUrl").and_then(|v| v.as_str()),
         Some("https://9router.asepharyana.my.id/v1")
