@@ -1,3 +1,10 @@
+# [1.30.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.29.2...v1.30.0) (2027-01-02)
+
+
+### Features
+
+* **review:** wait for CI completion before starting PR reviews ([#79](https://github.com/MythEclipse/pr-agent-server/issues/79)) ([c4b2d6b](https://github.com/MythEclipse/pr-agent-server/commit/c4b2d6b1da4091fc8de79dafd7e100f88c69aca1))
+
 ## [1.29.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.29.1...v1.29.2) (2027-01-02)
 
 
