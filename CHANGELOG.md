@@ -1,3 +1,10 @@
+## [1.30.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.30.1...v1.30.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **reviews:** reconcile orphaned queued review rows for closed/merged PRs ([#81](https://github.com/MythEclipse/pr-agent-server/issues/81)) ([bbc2f1d](https://github.com/MythEclipse/pr-agent-server/commit/bbc2f1ddef6d5293bb9162a148ada2ae3c33f054))
+
 ## [1.30.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.30.0...v1.30.1) (2027-01-02)
 
 
