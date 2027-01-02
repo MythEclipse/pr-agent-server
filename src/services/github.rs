@@ -43,6 +43,20 @@ impl PullRequestData {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CiReadiness {
+    /// PR is closed or merged — do not review.
+    Closed,
+    /// Active CI check runs or commit statuses are still running / pending.
+    Pending(String),
+    /// No check runs or commit statuses exist yet, but `.github/workflows`
+    /// at `head_sha` has at least one PR-triggered workflow.
+    AwaitingStart { head_sha: String },
+    /// Either all CI checks completed (passed or failed) and commit status
+    /// is non-pending, or no CI is configured for this PR.
+    Ready { summary: String },
+}
+
 #[derive(Debug, Clone)]
 pub struct GhComment {
     pub app_id: Option<i64>,
@@ -463,6 +477,171 @@ impl<'a> GitHubProvider<'a> {
         let state = data.get("state").and_then(|v| v.as_str()).unwrap_or("");
         let merged = data.get("merged").and_then(|v| v.as_bool()).unwrap_or(false);
         Ok(state == "open" && !merged)
+    }
+
+    async fn list_check_runs(&self, token: &str, head_sha: &str) -> Result<Vec<Value>, String> {
+        let mut runs = Vec::new();
+        for page in 1..=10usize {
+            let url = format!(
+                "{}/repos/{}/{}/commits/{}/check-runs?per_page=100&page={page}",
+                self.base(),
+                self.owner,
+                self.repo_name,
+                urlencoding_encode(head_sha)
+            );
+            let data = self.auth.request("GET", &url, Some(token), None).await?;
+            let Some(page_runs) = data.get("check_runs").and_then(|v| v.as_array()) else {
+                break;
+            };
+            runs.extend(page_runs.iter().cloned());
+            let total = data.get("total_count").and_then(|v| v.as_i64());
+            if let Some(total) = total
+                && (runs.len() as i64) >= total
+            {
+                break;
+            }
+            if page_runs.is_empty() || page_runs.len() < 100 {
+                break;
+            }
+        }
+        Ok(runs)
+    }
+
+    async fn has_pr_triggered_workflow(&self, token: &str, head_sha: &str) -> bool {
+        let url = format!(
+            "{}/repos/{}/{}/contents/.github/workflows?ref={}",
+            self.base(),
+            self.owner,
+            self.repo_name,
+            urlencoding_encode(head_sha)
+        );
+        let Ok(data) = self.auth.request("GET", &url, Some(token), None).await else {
+            return false;
+        };
+        let Some(entries) = data.as_array() else {
+            return false;
+        };
+        let candidates: Vec<&Value> = entries
+            .iter()
+            .filter(|entry| {
+                let Some(obj) = entry.as_object() else {
+                    return false;
+                };
+                if let Some(t) = obj.get("type")
+                    && t.as_str() != Some("file")
+                {
+                    return false;
+                }
+                let Some(name) = obj.get("name").and_then(|v| v.as_str()) else {
+                    return false;
+                };
+                let lower = name.to_lowercase();
+                if !lower.ends_with(".yml") && !lower.ends_with(".yaml") {
+                    return false;
+                }
+                !crate::worker::pr::workflows::SELF_WORKFLOW_FILES
+                    .iter()
+                    .any(|f| *f == lower)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return false;
+        }
+        if candidates.len() > 20 {
+            return true;
+        }
+        for entry in candidates {
+            let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let path = entry
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!(".github/workflows/{name}"));
+            let Ok(yaml) = self.get_repo_file_content(&path, head_sha).await else {
+                continue;
+            };
+            if yaml.trim().is_empty() {
+                continue;
+            }
+            if let Some(wf_name) = crate::worker::pr::workflows::extract_workflow_name(&yaml)
+                && crate::worker::pr::ci::SELF_CHECK_NAMES.contains(&wf_name.as_str())
+            {
+                continue;
+            }
+            if crate::worker::pr::workflows::workflow_triggers_on_pr(&yaml) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Check whether CI on the PR head has finished (passed or failed), is
+    /// still running, hasn't started yet, or isn't configured at all.
+    pub async fn check_ci_readiness(&self) -> Result<CiReadiness, String> {
+        let pr = self.get_pr().await?;
+        if !pr.is_open() {
+            return Ok(CiReadiness::Closed);
+        }
+        if pr.head_sha.is_empty() {
+            return Ok(CiReadiness::Ready {
+                summary: "missing head sha".to_string(),
+            });
+        }
+        let token = self.token().await?;
+        let all_runs = self.list_check_runs(&token, &pr.head_sha).await?;
+        let real_runs: Vec<&Value> = all_runs
+            .iter()
+            .filter(|run| {
+                let name = run.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                !crate::worker::pr::ci::SELF_CHECK_NAMES.contains(&name)
+            })
+            .collect();
+        let pending_runs: Vec<&str> = real_runs
+            .iter()
+            .filter(|run| run.get("status").and_then(|v| v.as_str()) != Some("completed"))
+            .map(|run| run.get("name").and_then(|v| v.as_str()).unwrap_or("unknown"))
+            .collect();
+        if !pending_runs.is_empty() {
+            let names = pending_runs.into_iter().take(3).collect::<Vec<_>>().join(", ");
+            return Ok(CiReadiness::Pending(format!("check runs still running: {names}")));
+        }
+
+        let status_url = format!(
+            "{}/repos/{}/{}/commits/{}/status",
+            self.base(),
+            self.owner,
+            self.repo_name,
+            urlencoding_encode(&pr.head_sha)
+        );
+        let status_count = match self.auth.request("GET", &status_url, Some(&token), None).await {
+            Ok(data) => {
+                let total_count = data.get("total_count").and_then(|v| v.as_i64()).unwrap_or(0);
+                let state = data.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                if total_count > 0 && state == "pending" {
+                    return Ok(CiReadiness::Pending("commit status pending".to_string()));
+                }
+                total_count
+            }
+            Err(_) => 0,
+        };
+
+        if !real_runs.is_empty() || status_count > 0 {
+            return Ok(CiReadiness::Ready {
+                summary: format!(
+                    "{} check run(s) completed, {} commit status(es)",
+                    real_runs.len(),
+                    status_count
+                ),
+            });
+        }
+
+        if self.has_pr_triggered_workflow(&token, &pr.head_sha).await {
+            return Ok(CiReadiness::AwaitingStart { head_sha: pr.head_sha });
+        }
+
+        Ok(CiReadiness::Ready {
+            summary: "no CI configured".to_string(),
+        })
     }
 
     pub async fn get_pr_description(&self, _full: bool) -> Result<String, String> {

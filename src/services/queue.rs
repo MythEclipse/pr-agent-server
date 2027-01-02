@@ -202,6 +202,30 @@ pub async fn complete(key: &str, error: Option<&str>) -> laravel::Result<bool> {
     .await
 }
 
+/// Return a `running` job back to `pending` after `delay_secs`, releasing the
+/// concurrency slot immediately. When `count_attempt` is false, restores the
+/// attempt counter so waiting for CI does not consume retry attempts. If a new
+/// delivery set `rerun_requested` while this job was running, re-check now.
+pub async fn defer(key: &str, delay_secs: i64, count_attempt: bool) -> laravel::Result<bool> {
+    let delay_secs = delay_secs.max(1);
+    let rows = db::query!(
+        "UPDATE review_queue_jobs
+         SET state = 'pending',
+             attempts = CASE WHEN {count_attempt} THEN attempts ELSE GREATEST(attempts - 1, 0) END,
+             run_after = CASE
+                 WHEN rerun_requested THEN now()
+                 ELSE now() + ({delay_secs} * interval '1 second')
+             END,
+             rerun_requested = false,
+             updated_at = now()
+         WHERE key = {key} AND state = 'running'
+         RETURNING id"
+    )
+    .update_returning_all()
+    .await?;
+    Ok(!rows.is_empty())
+}
+
 /// Cancel queued work for a PR that has been closed or merged: pending jobs
 /// become `done`, and running jobs have `rerun_requested` cleared so they do
 /// not re-run after finishing.

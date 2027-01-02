@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use laravel::container::Inject;
 use laravel::foundation::{self, ApplicationBuilder};
@@ -12,12 +13,38 @@ use crate::models::{Review, User};
 use crate::review::tools;
 use crate::routes;
 use crate::services::analytics::{self, BunAnalyticsRecord};
+use crate::services::github::{CiReadiness, GitHubProvider};
 use crate::services::queue;
 use crate::services::review_history::{self, FinishInput};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 const DEFAULT_QUEUE_CONCURRENCY: usize = 2;
+const CI_POLL_DELAY_SECS: i64 = 30;
+const CI_START_GRACE_SECS: u64 = 90;
+const CI_START_TRACKER_TTL_SECS: u64 = 600;
+
+static AWAITING_CI_START: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn should_wait_for_ci_start(job_key: &str, head_sha: &str) -> bool {
+    let mut map = AWAITING_CI_START.lock().unwrap_or_else(|e| e.into_inner());
+    let ttl = Duration::from_secs(CI_START_TRACKER_TTL_SECS);
+    map.retain(|_, seen| seen.elapsed() <= ttl);
+    let key = format!("{job_key}@{head_sha}");
+    let first_seen = *map.entry(key.clone()).or_insert_with(Instant::now);
+    if first_seen.elapsed() < Duration::from_secs(CI_START_GRACE_SECS) {
+        true
+    } else {
+        map.remove(&key);
+        false
+    }
+}
+
+fn clear_ci_start_wait(job_key: &str) {
+    let prefix = format!("{job_key}@");
+    let mut map = AWAITING_CI_START.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|k, _| !k.starts_with(&prefix));
+}
 
 fn queue_concurrency() -> usize {
     std::env::var("PR_AGENT_QUEUE_CONCURRENCY")
@@ -205,6 +232,101 @@ pub async fn run_job(job: crate::models::ReviewQueueJob, cfg: PrAgentConfig) {
             tracing::error!(%err, key = %job.key, "failed to close out-of-scope review job");
         }
         return;
+    }
+    if !cfg.private_key_pem.trim().is_empty() {
+        let gh = GitHubProvider::new(&cfg, &job.owner, &job.repo, job.pr, &cfg.private_key_pem);
+        match gh.check_ci_readiness().await {
+            Ok(CiReadiness::Closed) => {
+                clear_ci_start_wait(&job.key);
+                tracing::info!(
+                    owner = %job.owner,
+                    repo = %job.repo,
+                    pr = job.pr,
+                    "review skipped: PR is already merged or closed"
+                );
+                let review_id = review_history::start(&job.owner, &job.repo, job.pr, "review").await;
+                review_history::finish(
+                    review_id,
+                    FinishInput {
+                        status: "success",
+                        model: None,
+                        served_model: None,
+                        markdown: Some("Skipped: PR is already merged or closed."),
+                        score: None,
+                        error: None,
+                        head_sha: job.head_sha.as_deref(),
+                    },
+                )
+                .await;
+                if let Err(err) = queue::complete(&job.key, None).await {
+                    tracing::error!(%err, key = %job.key, "failed to mark skipped review job done");
+                }
+                return;
+            }
+            Ok(CiReadiness::Pending(reason)) => {
+                tracing::info!(
+                    owner = %job.owner,
+                    repo = %job.repo,
+                    pr = job.pr,
+                    reason = %reason,
+                    delay_secs = CI_POLL_DELAY_SECS,
+                    "waiting for CI to finish before starting review"
+                );
+                if let Err(err) = queue::defer(&job.key, CI_POLL_DELAY_SECS, false).await {
+                    tracing::error!(%err, key = %job.key, "failed to defer pending-CI review job");
+                }
+                return;
+            }
+            Ok(CiReadiness::AwaitingStart { head_sha }) => {
+                if should_wait_for_ci_start(&job.key, &head_sha) {
+                    tracing::info!(
+                        owner = %job.owner,
+                        repo = %job.repo,
+                        pr = job.pr,
+                        head_sha = %head_sha,
+                        delay_secs = CI_POLL_DELAY_SECS,
+                        "CI workflow configured but no checks reported yet; deferring review"
+                    );
+                    if let Err(err) = queue::defer(&job.key, CI_POLL_DELAY_SECS, false).await {
+                        tracing::error!(%err, key = %job.key, "failed to defer awaiting-CI review job");
+                    }
+                    return;
+                }
+                tracing::info!(
+                    owner = %job.owner,
+                    repo = %job.repo,
+                    pr = job.pr,
+                    head_sha = %head_sha,
+                    "no CI checks started within grace window; proceeding with review"
+                );
+            }
+            Ok(CiReadiness::Ready { summary }) => {
+                clear_ci_start_wait(&job.key);
+                tracing::info!(
+                    owner = %job.owner,
+                    repo = %job.repo,
+                    pr = job.pr,
+                    summary = %summary,
+                    "CI gate satisfied; starting review"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    owner = %job.owner,
+                    repo = %job.repo,
+                    pr = job.pr,
+                    attempts = job.attempts,
+                    error = %err,
+                    "failed to check CI readiness"
+                );
+                if job.attempts <= 2 {
+                    if let Err(defer_err) = queue::defer(&job.key, CI_POLL_DELAY_SECS, true).await {
+                        tracing::error!(%defer_err, key = %job.key, "failed to defer review job after CI check error");
+                    }
+                    return;
+                }
+            }
+        }
     }
     let review_id = review_history::start(&job.owner, &job.repo, job.pr, "review").await;
     let analytics_dir = cfg.analytics_dir.clone();
