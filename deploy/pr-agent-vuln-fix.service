@@ -23,7 +23,7 @@
 # `fix/vuln-<unit>` branch already has an open PR is reported as
 # `alreadyOpen` and skipped, and the lane work is a config sync.
 [Unit]
-Description=PR-Agent vulnerability autofix (Dependabot lanes + dependency bumps)
+Description=PR-Agent security autofix (Dependabot + Code Scanning)
 Documentation=https://github.com/MythEclipse/pr-agent-server
 After=network-online.target
 Wants=network-online.target

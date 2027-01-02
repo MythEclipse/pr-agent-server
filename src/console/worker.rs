@@ -13,6 +13,8 @@ async fn worker(
     #[arg(long)] sync_hooks: bool,
     #[arg(long)] fix_vulns: bool,
     #[arg(long)] scan_vulns: bool,
+    #[arg(long)] fix_code_scanning: bool,
+    #[arg(long)] scan_code_scanning: bool,
     #[arg(long)] maintain: bool,
     #[arg(long)] enforce_settings: bool,
     #[arg(long)] hygiene: bool,
@@ -49,6 +51,12 @@ async fn worker(
     }
     if scan_vulns {
         argv.push("--scan-vulns".to_string());
+    }
+    if fix_code_scanning {
+        argv.push("--fix-code-scanning".to_string());
+    }
+    if scan_code_scanning {
+        argv.push("--scan-code-scanning".to_string());
     }
     if maintain {
         argv.push("--maintain".to_string());

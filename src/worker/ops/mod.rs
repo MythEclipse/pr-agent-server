@@ -3,6 +3,7 @@
 //! vulnerability fixer (one module per legacy `worker/src/ops/*.ts` file).
 
 pub mod ci_triage;
+pub mod code_scanning_autofix;
 pub mod disk_guard;
 pub mod hygiene;
 pub mod repo_list;

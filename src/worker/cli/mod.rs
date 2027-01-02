@@ -13,10 +13,12 @@ use crate::worker::deps::{TMP_BASE, WorkerDeps};
 use crate::worker::env::bootstrap_env;
 use crate::worker::lock::{LOCK_FILE, TIMER_LOCK_BUDGET_MS, WorkerLock, acquire_with_wait, lock_deferred_line};
 use crate::worker::ops::ci_triage::run_triage;
+use crate::worker::ops::code_scanning_autofix::{CodeScanningAutofixDeps, run_code_scanning_autofix};
 use crate::worker::ops::disk_guard::{DiskGuardOptions, guard_disk, node_disk_deps};
 use crate::worker::ops::hygiene::run_hygiene;
 use crate::worker::ops::repo_list::list_all_owned_repos;
 use crate::worker::ops::repo_settings::enforce_repo_settings;
+use crate::worker::ops::security::{code_scanning_url, fetch_open_code_scanning_alerts_result};
 use crate::worker::ops::sync_hooks::{SyncHooksDeps, dependabot_template_body, run_sync_hooks};
 use crate::worker::ops::vuln_autofix::{VulnAutofixDeps, run_vuln_autofix};
 use crate::worker::ops::vuln_fixer::{
@@ -105,6 +107,12 @@ pub async fn run_cli(argv: &[String]) -> i32 {
     }
     if has_flag(argv, "--scan-vulns") {
         return audit_vulns(argv).await;
+    }
+    if has_flag(argv, "--fix-code-scanning") {
+        return fix_code_scanning(argv).await;
+    }
+    if has_flag(argv, "--scan-code-scanning") {
+        return audit_code_scanning(argv).await;
     }
     if has_flag(argv, "--maintain")
         || has_flag(argv, "--enforce-settings")
@@ -430,11 +438,233 @@ async fn fix_vulns(argv: &[String]) -> i32 {
             println!("   {}  ({} open)", dependabot_url(&r.repo), r.open_alerts);
         }
     }
+
+    let cs_fixes = run_code_scanning_autofix(
+        CodeScanningAutofixDeps {
+            api: deps.api.clone(),
+            agent: deps.agent.clone(),
+            dry,
+            report: Arc::new(|line| println!("{line}")),
+            max_per_repo: None,
+            max_total_plans: None,
+            clone_url_override: None,
+        },
+        &token,
+        &repos,
+    )
+    .await;
+    if dry {
+        let cs_fixable_repos = cs_fixes.per_repo.iter().filter(|r| r.fixable > 0).count();
+        println!(
+            "code-scanning-fix: DRY RUN — {cs_fixable_repos} repo(s) have fixable code-scanning alerts. Nothing pushed."
+        );
+    } else {
+        println!(
+            "code-scanning-fix: {} PR(s) opened, {} already open, {} left for a human, {} failed, across {} repo(s).",
+            cs_fixes.opened,
+            cs_fixes.already_open,
+            cs_fixes.manual,
+            cs_fixes.failed,
+            list.repos.len()
+        );
+    }
+    let mut cs_still_open: Vec<_> = cs_fixes
+        .per_repo
+        .iter()
+        .filter(|r| r.open_alerts > 0 && !r.unreadable && !r.unavailable)
+        .collect();
+    cs_still_open.sort_by_key(|r| std::cmp::Reverse(r.open_alerts));
+    if !cs_still_open.is_empty() {
+        println!("code-scanning-fix: Code Scanning pages still carrying open alerts:");
+        for r in cs_still_open {
+            println!("   {}  ({} open)", code_scanning_url(&r.repo), r.open_alerts);
+        }
+    }
+
     lock.release();
-    if fixes.failed > 0 {
+    if fixes.failed > 0 || cs_fixes.failed > 0 {
         1
     } else {
         sync_hooks_exit_code(&res.lines)
+    }
+}
+
+async fn fix_code_scanning(argv: &[String]) -> i32 {
+    if !sync_hooks_gate_enabled() {
+        eprintln!(
+            "pr-queue-worker: --fix-code-scanning is gated. Set PR_AGENT_SYNC_HOOKS=1 to open autofix PRs across owned repos."
+        );
+        return 1;
+    }
+    let dry = has_flag(argv, "--dry");
+    let lock_path = LOCK_FILE;
+    let waited_from = Instant::now();
+    let lock = match acquire_with_wait(lock_path, TIMER_LOCK_BUDGET_MS, 250).await {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            println!(
+                "{}",
+                lock_deferred_line("code-scanning-fix", lock_path, waited_from.elapsed().as_millis() as u64)
+            );
+            return 0;
+        }
+        Err(err) => {
+            eprintln!("pr-queue-worker: lock error: {err}");
+            return 1;
+        }
+    };
+    let report = Arc::new(Report::new());
+    let deps = match WorkerDeps::from_env(dry, report) {
+        Ok(deps) => deps,
+        Err(message) => {
+            eprintln!("pr-queue-worker: {message}");
+            lock.release();
+            return 1;
+        }
+    };
+    let disk = guard_disk(
+        &node_disk_deps(
+            Arc::new(|args: &[String], _cwd: Option<&str>, timeout: u64| {
+                crate::worker::deps::run_proc(args, None, timeout.max(600))
+            }),
+            Arc::new(|line| println!("{line}")),
+        ),
+        &DiskGuardOptions {
+            base: work_base(),
+            reap_at_pct: if dry { Some(101) } else { None },
+            system_path: None,
+        },
+    );
+    if disk.refuse && !dry {
+        eprintln!("code-scanning-fix: refusing to start — disk is too full for another clone");
+        lock.release();
+        return 1;
+    }
+    let token = deps.fetch_gh_token();
+    if token.is_empty() {
+        eprintln!("code-scanning-fix: no GitHub token available — no PRs opened");
+        lock.release();
+        return 1;
+    }
+    let list = list_all_owned_repos(&deps.api, &token).await;
+    if list.repos.is_empty() {
+        eprintln!(
+            "code-scanning-fix: could not list any repo (HTTP {})",
+            if list.ok { 200 } else { list.status }
+        );
+        lock.release();
+        return 1;
+    }
+    let repos: Vec<String> = list.repos.iter().map(|r| r.full_name.clone()).collect();
+    let fixes = run_code_scanning_autofix(
+        CodeScanningAutofixDeps {
+            api: deps.api.clone(),
+            agent: deps.agent.clone(),
+            dry,
+            report: Arc::new(|line| println!("{line}")),
+            max_per_repo: None,
+            max_total_plans: None,
+            clone_url_override: None,
+        },
+        &token,
+        &repos,
+    )
+    .await;
+    if dry {
+        let fixable_repos = fixes.per_repo.iter().filter(|r| r.fixable > 0).count();
+        println!(
+            "code-scanning-fix: DRY RUN — {fixable_repos} repo(s) have fixable code-scanning alerts. Nothing pushed."
+        );
+    } else {
+        println!(
+            "code-scanning-fix: {} PR(s) opened, {} already open, {} left for a human, {} failed, across {} repo(s).",
+            fixes.opened,
+            fixes.already_open,
+            fixes.manual,
+            fixes.failed,
+            list.repos.len()
+        );
+    }
+    let mut still_open: Vec<_> = fixes
+        .per_repo
+        .iter()
+        .filter(|r| r.open_alerts > 0 && !r.unreadable && !r.unavailable)
+        .collect();
+    still_open.sort_by_key(|r| std::cmp::Reverse(r.open_alerts));
+    if !still_open.is_empty() {
+        println!("code-scanning-fix: Code Scanning pages still carrying open alerts:");
+        for r in still_open {
+            println!("   {}  ({} open)", code_scanning_url(&r.repo), r.open_alerts);
+        }
+    }
+    lock.release();
+    if fixes.failed > 0 { 1 } else { 0 }
+}
+
+async fn audit_code_scanning(argv: &[String]) -> i32 {
+    let report = Arc::new(Report::new());
+    let deps = match WorkerDeps::from_env(has_flag(argv, "--dry"), report) {
+        Ok(deps) => deps,
+        Err(message) => {
+            eprintln!("pr-queue-worker: {message}");
+            return 1;
+        }
+    };
+    let token = deps.fetch_gh_token();
+    if token.is_empty() {
+        eprintln!("code-scanning-scan: no GitHub token available");
+        return 1;
+    }
+    let listed = list_all_owned_repos(&deps.api, &token).await;
+    if listed.repos.is_empty() {
+        eprintln!(
+            "code-scanning-scan: failed to list repos (HTTP {})",
+            if listed.ok { 200 } else { listed.status }
+        );
+        return 1;
+    }
+    let repos: Vec<String> = listed.repos.iter().map(|r| r.full_name.clone()).collect();
+    println!(
+        "🔍 Scanning GitHub Code Scanning alerts across {} repositories...",
+        repos.len()
+    );
+    let mut total_alerts = 0usize;
+    let mut unreadable = 0usize;
+    for repo in &repos {
+        let res = fetch_open_code_scanning_alerts_result(&deps.api, repo, &token).await;
+        if res.unavailable {
+            continue;
+        }
+        if !res.ok {
+            unreadable += 1;
+            println!(
+                "   ⚠️  {repo}: code-scanning alerts unreadable (HTTP {}) — NOT counted as clean",
+                res.status
+            );
+            continue;
+        }
+        if !res.alerts.is_empty() {
+            total_alerts += res.alerts.len();
+            println!("   📄 {}  ({} open)", code_scanning_url(repo), res.alerts.len());
+            for alert in &res.alerts {
+                let loc = &alert.most_recent_instance.location;
+                let sev = crate::worker::ops::code_scanning_autofix::effective_severity(&alert.rule);
+                println!(
+                    "      #{} [{sev}] {} @ {}:{}",
+                    alert.number, alert.rule.id, loc.path, loc.start_line
+                );
+            }
+        }
+    }
+    if total_alerts == 0 && unreadable == 0 {
+        println!("✅ No open GitHub Code Scanning alerts found across any repository!");
+    } else if total_alerts > 0 {
+        println!("⚠️ Total {total_alerts} open GitHub Code Scanning alert(s) found.");
+    }
+    if unreadable == repos.len() && !repos.is_empty() {
+        1
+    } else {
+        0
     }
 }
 

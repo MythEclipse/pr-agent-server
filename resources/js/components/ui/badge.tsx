@@ -82,6 +82,7 @@ export const AGENT_STATUS_LABEL: Record<string, string> = {
 export const AGENT_KIND_LABEL: Record<string, string> = {
     review: 'PR review',
     autofix: 'PR fix',
+    code_scanning: 'Code scanning',
     sync_conflicts: 'Sync conflict',
     sync_quality: 'Sync quality',
     other: 'Agent task',
