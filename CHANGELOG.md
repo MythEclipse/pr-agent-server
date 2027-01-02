@@ -1,3 +1,10 @@
+## [1.29.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.29.0...v1.29.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **review:** delegate reviews to full Hermes agent, emit pure markdown, and render HTML in FE ([#77](https://github.com/MythEclipse/pr-agent-server/issues/77)) ([a77f655](https://github.com/MythEclipse/pr-agent-server/commit/a77f6555d615f3246548e72256818a0760e0f663))
+
 # [1.29.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.28.6...v1.29.0) (2026-12-31)
 
 
