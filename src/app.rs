@@ -153,6 +153,15 @@ pub fn configure() -> ApplicationBuilder {
             if healed > 0 {
                 tracing::info!(healed, "marked interrupted review(s) as failed");
             }
+            let healed_agents = crate::services::agent_history::mark_interrupted(
+                chrono::Utc::now(),
+                "interrupted: the server exited while this review agent run was active",
+                &["review"],
+            )
+            .await;
+            if healed_agents > 0 {
+                tracing::info!(healed_agents, "marked interrupted review agent run(s) as failed");
+            }
             if let Ok(requeued) = queue::requeue_failed(5, 24 * 60 * 60 * 1000).await
                 && requeued > 0 {
                     tracing::info!(requeued, "re-armed failed jobs from the last 24h");

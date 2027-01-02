@@ -1031,3 +1031,84 @@ class AIAgent:
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[laravel::test]
+async fn agent_runs_api_accepts_review_kind_filter(app: Application) -> laravel::Result<()> {
+    let admin = create_admin().await?;
+    agent_history::start_run(StartAgentRun {
+        label: "pr-agent-review-o-r-1",
+        kind: agent_history::kind_from_label("pr-agent-review-o-r-1"),
+        repo: Some("o/r"),
+        pr: Some(1),
+        model: "claude-sonnet-5-5",
+        tool_name: "all",
+        max_turns: 100,
+        prompt: "Review PR",
+    })
+    .await
+    .expect("review run");
+    agent_history::start_run(StartAgentRun {
+        label: "agent_pr_2",
+        kind: agent_history::kind_from_label("agent_pr_2"),
+        repo: Some("o/r"),
+        pr: Some(2),
+        model: "claude-sonnet-5-5",
+        tool_name: "all",
+        max_turns: 100,
+        prompt: "Fix PR",
+    })
+    .await
+    .expect("autofix run");
+
+    let resp = app.get("/api/v1/agent/runs?kind=review").acting_as(&admin).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json();
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["rows"][0]["kind"], "review");
+    Ok(())
+}
+
+#[laravel::test]
+async fn agent_history_mark_interrupted_only_heals_matching_kinds(_app: Application) -> laravel::Result<()> {
+    let review_id = agent_history::start_run(StartAgentRun {
+        label: "pr-agent-review-o-r-10",
+        kind: "review",
+        repo: Some("o/r"),
+        pr: Some(10),
+        model: "claude-sonnet-5-5",
+        tool_name: "all",
+        max_turns: 100,
+        prompt: "Review PR",
+    })
+    .await
+    .expect("review run");
+    let autofix_id = agent_history::start_run(StartAgentRun {
+        label: "agent_pr_11",
+        kind: "autofix",
+        repo: Some("o/r"),
+        pr: Some(11),
+        model: "claude-sonnet-5-5",
+        tool_name: "all",
+        max_turns: 100,
+        prompt: "Fix PR",
+    })
+    .await
+    .expect("autofix run");
+
+    let healed = agent_history::mark_interrupted(
+        chrono::Utc::now() + chrono::Duration::seconds(5),
+        "interrupted",
+        &["review"],
+    )
+    .await;
+    assert_eq!(healed, 1);
+
+    let review_run = agent_history::get_run(review_id).await?.expect("review run");
+    assert_eq!(review_run.status, "failed");
+    assert_eq!(review_run.error.as_deref(), Some("interrupted"));
+
+    let autofix_run = agent_history::get_run(autofix_id).await?.expect("autofix run");
+    assert_eq!(autofix_run.status, "running");
+    assert!(autofix_run.finished_at.is_none());
+    Ok(())
+}

@@ -730,3 +730,32 @@ async fn defer_with_count_attempt_keeps_incremented_attempts(_app: Application) 
     assert_eq!(row.try_get::<i32>("attempts")?, 1);
     Ok(())
 }
+
+#[laravel::test]
+async fn cancel_queued_closes_orphaned_queued_review_rows(_app: Application) -> laravel::Result<()> {
+    let queued_id = insert_queued("o", "r", 61, "review").await.expect("queued row");
+    let running_id = start("o", "r", 61, "review").await.expect("running row");
+    // Ensure queued_id stays queued and running_id is running (start flips newest queued row).
+    assert_eq!(queued_id, running_id);
+    let orphaned_queued = insert_queued("o", "r", 61, "review")
+        .await
+        .expect("orphaned queued row");
+
+    assert_eq!(app::services::review_history::cancel_queued("o", "r", 61).await, 1);
+
+    let cancelled = get_review(orphaned_queued).await?.expect("cancelled row");
+    assert_eq!(cancelled.status, "success");
+    assert!(cancelled.finished_at.is_some());
+    assert!(
+        cancelled
+            .markdown
+            .as_deref()
+            .unwrap_or("")
+            .contains("Skipped: PR was merged or closed")
+    );
+
+    let still_running = get_review(running_id).await?.expect("running row");
+    assert_eq!(still_running.status, "running");
+    assert!(still_running.finished_at.is_none());
+    Ok(())
+}

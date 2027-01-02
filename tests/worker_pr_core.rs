@@ -432,6 +432,18 @@ fn reachable_score_range_is_2_to_10() {
     );
 }
 
+#[test]
+fn safety_stops_security_section_at_footer_heading_and_rule() {
+    let with_commit_footer = "## PR Reviewer Guide 🔍\n\n### ⚡ Key issues to review\n\nNo key issues identified\n\n### ⏱️ Estimated effort to review: 1\n\n### 🔒 No security concerns identified\n\n#### (Review updated until commit abcdef1234567)\n";
+    assert!(analyze_review_safety(with_commit_footer).safe);
+
+    let with_partial_rule = "## PR Reviewer Guide 🔍\n\n### ⚡ Key issues to review\n\nNo key issues identified\n\n### ⏱️ Estimated effort to review: 1\n\n### 🔒 No security concerns identified\n\n---\n\n**⚠️ Partial review — 2 file(s) were not analysed.**\n";
+    assert!(analyze_review_safety(with_partial_rule).safe);
+
+    let real_concern_with_footer = "## PR Reviewer Guide 🔍\n\n### 🔒 Security concerns\n\nSQL injection risk in query builder.\n\n#### (Review updated until commit abcdef1234567)\n";
+    assert!(!analyze_review_safety(real_concern_with_footer).safe);
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // toolchain pins — toolchain_pin_violation
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -181,6 +181,17 @@ pub async fn handle_webhook(
                     tracing::debug!(%err, owner, repo, pr = pr_number, "could not cancel queued review");
                 }
             }
+            let cancelled_reviews =
+                crate::services::review_history::cancel_queued(&owner, &repo, pr_number as i32).await;
+            if cancelled_reviews > 0 {
+                tracing::info!(
+                    owner,
+                    repo,
+                    pr = pr_number,
+                    cancelled_reviews,
+                    "marked queued review history row(s) skipped for closed/merged PR"
+                );
+            }
         }
         return (200, json!({ "ok": true, "ignored": true }));
     }

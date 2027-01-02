@@ -124,6 +124,29 @@ pub async fn finish(id: Option<i64>, input: FinishInput<'_>) {
     }
 }
 
+/// Close any still-queued review rows for a PR that was closed or merged
+/// before execution started so they do not stay stuck in `queued`.
+pub async fn cancel_queued(owner: &str, repo: &str, pr: i32) -> usize {
+    let result = db::query!(
+        "UPDATE reviews
+         SET status = 'success',
+             markdown = 'Skipped: PR was merged or closed before review started.',
+             finished_at = now(),
+             updated_at = now()
+         WHERE owner = {owner} AND repo = {repo} AND pr = {pr} AND status = 'queued'
+         RETURNING id"
+    )
+    .update_returning_all()
+    .await;
+    match result {
+        Ok(rows) => rows.len(),
+        Err(err) => {
+            tracing::error!(%err, owner, repo, pr, "failed to cancel queued review rows");
+            0
+        }
+    }
+}
+
 /// Fail unfinished rows from before `before`, returning how many were healed.
 pub async fn mark_interrupted(before: chrono::DateTime<chrono::Utc>, message: &str, statuses: &[&str]) -> usize {
     if statuses.is_empty() {

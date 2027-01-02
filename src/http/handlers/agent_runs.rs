@@ -17,7 +17,7 @@ pub struct AgentRunListQuery {
 }
 
 const STATUSES: [&str; 5] = ["running", "success", "failed", "timed_out", "budget_exhausted"];
-const KINDS: [&str; 4] = ["autofix", "sync_conflicts", "sync_quality", "other"];
+const KINDS: [&str; 5] = ["review", "autofix", "sync_conflicts", "sync_quality", "other"];
 
 fn to_filter(query: &AgentRunListQuery) -> laravel::Result<AgentRunFilter> {
     if let Some(status) = &query.status
