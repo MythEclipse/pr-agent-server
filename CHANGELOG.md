@@ -1,3 +1,10 @@
+## [1.30.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.30.0...v1.30.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **review:** fix safety footer boundary, close cleanup, agent kind filter, and live polling ([#80](https://github.com/MythEclipse/pr-agent-server/issues/80)) ([e1260f5](https://github.com/MythEclipse/pr-agent-server/commit/e1260f55e1b04a4d9afaa5c8bf3c5d8f6450e318))
+
 # [1.30.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.29.2...v1.30.0) (2027-01-02)
 
 
