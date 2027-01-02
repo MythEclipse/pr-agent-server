@@ -1,3 +1,10 @@
+## [Unreleased]
+
+
+### Continuous Integration
+
+* unify CI/CD pipelines across ci.yml, release.yml, deploy.yml and Dockerfile.release: tag-driven multi-arch musl releases, GHCR multi-arch images from prebuilt binaries, and push-to-main artifact-pull VPS deployment.
+
 ## [1.32.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.32.0...v1.32.1) (2027-01-02)
 
 # [1.32.0](https://github.com/MythEclipse/pr-agent-server/compare/v1.31.1...v1.32.0) (2027-01-02)

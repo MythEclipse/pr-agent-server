@@ -1,87 +1,97 @@
 name: Release
 
-# One workflow, four jobs: derive the version from conventional commits, build
-# the frontend once, build static musl binaries once each for amd64 and arm64
-# (and attach them to the GitHub Release), then package those exact prebuilt
-# binaries into a multi-arch GHCR image via `Dockerfile.release` — zero
+# Tag-driven release: a `vX.Y.Z` tag (or workflow_dispatch for an existing tag)
+# builds the frontend once, builds each static musl binary ONCE per architecture,
+# attaches both archives to the GitHub Release, and packages those exact
+# prebuilt binaries into a multi-arch GHCR image via Dockerfile.release — no
 # duplicate Node or Rust builds inside Docker.
+
 on:
     push:
-        branches: [main, master]
+        tags: ['v*']
     workflow_dispatch:
+        inputs:
+            tag:
+                description: 'Existing vX.Y.Z tag to (re)publish'
+                required: true
+                type: string
 
 permissions:
     contents: write
-    pull-requests: write
-    issues: write
     packages: write
 
+concurrency:
+    group: release
+    cancel-in-progress: false
+
 jobs:
-    release:
-        if: github.actor != 'dependabot[bot]' && github.actor != 'renovate[bot]'
+    validate:
+        name: Validate release tag
         runs-on: ubuntu-24.04
-        timeout-minutes: 20
-        concurrency:
-            group: semantic-release
-            cancel-in-progress: false
+        timeout-minutes: 10
         outputs:
-            version: ${{ steps.publish.outputs.version }}
+            version: ${{ steps.check.outputs.version }}
+            tag: ${{ steps.check.outputs.tag }}
         steps:
-            - name: Checkout
-              uses: actions/checkout@v7
+            - uses: actions/checkout@v7
               with:
-                  fetch-depth: 0
-                  persist-credentials: true
+                  ref: ${{ inputs.tag || github.ref }}
+                  fetch-depth: 1
 
-            - name: Setup Node
-              uses: actions/setup-node@v7
-              with:
-                  node-version: 24
-
-            - name: Install semantic-release
-              run: |
-                  npm install --prefix "$RUNNER_TEMP/sr" --no-save \
-                    semantic-release@^24 \
-                    @semantic-release/changelog@^6 \
-                    @semantic-release/exec@^6 \
-                    @semantic-release/git@^10 \
-                    @semantic-release/npm@^12
-                  echo "$RUNNER_TEMP/sr/node_modules/.bin" >> "$GITHUB_PATH"
-
-            - name: Run semantic-release
-              id: publish
+            - name: Validate tag against Cargo.toml version
+              id: check
               env:
-                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
               run: |
                   set -Eeuo pipefail
-                  semantic-release
-                  published=$(grep -oP '(?<=^version=).*' "$GITHUB_OUTPUT" | tail -n 1 || true)
-                  echo "release version: ${published:-<none — this push needs no release>}"
+                  if ! [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+                    echo "::error::'$RELEASE_TAG' is not a Docker-safe semver tag like v1.17.3"
+                    exit 1
+                  fi
+                  version="${RELEASE_TAG#v}"
+                  # Only the [package] version counts; dependency version lines must not match.
+                  cargo_version=$(awk '
+                    /^\[package\]/ { section = 1; next }
+                    section && /^\[/ { section = 0 }
+                    section && /^version = "/ {
+                      sub(/^version = "/, ""); sub(/".*/, ""); print; exit
+                    }
+                  ' Cargo.toml)
+                  if [[ "$cargo_version" != "$version" ]]; then
+                    echo "::error::tag '$RELEASE_TAG' does not match Cargo.toml version '$cargo_version'"
+                    echo "::error::bump [package].version in Cargo.toml (and Cargo.lock), then re-tag."
+                    exit 1
+                  fi
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+                  echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+                  echo "Releasing $RELEASE_TAG (Cargo.toml $cargo_version)"
 
     frontend:
         name: Build frontend assets
-        needs: release
-        if: needs.release.outputs.version != ''
+        needs: validate
         runs-on: ubuntu-24.04
         timeout-minutes: 15
         steps:
             - uses: actions/checkout@v7
               with:
-                  ref: v${{ needs.release.outputs.version }}
+                  ref: ${{ needs.validate.outputs.tag }}
 
             - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: npm
 
+            - name: Install frontend dependencies
+              run: npm ci
+
             - name: Build frontend
               run: |
-                  npm ci
                   npm run build
                   rm -f public/hot
+                  test -f public/build/manifest.json
 
             - name: Upload built frontend assets
-              uses: actions/upload-artifact@v7
+              uses: actions/upload-artifact@v4
               with:
                   name: release-frontend-public
                   path: public
@@ -90,8 +100,7 @@ jobs:
 
     build:
         name: Build static musl (${{ matrix.arch }})
-        needs: [release, frontend]
-        if: needs.release.outputs.version != ''
+        needs: [validate, frontend]
         runs-on: ${{ matrix.runner }}
         timeout-minutes: 30
         strategy:
@@ -111,7 +120,7 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  ref: v${{ needs.release.outputs.version }}
+                  ref: ${{ needs.validate.outputs.tag }}
 
             - uses: dtolnay/rust-toolchain@stable
               with:
@@ -128,11 +137,13 @@ jobs:
                   sudo apt-get install -y --no-install-recommends musl-tools cmake
 
             - name: Download built frontend assets
-              uses: actions/download-artifact@v8
+              uses: actions/download-artifact@v4
               with:
                   name: release-frontend-public
                   path: public
 
+            # --locked refuses to update Cargo.lock, so the released binary is
+            # built from exactly the dependency versions committed in the tag.
             - name: Build release binary (static musl)
               run: cargo build --release --locked --target ${{ matrix.target }} --bin pr-agent-server
 
@@ -141,9 +152,9 @@ jobs:
                   ARCH: ${{ matrix.arch }}
                   TARGET: ${{ matrix.target }}
               run: |
-                  set -euo pipefail
+                  set -Eeuo pipefail
                   rm -rf payload
-                  mkdir -p payload/public payload/resources
+                  mkdir -p payload/public payload/resources payload/deploy
                   cp "target/${TARGET}/release/pr-agent-server" payload/pr-agent-server
                   strip payload/pr-agent-server 2>/dev/null || true
                   chmod 0755 payload/pr-agent-server
@@ -151,6 +162,8 @@ jobs:
                   cp -a public/. payload/public/
                   rm -f payload/public/hot
                   cp -a resources/views payload/resources/views
+                  cp -a deploy/pr-agent-server.service payload/deploy/pr-agent-server.service
+                  test -f payload/public/build/manifest.json
                   tar -C payload -czf "pr-agent-server-linux-${ARCH}.tar.gz" .
                   sha256sum "pr-agent-server-linux-${ARCH}.tar.gz" | awk '{print $1}' > "pr-agent-server-linux-${ARCH}.sha256"
                   ls -lh "pr-agent-server-linux-${ARCH}.tar.gz" "pr-agent-server-linux-${ARCH}.sha256"
@@ -158,18 +171,21 @@ jobs:
             - name: Upload archive to GitHub Release
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                  VERSION: ${{ needs.release.outputs.version }}
+                  TAG: ${{ needs.validate.outputs.tag }}
                   ARCH: ${{ matrix.arch }}
               run: |
-                  set -euo pipefail
-                  gh release upload "v${VERSION}" \
+                  set -Eeuo pipefail
+                  gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1 \
+                    || gh release create "$TAG" --repo "${{ github.repository }}" \
+                         --title "pr-agent-server $TAG" --notes "Release $TAG"
+                  gh release upload "$TAG" \
                       "pr-agent-server-linux-${ARCH}.tar.gz" \
                       "pr-agent-server-linux-${ARCH}.sha256" \
                       --repo "${{ github.repository }}" \
                       --clobber
 
             - name: Upload archive for container image
-              uses: actions/upload-artifact@v7
+              uses: actions/upload-artifact@v4
               with:
                   name: release-musl-${{ matrix.arch }}
                   path: |
@@ -180,46 +196,48 @@ jobs:
 
     docker:
         name: Publish multi-arch image
-        needs: [release, build]
-        if: needs.release.outputs.version != ''
+        needs: [validate, build]
         runs-on: ubuntu-24.04
-        timeout-minutes: 20
+        timeout-minutes: 25
         steps:
             - uses: actions/checkout@v7
               with:
-                  ref: v${{ needs.release.outputs.version }}
+                  ref: ${{ needs.validate.outputs.tag }}
 
-            - uses: actions/download-artifact@v8
+            - uses: actions/download-artifact@v4
               with:
                   name: release-musl-amd64
                   path: /tmp/release-amd64
 
-            - uses: actions/download-artifact@v8
+            - uses: actions/download-artifact@v4
               with:
                   name: release-musl-arm64
                   path: /tmp/release-arm64
 
             - name: Stage multi-arch Docker context
               run: |
-                  set -euo pipefail
-                  rm -rf /tmp/docker-ctx
+                  set -Eeuo pipefail
+                  rm -rf /tmp/docker-ctx /tmp/unpack-amd64 /tmp/unpack-arm64
                   mkdir -p /tmp/docker-ctx/amd64 /tmp/docker-ctx/arm64
                   for arch in amd64 arm64; do
                     (cd "/tmp/release-${arch}" && echo "$(cat "pr-agent-server-linux-${arch}.sha256")  pr-agent-server-linux-${arch}.tar.gz" | sha256sum -c -)
                     mkdir -p "/tmp/unpack-${arch}"
                     tar -xzf "/tmp/release-${arch}/pr-agent-server-linux-${arch}.tar.gz" -C "/tmp/unpack-${arch}"
-                    cp "/tmp/unpack-${arch}/pr-agent-server" "/tmp/docker-ctx/${arch}/pr-agent-server"
-                    chmod 0755 "/tmp/docker-ctx/${arch}/pr-agent-server"
+                    install -m 0755 "/tmp/unpack-${arch}/pr-agent-server" "/tmp/docker-ctx/${arch}/pr-agent-server"
                   done
                   cp -a /tmp/unpack-amd64/public /tmp/docker-ctx/public
                   mkdir -p /tmp/docker-ctx/resources
                   cp -a /tmp/unpack-amd64/resources/views /tmp/docker-ctx/resources/views
+                  cp Dockerfile.release /tmp/docker-ctx/Dockerfile
+                  test -f /tmp/docker-ctx/public/build/manifest.json
                   ls -la /tmp/docker-ctx /tmp/docker-ctx/amd64 /tmp/docker-ctx/arm64
 
-            - uses: docker/setup-buildx-action@v4
+            - uses: docker/setup-qemu-action@v3
+
+            - uses: docker/setup-buildx-action@v3
 
             - name: Log in to GHCR
-              uses: docker/login-action@v4
+              uses: docker/login-action@v3
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -229,31 +247,31 @@ jobs:
               env:
                   GHCR_OWNER: ${{ github.repository_owner }}
               run: |
-                  set -euo pipefail
+                  set -Eeuo pipefail
                   echo "image=ghcr.io/${GHCR_OWNER,,}/pr-agent-server" >> "$GITHUB_ENV"
 
-            - name: Push GHCR image
+            - name: Push multi-arch GHCR image
               id: push
-              uses: docker/build-push-action@v7
+              uses: docker/build-push-action@v6
               with:
                   context: /tmp/docker-ctx
-                  file: Dockerfile.release
+                  file: Dockerfile
                   platforms: linux/amd64,linux/arm64
                   push: true
                   tags: |
-                      ${{ env.image }}:${{ needs.release.outputs.version }}
+                      ${{ env.image }}:${{ needs.validate.outputs.version }}
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
-                      org.opencontainers.image.version=${{ needs.release.outputs.version }}
+                      org.opencontainers.image.version=${{ needs.validate.outputs.version }}
                       org.opencontainers.image.title=pr-agent-server
 
             - name: Verify the published tag resolves
               env:
-                  IMAGE: ${{ env.image }}:${{ needs.release.outputs.version }}
+                  IMAGE: ${{ env.image }}:${{ needs.validate.outputs.version }}
                   DIGEST: ${{ steps.push.outputs.digest }}
               run: |
-                  set -euo pipefail
+                  set -Eeuo pipefail
                   [[ -n "$DIGEST" ]] || { echo "::error::buildx reported no digest"; exit 1; }
                   if ! published=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}' 2>/dev/null); then
                     echo "::error::$IMAGE is not visible in the registry after push"
@@ -266,12 +284,12 @@ jobs:
                   echo "$IMAGE -> $published"
 
             - name: Promote latest
-              if: ${{ !contains(needs.release.outputs.version, '-') }}
+              if: ${{ !contains(needs.validate.outputs.version, '-') }}
               env:
-                  VERSION: ${{ needs.release.outputs.version }}
+                  VERSION: ${{ needs.validate.outputs.version }}
                   GHCR_OWNER: ${{ github.repository_owner }}
               run: |
-                  set -euo pipefail
+                  set -Eeuo pipefail
                   docker buildx imagetools create \
                       --tag "ghcr.io/${GHCR_OWNER,,}/pr-agent-server:latest" \
                       "ghcr.io/${GHCR_OWNER,,}/pr-agent-server:${VERSION}"
