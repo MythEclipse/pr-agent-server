@@ -3,7 +3,7 @@ mod common;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use app::config::PrAgentConfig;
-use app::services::github::GitHubProvider;
+use app::services::github::{CiReadiness, GitHubProvider};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use common::{HttpStub, StubRequest, StubResponse, query_param};
 use laravel::config::Env;
@@ -595,4 +595,245 @@ async fn installation_token_refreshes_when_less_than_60s_remain(_app: laravel::A
     provider.get_labels().await.unwrap();
     provider.get_labels().await.unwrap();
     assert_eq!(*minted.lock().unwrap(), 2);
+}
+
+#[laravel::test]
+async fn check_ci_readiness_pending_while_any_check_run_is_running(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            return StubResponse::json(200, pr_json());
+        }
+        if req.path.starts_with(&format!("/repos/o/r/commits/{HEAD}/check-runs")) {
+            return StubResponse::json(
+                200,
+                json!({
+                    "total_count": 2,
+                    "check_runs": [
+                        { "name": "lint", "status": "completed", "conclusion": "failure" },
+                        { "name": "test", "status": "in_progress", "conclusion": null }
+                    ]
+                }),
+            );
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert!(matches!(
+        provider.check_ci_readiness().await.unwrap(),
+        CiReadiness::Pending(msg) if msg.contains("test")
+    ));
+}
+
+#[laravel::test]
+async fn check_ci_readiness_ready_when_checks_completed_with_failure(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            return StubResponse::json(200, pr_json());
+        }
+        if req.path.starts_with(&format!("/repos/o/r/commits/{HEAD}/check-runs")) {
+            return StubResponse::json(
+                200,
+                json!({
+                    "total_count": 1,
+                    "check_runs": [
+                        { "name": "test", "status": "completed", "conclusion": "failure" }
+                    ]
+                }),
+            );
+        }
+        if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
+            return StubResponse::json(200, json!({ "state": "pending", "total_count": 0 }));
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert!(matches!(
+        provider.check_ci_readiness().await.unwrap(),
+        CiReadiness::Ready { .. }
+    ));
+}
+
+#[laravel::test]
+async fn check_ci_readiness_ready_when_checks_completed_with_success(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            return StubResponse::json(200, pr_json());
+        }
+        if req.path.starts_with(&format!("/repos/o/r/commits/{HEAD}/check-runs")) {
+            return StubResponse::json(
+                200,
+                json!({
+                    "total_count": 1,
+                    "check_runs": [
+                        { "name": "test", "status": "completed", "conclusion": "success" }
+                    ]
+                }),
+            );
+        }
+        if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
+            return StubResponse::json(200, json!({ "state": "success", "total_count": 1 }));
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert!(matches!(
+        provider.check_ci_readiness().await.unwrap(),
+        CiReadiness::Ready { .. }
+    ));
+}
+
+#[laravel::test]
+async fn check_ci_readiness_pending_when_commit_status_is_pending(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            return StubResponse::json(200, pr_json());
+        }
+        if req.path.starts_with(&format!("/repos/o/r/commits/{HEAD}/check-runs")) {
+            return StubResponse::json(200, json!({ "total_count": 0, "check_runs": [] }));
+        }
+        if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
+            return StubResponse::json(200, json!({ "state": "pending", "total_count": 1 }));
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert!(matches!(
+        provider.check_ci_readiness().await.unwrap(),
+        CiReadiness::Pending(msg) if msg.contains("commit status")
+    ));
+}
+
+#[laravel::test]
+async fn check_ci_readiness_ready_when_no_checks_and_no_workflows(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            return StubResponse::json(200, pr_json());
+        }
+        if req.path.starts_with(&format!("/repos/o/r/commits/{HEAD}/check-runs")) {
+            return StubResponse::json(200, json!({ "total_count": 0, "check_runs": [] }));
+        }
+        if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
+            return StubResponse::json(200, json!({ "state": "pending", "total_count": 0 }));
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert!(matches!(
+        provider.check_ci_readiness().await.unwrap(),
+        CiReadiness::Ready { summary } if summary.contains("no CI")
+    ));
+}
+
+#[laravel::test]
+async fn check_ci_readiness_awaiting_start_when_pr_workflow_exists(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            return StubResponse::json(200, pr_json());
+        }
+        if req.path.starts_with(&format!("/repos/o/r/commits/{HEAD}/check-runs")) {
+            return StubResponse::json(200, json!({ "total_count": 0, "check_runs": [] }));
+        }
+        if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
+            return StubResponse::json(200, json!({ "state": "pending", "total_count": 0 }));
+        }
+        if req.path.starts_with("/repos/o/r/contents/.github/workflows/ci.yml") {
+            let yaml = base64::engine::general_purpose::STANDARD.encode("name: CI\non: [pull_request]\njobs: {}\n");
+            return StubResponse::json(200, json!({ "content": yaml, "encoding": "base64" }));
+        }
+        if req.path.starts_with("/repos/o/r/contents/.github/workflows") {
+            return StubResponse::json(
+                200,
+                json!([{ "name": "ci.yml", "path": ".github/workflows/ci.yml", "type": "file" }]),
+            );
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert!(matches!(
+        provider.check_ci_readiness().await.unwrap(),
+        CiReadiness::AwaitingStart { head_sha } if head_sha == HEAD
+    ));
+}
+
+#[laravel::test]
+async fn check_ci_readiness_ready_when_only_self_or_non_pr_workflows_exist(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            return StubResponse::json(200, pr_json());
+        }
+        if req.path.starts_with(&format!("/repos/o/r/commits/{HEAD}/check-runs")) {
+            return StubResponse::json(200, json!({ "total_count": 0, "check_runs": [] }));
+        }
+        if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
+            return StubResponse::json(200, json!({ "state": "pending", "total_count": 0 }));
+        }
+        if req
+            .path
+            .starts_with("/repos/o/r/contents/.github/workflows/release.yml")
+        {
+            let yaml = base64::engine::general_purpose::STANDARD.encode("name: Release\non: [release]\njobs: {}\n");
+            return StubResponse::json(200, json!({ "content": yaml, "encoding": "base64" }));
+        }
+        if req.path.starts_with("/repos/o/r/contents/.github/workflows") {
+            return StubResponse::json(
+                200,
+                json!([
+                    { "name": "dependabot-auto-merge.yml", "path": ".github/workflows/dependabot-auto-merge.yml", "type": "file" },
+                    { "name": "release.yml", "path": ".github/workflows/release.yml", "type": "file" }
+                ]),
+            );
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert!(matches!(
+        provider.check_ci_readiness().await.unwrap(),
+        CiReadiness::Ready { summary } if summary.contains("no CI")
+    ));
+}
+
+#[laravel::test]
+async fn check_ci_readiness_closed_when_pr_is_merged(_app: laravel::Application) {
+    let stub = HttpStub::start(move |req| {
+        if let Some(resp) = auth_response(req) {
+            return resp;
+        }
+        if req.path == "/repos/o/r/pulls/7" {
+            let mut pr = pr_json();
+            pr["merged"] = json!(true);
+            return StubResponse::json(200, pr);
+        }
+        StubResponse::json(404, json!({ "message": "not found" }))
+    });
+    let cfg = cfg_for(&stub.base_url);
+    let provider = GitHubProvider::new(&cfg, "o", "r", 7, fixture());
+    assert_eq!(provider.check_ci_readiness().await.unwrap(), CiReadiness::Closed);
 }

@@ -1,5 +1,5 @@
 use app::models::ReviewQueueJob;
-use app::services::queue::{claim_due, complete, enqueue, requeue_interrupted, stats};
+use app::services::queue::{claim_due, complete, defer, enqueue, requeue_interrupted, stats};
 use app::services::review_history::{
     FinishInput, ReviewFilter, count_by_status, finish, get_review, insert_queued, list_reviews, start,
 };
@@ -677,4 +677,56 @@ fn score_extraction_from_yaml() {
     assert!(Review::extract_score(Some(&json!({}))).is_none());
     assert!(Review::extract_score(Some(&json!({ "review": {} }))).is_none());
     assert!(Review::extract_score(Some(&json!({ "review": { "score": "" } }))).is_none());
+}
+
+#[laravel::test]
+async fn defer_requeues_running_job_with_future_run_after_and_restores_attempts(
+    _app: Application,
+) -> laravel::Result<()> {
+    enq(51, Some(FIRST)).await;
+    let claimed = claim_due(1).await?.remove(0);
+    assert_eq!(claimed.attempts, 1);
+
+    assert!(defer(&claimed.key, 60, false).await?);
+    assert!(claim_due(1).await?.is_empty());
+
+    let row = db::query!("SELECT state, attempts, run_after FROM review_queue_jobs WHERE key = {claimed.key} LIMIT 1")
+        .select_one()
+        .await?
+        .expect("deferred job exists");
+    assert_eq!(row.try_get::<String>("state")?, "pending");
+    assert_eq!(row.try_get::<i32>("attempts")?, 0);
+    let run_after: laravel::time::Timestamp = row.try_get("run_after")?;
+    assert!(run_after > laravel::now().timestamp());
+    Ok(())
+}
+
+#[laravel::test]
+async fn defer_with_rerun_requested_schedules_immediately(_app: Application) -> laravel::Result<()> {
+    enq(52, Some(FIRST)).await;
+    let claimed = claim_due(1).await?.remove(0);
+    let again = enq(52, Some(SECOND)).await;
+    assert!(again.job.rerun_requested);
+
+    assert!(defer(&claimed.key, 60, false).await?);
+    let next = claim_due(1).await?.remove(0);
+    assert_eq!(next.pr, 52);
+    assert!(!next.rerun_requested);
+    Ok(())
+}
+
+#[laravel::test]
+async fn defer_with_count_attempt_keeps_incremented_attempts(_app: Application) -> laravel::Result<()> {
+    enq(53, Some(FIRST)).await;
+    let claimed = claim_due(1).await?.remove(0);
+    assert_eq!(claimed.attempts, 1);
+
+    assert!(defer(&claimed.key, 60, true).await?);
+    let row = db::query!("SELECT state, attempts FROM review_queue_jobs WHERE key = {claimed.key} LIMIT 1")
+        .select_one()
+        .await?
+        .expect("deferred job exists");
+    assert_eq!(row.try_get::<String>("state")?, "pending");
+    assert_eq!(row.try_get::<i32>("attempts")?, 1);
+    Ok(())
 }
