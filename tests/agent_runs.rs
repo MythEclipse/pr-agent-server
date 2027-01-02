@@ -1112,3 +1112,31 @@ async fn agent_history_mark_interrupted_only_heals_matching_kinds(_app: Applicat
     assert!(autofix_run.finished_at.is_none());
     Ok(())
 }
+
+#[laravel::test]
+async fn agent_runs_api_accepts_code_scanning_kind_filter(app: Application) -> laravel::Result<()> {
+    assert_eq!(
+        agent_history::kind_from_label("code_scanning_o_r_abc12345"),
+        "code_scanning"
+    );
+    let admin = create_admin().await?;
+    agent_history::start_run(StartAgentRun {
+        label: "code_scanning_o_r_abc12345",
+        kind: agent_history::kind_from_label("code_scanning_o_r_abc12345"),
+        repo: Some("o/r"),
+        pr: None,
+        model: "claude-sonnet-5-5",
+        tool_name: "all",
+        max_turns: 100,
+        prompt: "Fix code scanning alert",
+    })
+    .await
+    .expect("code_scanning run");
+
+    let resp = app.get("/api/v1/agent/runs?kind=code_scanning").acting_as(&admin).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json();
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["rows"][0]["kind"], "code_scanning");
+    Ok(())
+}

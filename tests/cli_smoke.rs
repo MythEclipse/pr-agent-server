@@ -36,6 +36,8 @@ fn worker_command_exposes_every_legacy_mode_flag() {
         "--sync-hooks",
         "--fix-vulns",
         "--scan-vulns",
+        "--fix-code-scanning",
+        "--scan-code-scanning",
         "--maintain",
         "--enforce-settings",
         "--hygiene",

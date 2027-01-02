@@ -107,6 +107,8 @@ pub fn kind_from_label(label: &str) -> &'static str {
         "sync_quality"
     } else if label.starts_with("pr-agent-review-") {
         "review"
+    } else if label.starts_with("code_scanning_") {
+        "code_scanning"
     } else {
         "other"
     }
