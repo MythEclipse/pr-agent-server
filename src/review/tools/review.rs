@@ -8,6 +8,7 @@ use crate::review::diff::{FilePatchInfo, clip_tokens, get_pr_diff};
 use crate::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE};
 use crate::review::template::render_template;
 use crate::review::token::{count_prompt_tokens, count_tokens};
+use crate::review::yaml::looks_like_tool_call_leak;
 use crate::services::github::GitHubProvider;
 use crate::services::llm::call_with_fallback;
 
@@ -148,72 +149,7 @@ pub async fn run_review(
     let dep_facts = render_dependency_facts(&dep_report);
     let render = |content: &str| render_review_response(content, cfg);
 
-    if !remaining_files.is_empty() {
-        match agent_review::run_agent_review(
-            cfg,
-            repo_owner,
-            repo_name,
-            pr_number,
-            &files,
-            vars_value.as_object().unwrap_or(&Map::new()),
-        )
-        .await
-        {
-            Ok((markdown, data)) => {
-                let Some(with_facts) = publish_review_markdown(
-                    cfg,
-                    &provider,
-                    repo_owner,
-                    repo_name,
-                    pr_number,
-                    &pr.head_sha,
-                    &markdown,
-                    &dep_facts,
-                    publish,
-                )
-                .await?
-                else {
-                    return Ok(ReviewResult {
-                        markdown: String::new(),
-                        data: None,
-                        model: agent_review_model(),
-                        served_model: None,
-                        prompt_tokens: 0,
-                        completion_tokens: 0,
-                        cached_tokens: 0,
-                        remaining_files: Vec::new(),
-                        diff: String::new(),
-                        status: "skipped".to_string(),
-                        head_sha: pr.head_sha,
-                    });
-                };
-                return Ok(ReviewResult {
-                    markdown: with_facts,
-                    data: Some(data),
-                    model: agent_review_model(),
-                    served_model: None,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                    cached_tokens: 0,
-                    remaining_files: Vec::new(),
-                    diff: String::new(),
-                    status: "success".to_string(),
-                    head_sha: pr.head_sha,
-                });
-            }
-            Err(err) => {
-                tracing::warn!(
-                    owner = repo_owner,
-                    repo = repo_name,
-                    pr = pr_number,
-                    error = %err,
-                    "agent review failed; falling back to one-shot partial review"
-                );
-            }
-        }
-    }
-
-    if files.is_empty() || diff.trim().is_empty() {
+    if files.is_empty() || (diff.trim().is_empty() && remaining_files.is_empty()) {
         let fallback_md = if !dep_facts.is_empty() {
             format!(
                 "{dep_facts}\n\n## PR Reviewer Guide 🔍\n\nNo reviewable code changes found (dependency/lockfile-only bump)."
@@ -250,17 +186,89 @@ pub async fn run_review(
         });
     }
 
+    match agent_review::run_agent_review(
+        cfg,
+        repo_owner,
+        repo_name,
+        pr_number,
+        &files,
+        vars_value.as_object().unwrap_or(&Map::new()),
+    )
+    .await
+    {
+        Ok((markdown, data)) => {
+            let Some(with_facts) = publish_review_markdown(
+                cfg,
+                &provider,
+                repo_owner,
+                repo_name,
+                pr_number,
+                &pr.head_sha,
+                &markdown,
+                &dep_facts,
+                publish,
+            )
+            .await?
+            else {
+                return Ok(ReviewResult {
+                    markdown: String::new(),
+                    data: None,
+                    model: agent_review_model(),
+                    served_model: None,
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cached_tokens: 0,
+                    remaining_files: Vec::new(),
+                    diff: String::new(),
+                    status: "skipped".to_string(),
+                    head_sha: pr.head_sha,
+                });
+            };
+            return Ok(ReviewResult {
+                markdown: with_facts,
+                data: Some(data),
+                model: agent_review_model(),
+                served_model: None,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cached_tokens: 0,
+                remaining_files: Vec::new(),
+                diff: String::new(),
+                status: "success".to_string(),
+                head_sha: pr.head_sha,
+            });
+        }
+        Err(err) => {
+            tracing::warn!(
+                owner = repo_owner,
+                repo = repo_name,
+                pr = pr_number,
+                error = %err,
+                "Hermes agent review failed; falling back to one-shot review"
+            );
+        }
+    }
+
     let mut full_vars = vars_value.as_object().cloned().unwrap_or_default();
     full_vars.insert("diff".to_string(), json!(diff));
     let full_vars = Value::Object(full_vars);
-    let system_prompt = render_template(REVIEW_SYSTEM_TEMPLATE, &full_vars)?;
+    let system_prompt = format!(
+        "{}\n\nIMPORTANT (one-shot mode): You have NO tools, NO shell, and NO workspace access in this call. \
+Do NOT emit `<tool_calls>`, `<tool_call>`, or `execute.call` blocks. Analyze only the diff provided in the user message \
+and output ONLY the `$PRReview` YAML object starting with `review:`.",
+        render_template(REVIEW_SYSTEM_TEMPLATE, &full_vars)?
+    );
     let user_prompt = render_template(REVIEW_USER_TEMPLATE, &full_vars)?;
 
     let mut models = vec![cfg.model_review.clone()];
     models.extend(cfg.fallback_models.iter().cloned());
     let validate = |content: &str, _model: &str| -> Option<String> {
         if render(content).is_none() {
-            Some("failed to parse review response into markdown".to_string())
+            if looks_like_tool_call_leak(content) {
+                Some("model emitted a tool call instead of review YAML".to_string())
+            } else {
+                Some("failed to parse review response into markdown".to_string())
+            }
         } else {
             None
         }

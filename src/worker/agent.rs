@@ -37,7 +37,7 @@ pub const AI_FIX_TIMEOUT: u64 = 1800;
 pub const DEFAULT_HERMES_CONCURRENCY: usize = 4;
 pub const DEFAULT_AGENT_CONCURRENCY: usize = DEFAULT_HERMES_CONCURRENCY;
 pub const SNIPPET_TAIL: usize = 400;
-pub const TOOL_NAME: &str = "terminal,file";
+pub const TOOL_NAME: &str = "all";
 const DETAIL_HEAD: usize = 300;
 
 /// How often the events tailer re-reads the driver's JSONL trace file.
@@ -45,7 +45,8 @@ pub const TAIL_INTERVAL_MS: u64 = 400;
 /// Hard ceiling on how much of the events file the tailer will read.
 pub const MAX_EVENTS_BYTES: u64 = 8_388_608;
 
-pub const HERMES_TOOLSETS: [&str; 2] = ["terminal", "file"];
+pub const HERMES_TOOLSETS: [&str; 1] = ["all"];
+pub const HERMES_DISABLED_TOOLSETS: [&str; 1] = ["clarify"];
 
 pub const NOTIFY_ENV_VARS: [&str; 3] = [
     "DISCORD_WEBHOOK_URL",
@@ -54,7 +55,7 @@ pub const NOTIFY_ENV_VARS: [&str; 3] = [
 ];
 
 /// Byte-exact: tells the agent it is in a PR worktree and must not push.
-pub const AGENT_SYSTEM_PROMPT: &str = "You are an autonomous coding agent inside a git worktree. Use your terminal and file tools to complete the task. Work ONLY inside the current working directory. Do NOT push.";
+pub const AGENT_SYSTEM_PROMPT: &str = "You are an autonomous Hermes coding agent inside a git worktree. Use your available tools, skills, memory, and subagent delegation to complete the task. Work ONLY inside the current working directory. Do NOT push.";
 
 const ALLOWED_INHERITED_ENV: [&str; 16] = [
     "USER",
@@ -90,7 +91,7 @@ pub struct PostOptions {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AgentRuntimeSummary {
     pub mode: &'static str,
-    pub tools: Vec<&'static str>,
+    pub tools: Vec<String>,
     pub model: String,
     pub base_url: String,
     pub max_turns: u64,
@@ -276,10 +277,15 @@ struct EventsTailer {
 }
 
 impl EventsTailer {
-    async fn shutdown(self) {
+    async fn shutdown(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake.notify_one();
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.handle).await;
+        if tokio::time::timeout(Duration::from_secs(3), &mut self.handle)
+            .await
+            .is_err()
+        {
+            self.handle.abort();
+        }
     }
 }
 
@@ -348,6 +354,80 @@ fn step_from_event(event: &Value) -> Option<TraceStep> {
     }
 }
 
+async fn process_event_line(
+    line: &str,
+    run_id: i64,
+    trace: &Arc<dyn AgentTraceSink>,
+    accumulator: &Arc<Mutex<TraceAccumulator>>,
+) {
+    if line.is_empty() {
+        return;
+    }
+    let Ok(event) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let seq = int_field(&event, "seq").unwrap_or(0);
+    let step = step_from_event(&event);
+    let progress = {
+        let mut acc = match accumulator.lock() {
+            Ok(acc) => acc,
+            Err(_) => return,
+        };
+        if seq <= acc.last_seq {
+            return;
+        }
+        acc.last_seq = seq;
+        acc.merge(&event);
+        (event.get("type").and_then(Value::as_str) == Some("progress")).then(|| acc.progress())
+    };
+    if let Some(step) = step {
+        let _ = trace.record_step(run_id, step).await;
+    }
+    if let Some(progress) = progress {
+        let _ = trace.update_progress(run_id, progress).await;
+    }
+}
+
+async fn drain_events(
+    path: &Path,
+    offset: &mut u64,
+    pending: &mut Vec<u8>,
+    flush_pending: bool,
+    run_id: i64,
+    trace: &Arc<dyn AgentTraceSink>,
+    accumulator: &Arc<Mutex<TraceAccumulator>>,
+) {
+    if let Ok(meta) = tokio::fs::metadata(path).await {
+        let len = meta.len().min(MAX_EVENTS_BYTES);
+        if len > *offset {
+            let start = *offset;
+            let path = path.to_path_buf();
+            if let Ok(Some((chunk, read_bytes))) =
+                tokio::task::spawn_blocking(move || read_from(&path, start, len)).await
+            {
+                *offset += read_bytes;
+                pending.extend_from_slice(&chunk);
+            }
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    while let Some(idx) = pending.iter().position(|&b| b == b'\n') {
+        let line_bytes: Vec<u8> = pending.drain(..=idx).collect();
+        lines.push(
+            String::from_utf8_lossy(&line_bytes[..line_bytes.len() - 1])
+                .trim()
+                .to_string(),
+        );
+    }
+    if flush_pending && !pending.is_empty() {
+        lines.push(String::from_utf8_lossy(pending).trim().to_string());
+        pending.clear();
+    }
+    for line in lines {
+        process_event_line(&line, run_id, trace, accumulator).await;
+    }
+}
+
 fn spawn_events_tailer(
     events_path: PathBuf,
     run_id: i64,
@@ -358,71 +438,67 @@ fn spawn_events_tailer(
     let wake = Arc::new(Notify::new());
     let stop_c = stop.clone();
     let wake_c = wake.clone();
-    let handle = tokio::spawn(async move {
+    let fut = async move {
         let mut offset: u64 = 0;
-        let mut pending = String::new();
+        let mut pending: Vec<u8> = Vec::new();
         loop {
-            if let Ok(meta) = tokio::fs::metadata(&events_path).await {
-                let len = meta.len().min(MAX_EVENTS_BYTES);
-                if len > offset {
-                    let start = offset;
-                    let path = events_path.clone();
-                    let read = tokio::task::spawn_blocking(move || read_from(&path, start, len)).await;
-                    if let Ok(Some((chunk, read_bytes))) = read {
-                        offset += read_bytes;
-                        pending.push_str(&chunk);
-                        let mut lines: Vec<String> = Vec::new();
-                        while let Some(idx) = pending.find('\n') {
-                            let line: String = pending.drain(..=idx).collect();
-                            lines.push(line.trim().to_string());
-                        }
-                        for line in lines {
-                            if line.is_empty() {
-                                continue;
-                            }
-                            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                                continue;
-                            };
-                            let seq = int_field(&event, "seq").unwrap_or(0);
-                            let step = step_from_event(&event);
-                            let progress = {
-                                let mut acc = match accumulator.lock() {
-                                    Ok(acc) => acc,
-                                    Err(_) => continue,
-                                };
-                                if seq <= acc.last_seq {
-                                    continue;
-                                }
-                                acc.last_seq = seq;
-                                acc.merge(&event);
-                                (event.get("type").and_then(Value::as_str) == Some("progress")).then(|| acc.progress())
-                            };
-                            if let Some(step) = step {
-                                let _ = trace.record_step(run_id, step).await;
-                            }
-                            if let Some(progress) = progress {
-                                let _ = trace.update_progress(run_id, progress).await;
-                            }
-                        }
+            drain_events(
+                &events_path,
+                &mut offset,
+                &mut pending,
+                false,
+                run_id,
+                &trace,
+                &accumulator,
+            )
+            .await;
+            if stop_c.load(Ordering::Relaxed) {
+                loop {
+                    let before = offset;
+                    drain_events(
+                        &events_path,
+                        &mut offset,
+                        &mut pending,
+                        false,
+                        run_id,
+                        &trace,
+                        &accumulator,
+                    )
+                    .await;
+                    if offset == before {
+                        break;
                     }
                 }
-            }
-            if stop_c.load(Ordering::Relaxed) {
+                drain_events(
+                    &events_path,
+                    &mut offset,
+                    &mut pending,
+                    true,
+                    run_id,
+                    &trace,
+                    &accumulator,
+                )
+                .await;
                 break;
             }
             let _ = tokio::time::timeout(Duration::from_millis(TAIL_INTERVAL_MS), wake_c.notified()).await;
         }
-    });
+    };
+    let handle = if laravel::context::Context::current().is_some() {
+        laravel::task::spawn(fut)
+    } else {
+        tokio::spawn(fut)
+    };
     EventsTailer { stop, wake, handle }
 }
 
-fn read_from(path: &Path, start: u64, end: u64) -> Option<(String, u64)> {
+fn read_from(path: &Path, start: u64, end: u64) -> Option<(Vec<u8>, u64)> {
     let mut file = fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::with_capacity((end - start) as usize);
     file.take(end - start).read_to_end(&mut buf).ok()?;
     let read = buf.len() as u64;
-    Some((String::from_utf8_lossy(&buf).to_string(), read))
+    Some((buf, read))
 }
 
 #[derive(Debug, Clone)]
@@ -496,6 +572,60 @@ fn env_nonempty(keys: &[&str]) -> Option<String> {
         .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
 }
 
+fn parse_csv_env(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn resolved_toolsets() -> Vec<String> {
+    match env_nonempty(&["PR_AGENT_HERMES_TOOLSETS"]) {
+        Some(raw) => {
+            let list = parse_csv_env(&raw);
+            if list.is_empty() {
+                HERMES_TOOLSETS.iter().map(|s| (*s).to_string()).collect()
+            } else {
+                list
+            }
+        }
+        None => HERMES_TOOLSETS.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+fn resolved_disabled_toolsets() -> Vec<String> {
+    match std::env::var("PR_AGENT_HERMES_DISABLED_TOOLSETS") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                Vec::new()
+            } else {
+                parse_csv_env(trimmed)
+            }
+        }
+        Err(_) => HERMES_DISABLED_TOOLSETS.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+fn isolated_mode() -> bool {
+    std::env::var("PR_AGENT_HERMES_ISOLATED")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+fn resolve_hermes_home(scratch: &Path, stem: &str, isolated: bool) -> (PathBuf, bool) {
+    if isolated {
+        return (scratch.join(format!("{stem}.hermes")), true);
+    }
+    if let Some(explicit) = env_nonempty(&["PR_AGENT_HERMES_HOME", "HERMES_HOME"]) {
+        return (PathBuf::from(explicit), false);
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/var/lib/pr-agent-server".to_string());
+    (PathBuf::from(home).join(".hermes"), false)
+}
+
 fn env_concurrency(keys: &[&str], default: usize) -> usize {
     keys.iter()
         .find_map(|key| {
@@ -529,7 +659,7 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
     );
     AgentRuntimeSummary {
         mode: "hermes",
-        tools: HERMES_TOOLSETS.to_vec(),
+        tools: resolved_toolsets(),
         model,
         base_url: redact_credentials(&base_url),
         max_turns: AI_FIX_MAX_TURNS,
@@ -718,7 +848,8 @@ impl AgentClient {
         let spec_path = scratch.join(format!("{stem}.spec.json"));
         let result_path = scratch.join(format!("{stem}.result.json"));
         let events_path = scratch.join(format!("{stem}.events.jsonl"));
-        let hermes_home = scratch.join(format!("{stem}.hermes"));
+        let isolated = isolated_mode();
+        let (hermes_home, cleanup_hermes_home) = resolve_hermes_home(&scratch, &stem, isolated);
 
         // The driver is embedded in the binary; stage it beside the run so the
         // deployment never has to install a loose Python file.
@@ -735,12 +866,10 @@ impl AgentClient {
             }
         };
         let cleanup_paths = {
-            let mut paths = vec![
-                spec_path.clone(),
-                result_path.clone(),
-                events_path.clone(),
-                hermes_home.clone(),
-            ];
+            let mut paths = vec![spec_path.clone(), result_path.clone(), events_path.clone()];
+            if cleanup_hermes_home {
+                paths.push(hermes_home.clone());
+            }
             if self.driver.is_none() {
                 paths.push(PathBuf::from(&driver_path));
             }
@@ -756,7 +885,12 @@ impl AgentClient {
             "baseUrl": self.base_url,
             "resultFile": result_path.to_string_lossy(),
             "eventsFile": events_path.to_string_lossy(),
-            "toolsets": HERMES_TOOLSETS,
+            "toolsets": resolved_toolsets(),
+            "disabledToolsets": resolved_disabled_toolsets(),
+            "skipContextFiles": isolated,
+            "skipMemory": isolated,
+            "loadSoulIdentity": !isolated,
+            "skipBackgroundReview": isolated,
             "installRoot": root,
         });
         if let Err(err) = fs::write(&spec_path, spec.to_string()) {

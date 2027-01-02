@@ -1,8 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::config::PrAgentConfig;
@@ -10,30 +12,118 @@ use crate::review::diff::{FilePatchInfo, decouple_and_convert_to_hunks_with_line
 use crate::review::markdown::convert_to_markdown_v2;
 use crate::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE};
 use crate::review::template::render_template;
-use crate::review::yaml::load_yaml;
-use crate::worker::agent::{AgentClient, PostOptions};
+use crate::review::yaml::{load_yaml, looks_like_tool_call_leak, strip_model_envelopes};
+use crate::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
 
 /// Shared with `run_review`: the same repair hints and markdown contract.
-const REVIEW_KEYS_FIX: [&str; 7] = [
-    "ticket_compliance_check",
+const REVIEW_KEYS_FIX: [&str; 17] = [
+    "ticket_compliance_check:",
+    "ticket_url:",
+    "ticket_requirements:",
+    "fully_compliant_requirements:",
+    "not_compliant_requirements:",
+    "requires_further_human_verification:",
+    "overall_compliance_level:",
+    "explanation:",
     "estimated_effort_to_review_[1-5]:",
-    "security_concerns:",
+    "relevant_tests:",
     "key_issues_to_review:",
     "relevant_file:",
+    "issue_header:",
+    "issue_content:",
+    "security_concerns:",
     "relevant_line:",
     "suggestion:",
 ];
 
 static REVIEW_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub fn render_review_response(content: &str, cfg: &PrAgentConfig) -> Option<(String, Value)> {
-    let parsed = load_yaml(content, &REVIEW_KEYS_FIX, "review", "security_concerns")?;
+const REVIEW_SCHEMA_KEYS: [&str; 9] = [
+    "score",
+    "estimated_effort_to_review_[1-5]",
+    "estimated_effort_to_review",
+    "key_issues_to_review",
+    "security_concerns",
+    "relevant_tests",
+    "ticket_compliance_check",
+    "can_be_split",
+    "todo_sections",
+];
+
+fn normalize_review_object(parsed: Value) -> Option<Value> {
     let obj = parsed.as_object()?;
-    if !obj.contains_key("review") {
+    if let Some(review) = obj.get("review") {
+        return review.is_object().then_some(parsed);
+    }
+    if REVIEW_SCHEMA_KEYS.iter().any(|k| obj.contains_key(*k)) {
+        return Some(json!({ "review": parsed }));
+    }
+    None
+}
+
+fn render_direct_markdown_review(content: &str) -> Option<(String, Value)> {
+    static RE_ERROR_STUB: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)failed to generate|internal server error|traceback").unwrap());
+    static RE_HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^#{1,4}\s+\S").unwrap());
+    static RE_LABEL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\*\*(?:score|security|key issues|summary|findings)\b").unwrap());
+    static RE_SCORE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:🏅\s*)?(?:\*\*)?score(?:\*\*)?\s*[:\-]\s*(\d{1,3})").unwrap());
+
+    let stripped = strip_model_envelopes(content);
+    let mut text = stripped.trim().to_string();
+    for prefix in ["```markdown", "```md", "```"] {
+        if text.len() >= prefix.len() && text[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            text = text[prefix.len()..].to_string();
+            break;
+        }
+    }
+    let text = text.trim_end().strip_suffix("```").unwrap_or(&text).trim();
+    if text.len() < 30 || RE_ERROR_STUB.is_match(text) {
         return None;
     }
-    let md = convert_to_markdown_v2(&parsed, true, cfg.enable_intro_text);
-    if md.is_empty() { None } else { Some((md, parsed)) }
+    let has_review_marker = text.contains("PR Reviewer Guide")
+        || text.contains('🔒')
+        || text.contains('⚡')
+        || text.contains('🏅')
+        || text.contains('⏱')
+        || text.contains('🧪')
+        || text.contains('🎫');
+    if looks_like_tool_call_leak(content) && !has_review_marker {
+        return None;
+    }
+    let looks_like_review =
+        has_review_marker || (text.len() >= 40 && (RE_HEADING.is_match(text) || RE_LABEL.is_match(text)));
+    if !looks_like_review {
+        return None;
+    }
+
+    let md = if text.contains("PR Reviewer Guide") {
+        format!("{text}\n")
+    } else {
+        format!("## PR Reviewer Guide 🔍\n\n{text}\n")
+    };
+    let data = match RE_SCORE
+        .captures(text)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<i64>().ok())
+    {
+        Some(score) => json!({ "review": { "score": score } }),
+        None => json!({ "review": {} }),
+    };
+    Some((md, data))
+}
+
+pub fn render_review_response(content: &str, cfg: &PrAgentConfig) -> Option<(String, Value)> {
+    if let Some(parsed) = load_yaml(content, &REVIEW_KEYS_FIX, "review", "security_concerns")
+        && let Some(wrapped) = normalize_review_object(parsed)
+    {
+        let md = convert_to_markdown_v2(&wrapped, false, cfg.enable_intro_text);
+        if !md.is_empty() {
+            return Some((md, wrapped));
+        }
+    }
+    render_direct_markdown_review(content)
 }
 
 pub fn fresh_review_workdir(owner: &str, repo: &str, pr: i32) -> PathBuf {
@@ -136,7 +226,7 @@ pub fn build_agent_prompt(vars: &Map<String, Value>, file_count: usize) -> Resul
 #### Complete PR diff (agent workflow)\n\
 The complete diff of all {file_count} changed file(s) is staged as numbered `.patch` files in `./diff/`.\n\
 `./diff/DIFF_INDEX.txt` maps each patch filename back to its real repository path.\n\
-BEFORE answering, use your terminal and file tools (`ls ./diff`, `cat ./diff/DIFF_INDEX.txt`, `cat ./diff/<patch>`)\
+BEFORE answering, use your full Hermes toolset (file, terminal, search, code execution, skills, memory, subagent delegation, and web/docs if relevant) — starting with `ls ./diff`, `cat ./diff/DIFF_INDEX.txt`, and reading `./diff/<patch>` —\
  to read EVERY `.patch` file in `./diff/`, in batches if needed, so that no file is skipped.\n\
 Each patch uses the same `__new hunk__` / `__old hunk__` line-numbered format described above.\n\
 Use the real paths from `DIFF_INDEX.txt` for `relevant_file` in your findings.\n\
@@ -185,7 +275,22 @@ async fn run_agent_review_in(
     stage_patches(workdir, files, cfg)?;
     let prompt = build_agent_prompt(vars, files.len())?;
     let timeout_sec = (cfg.ai_timeout_ms / 1000).max(600);
-    let post = AgentClient::default()
+    let env_opt = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
+    };
+    let non_empty = |value: &str| (!value.trim().is_empty()).then(|| value.to_string());
+    let agent = AgentClient::new(AgentClientOptions {
+        trace: crate::worker::deps::default_trace_sink(),
+        api_key: env_opt(&["PR_AGENT_HERMES_API_KEY", "PR_AGENT_AGENT_API_KEY"])
+            .or_else(|| non_empty(&cfg.llm_api_key)),
+        base_url: env_opt(&["PR_AGENT_HERMES_BASE_URL", "PR_AGENT_AGENT_BASE_URL"])
+            .or_else(|| non_empty(&cfg.llm_base_url)),
+        model: env_opt(&["PR_AGENT_HERMES_MODEL", "PR_AGENT_AGENT_MODEL", "PR_AGENT_MODEL"])
+            .or_else(|| non_empty(&cfg.model_review)),
+        ..Default::default()
+    });
+    let post = agent
         .post_full(
             &prompt,
             PostOptions {
@@ -201,6 +306,23 @@ async fn run_agent_review_in(
     if !post.ok {
         return Err(format!("Hermes agent review failed: {}", post.snippet));
     }
-    render_review_response(&post.final_response, cfg)
-        .ok_or_else(|| "Hermes agent review returned unparsable YAML".to_string())
+    if let Some(rendered) = render_review_response(&post.final_response, cfg) {
+        return Ok(rendered);
+    }
+    let preview: String = post
+        .final_response
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    tracing::warn!(
+        owner = repo_owner,
+        repo = repo_name,
+        pr = pr_number,
+        preview = %preview,
+        "Hermes agent review returned unparsable YAML"
+    );
+    Err("Hermes agent review returned unparsable YAML".to_string())
 }

@@ -2869,7 +2869,17 @@ async fn hermes_agent_spec_carries_workdir_cap_model_base_url_toolsets(_app: lar
         .and_then(|v| v.as_array())
         .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect())
         .unwrap_or_default();
-    assert_eq!(toolsets, vec!["terminal", "file"]);
+    assert_eq!(toolsets, vec!["all"]);
+    let disabled: Vec<&str> = spec
+        .get("disabledToolsets")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect())
+        .unwrap_or_default();
+    assert_eq!(disabled, vec!["clarify"]);
+    assert_eq!(spec.get("skipContextFiles").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(spec.get("skipMemory").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(spec.get("loadSoulIdentity").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(spec.get("skipBackgroundReview").and_then(|v| v.as_bool()), Some(false));
     assert_eq!(
         spec.get("installRoot").and_then(|v| v.as_str()),
         Some(root.to_str().unwrap())
@@ -3011,6 +3021,7 @@ async fn hermes_agent_child_gets_non_interactive_env(_app: laravel::Application)
         }
     });
     set_env("PR_AGENT_HERMES_API_KEY", "k");
+    set_env("PR_AGENT_HERMES_ISOLATED", "1");
     let client = hermes_client(&root, spawn);
     let _ = client
         .post(
@@ -3031,6 +3042,7 @@ async fn hermes_agent_child_gets_non_interactive_env(_app: laravel::Application)
     assert!(home.contains("hermes"));
     assert!(!home.starts_with(workdir.to_str().unwrap()));
     assert!(home.starts_with(base.as_str()));
+    remove_env("PR_AGENT_HERMES_ISOLATED");
     remove_env("PR_AGENT_HERMES_API_KEY");
 }
 
@@ -3496,6 +3508,7 @@ async fn hermes_agent_hermes_home_removed_after_success(_app: laravel::Applicati
         }
     });
     set_env("PR_AGENT_HERMES_API_KEY", "k");
+    set_env("PR_AGENT_HERMES_ISOLATED", "1");
     let client = hermes_client(&root, spawn);
     let r = client
         .post(
@@ -3511,6 +3524,7 @@ async fn hermes_agent_hermes_home_removed_after_success(_app: laravel::Applicati
     let binding = calls.lock().unwrap();
     let home = binding[0].env.get("HERMES_HOME").unwrap();
     assert!(!std::path::Path::new(home).exists());
+    remove_env("PR_AGENT_HERMES_ISOLATED");
     remove_env("PR_AGENT_HERMES_API_KEY");
 }
 
@@ -3542,6 +3556,7 @@ async fn hermes_agent_hermes_home_removed_after_timeout(_app: laravel::Applicati
         }
     });
     set_env("PR_AGENT_HERMES_API_KEY", "k");
+    set_env("PR_AGENT_HERMES_ISOLATED", "1");
     let client = hermes_client(&root, spawn);
     let r = client
         .post(
@@ -3558,6 +3573,7 @@ async fn hermes_agent_hermes_home_removed_after_timeout(_app: laravel::Applicati
     let binding = calls.lock().unwrap();
     let home = binding[0].env.get("HERMES_HOME").unwrap();
     assert!(!std::path::Path::new(home).exists());
+    remove_env("PR_AGENT_HERMES_ISOLATED");
     remove_env("PR_AGENT_HERMES_API_KEY");
 }
 
@@ -3711,7 +3727,7 @@ async fn hermes_agent_no_label_means_no_audit_file(_app: laravel::Application) {
 async fn hermes_agent_system_prompt_is_no_push_boundary(_app: laravel::Application) {
     assert_eq!(
         app::worker::agent::AGENT_SYSTEM_PROMPT,
-        "You are an autonomous coding agent inside a git worktree. Use your terminal and file tools to complete the task. Work ONLY inside the current working directory. Do NOT push."
+        "You are an autonomous Hermes coding agent inside a git worktree. Use your available tools, skills, memory, and subagent delegation to complete the task. Work ONLY inside the current working directory. Do NOT push."
     );
 }
 

@@ -1,4 +1,10 @@
+use std::future::Future;
+use std::io::Write;
+use std::pin::Pin;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::models::User;
 use app::services::agent_history::{self, AgentProgress, FinishAgentRun, NewAgentStep, StartAgentRun};
@@ -176,6 +182,56 @@ async fn agent_runs_api_and_pages_expose_redacted_trace(app: Application) -> lar
     Ok(())
 }
 
+#[laravel::test]
+async fn agent_trace_redacts_url_credentials_in_command_and_content(app: Application) -> laravel::Result<()> {
+    let admin = create_admin().await?;
+    let run_id = agent_history::start_run(StartAgentRun {
+        label: "agent_pr_78",
+        kind: agent_history::kind_from_label("agent_pr_78"),
+        repo: Some("acme/private"),
+        pr: Some(78),
+        model: "claude-sonnet-5-5",
+        tool_name: "terminal",
+        max_turns: 100,
+        prompt: "Run https://user:pass@github.com/acme/private.git",
+    })
+    .await
+    .expect("start_run id");
+
+    agent_history::append_step(NewAgentStep {
+        run_id,
+        seq: 1,
+        turn: 1,
+        step_type: "tool",
+        tool_call_id: Some("call_1"),
+        tool_name: Some("terminal"),
+        command: Some("git clone https://user:pass@github.com/acme/private.git"),
+        content: Some("fetch failed for https://user:pass@github.com/acme/private.git"),
+        exit_code: Some(1),
+        timed_out: false,
+        truncated_bytes: 0,
+        duration_ms: None,
+        prompt_tokens: None,
+        completion_tokens: None,
+    })
+    .await;
+
+    let detail: Value = app
+        .get(format!("/api/v1/agent/runs/{run_id}"))
+        .acting_as(&admin)
+        .await
+        .json();
+    for field in ["command", "content"] {
+        let value = detail["steps"][0][field].as_str().expect("step field");
+        assert!(!value.contains("user:pass"), "{field} leaked credentials: {value}");
+        assert!(
+            value.contains("https://[REDACTED]@github.com"),
+            "{field} not redacted: {value}"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct RecordingSink {
     starts: Mutex<Vec<TraceStart>>,
@@ -215,6 +271,47 @@ impl AgentTraceSink for RecordingSink {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         self.finishes.lock().unwrap().push(finish);
         Box::pin(async {})
+    }
+}
+
+struct DelayedFirstStepSink {
+    inner: RecordingSink,
+    delay: Duration,
+    first_step: AtomicBool,
+}
+
+impl DelayedFirstStepSink {
+    fn new(delay: Duration) -> Self {
+        Self {
+            inner: RecordingSink::default(),
+            delay,
+            first_step: AtomicBool::new(false),
+        }
+    }
+}
+
+impl AgentTraceSink for DelayedFirstStepSink {
+    fn start(&self, info: TraceStart) -> Pin<Box<dyn Future<Output = Option<i64>> + Send + '_>> {
+        self.inner.start(info)
+    }
+
+    fn record_step(&self, _run_id: i64, step: TraceStep) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let first = !self.first_step.swap(true, Ordering::SeqCst);
+        let delay = self.delay;
+        self.inner.steps.lock().unwrap().push(step);
+        Box::pin(async move {
+            if first {
+                tokio::time::sleep(delay).await;
+            }
+        })
+    }
+
+    fn update_progress(&self, run_id: i64, progress: TraceProgress) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.inner.update_progress(run_id, progress)
+    }
+
+    fn finish(&self, run_id: i64, finish: TraceFinish) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.inner.finish(run_id, finish)
     }
 }
 
@@ -434,6 +531,227 @@ async fn agent_client_flushes_steps_before_finishing_timed_out_run(_app: Applica
 }
 
 #[laravel::test]
+async fn agent_client_tailer_dedupes_sequences_and_ignores_unknown_or_malformed_events(_app: Application) {
+    let sink = Arc::new(RecordingSink::default());
+    let client = AgentClient::new(AgentClientOptions {
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
+        api_key: Some("k".to_string()),
+        is_root: Some(Arc::new(|| false)),
+        trace: Some(sink.clone()),
+        spawn: Some(Arc::new(|argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            let result_file = spec["resultFile"].as_str().unwrap();
+            let events_file = spec["eventsFile"].as_str().unwrap();
+            let events = [
+                json!({"t": 1, "seq": 1, "turn": 1, "type": "tool", "phase": "start", "tool_call_id": "c1", "tool_name": "terminal", "command": "first"})
+                    .to_string(),
+                json!({"t": 2, "seq": 1, "turn": 1, "type": "tool", "phase": "start", "tool_call_id": "c1", "tool_name": "terminal", "command": "duplicate"})
+                    .to_string(),
+                "{not json".to_string(),
+                json!({"t": 3, "seq": 2, "turn": 1, "type": "mystery", "command": "ignored"})
+                    .to_string(),
+                json!({"t": 4, "seq": 3, "turn": 1, "type": "assistant", "content": "after unknown"})
+                    .to_string(),
+            ];
+            let body = format!("{}\n", events.join("\n"));
+            let _ = std::fs::write(events_file, body);
+            let _ = std::fs::write(
+                result_file,
+                json!({"ok": true, "completed": true, "apiCalls": 3, "finalResponse": "Done"}).to_string(),
+            );
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
+        })),
+        ..Default::default()
+    });
+
+    let res = client.post("dedupe test", PostOptions::default()).await;
+    assert!(res.ok, "unexpected error: {}", res.snippet);
+
+    let steps = sink.steps.lock().unwrap();
+    assert_eq!(
+        steps.len(),
+        2,
+        "duplicate, malformed and unknown events must be skipped"
+    );
+    assert_eq!(steps[0].command.as_deref(), Some("first"));
+    assert_eq!(steps[0].seq, 1);
+    assert_eq!(steps[1].step_type, "assistant");
+    assert_eq!(steps[1].content.as_deref(), Some("after unknown"));
+    assert_eq!(steps[1].seq, 3);
+}
+
+#[laravel::test]
+async fn agent_client_tailer_buffers_split_utf8_and_flushes_trailing_partial_line(_app: Application) {
+    let sink = Arc::new(RecordingSink::default());
+    let client = AgentClient::new(AgentClientOptions {
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
+        api_key: Some("k".to_string()),
+        is_root: Some(Arc::new(|| false)),
+        trace: Some(sink.clone()),
+        spawn: Some(Arc::new(|argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            let result_file = spec["resultFile"].as_str().unwrap();
+            let events_file = spec["eventsFile"].as_str().unwrap();
+            let content = "café 世界 — split safely";
+            let line = json!({"t": 1, "seq": 1, "turn": 1, "type": "assistant", "content": content}).to_string();
+            let bytes = line.as_bytes();
+            let split_at = bytes.iter().position(|b| *b >= 0x80).unwrap() + 1;
+            std::fs::write(events_file, &bytes[..split_at]).unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+            let mut file = std::fs::OpenOptions::new().append(true).open(events_file).unwrap();
+            file.write_all(&bytes[split_at..]).unwrap();
+            file.write_all(b"\n").unwrap();
+            let trailing = json!({"t": 2, "seq": 2, "turn": 1, "type": "assistant", "content": "tail without newline"})
+                .to_string();
+            file.write_all(trailing.as_bytes()).unwrap();
+            file.flush().unwrap();
+            let _ = std::fs::write(
+                result_file,
+                json!({"ok": true, "completed": true, "apiCalls": 2, "finalResponse": "Done"}).to_string(),
+            );
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
+        })),
+        ..Default::default()
+    });
+
+    let res = client.post("split utf8 test", PostOptions::default()).await;
+    assert!(res.ok, "unexpected error: {}", res.snippet);
+
+    let steps = sink.steps.lock().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].content.as_deref(), Some("café 世界 — split safely"));
+    assert!(!steps[0].content.as_deref().unwrap().contains('\u{fffd}'));
+    assert_eq!(steps[1].content.as_deref(), Some("tail without newline"));
+}
+
+#[laravel::test]
+async fn agent_client_tailer_drains_events_written_just_before_stop(_app: Application) {
+    let sink = Arc::new(DelayedFirstStepSink::new(Duration::from_millis(900)));
+    let client = AgentClient::new(AgentClientOptions {
+        python: Some("/bin/fake-python".to_string()),
+        root: Some("/fake/hermes".to_string()),
+        driver: Some("/fake/driver.py".to_string()),
+        api_key: Some("k".to_string()),
+        is_root: Some(Arc::new(|| false)),
+        trace: Some(sink.clone()),
+        spawn: Some(Arc::new(|argv, _opts| {
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+            let result_file = spec["resultFile"].as_str().unwrap();
+            let events_file = spec["eventsFile"].as_str().unwrap();
+            let early = json!({"t": 1, "seq": 1, "turn": 1, "type": "tool", "phase": "start", "tool_call_id": "c1", "tool_name": "terminal", "command": "early"});
+            std::fs::write(events_file, format!("{early}\n")).unwrap();
+            std::thread::sleep(Duration::from_millis(550));
+            let tail = json!({"t": 2, "seq": 2, "turn": 1, "type": "tool", "phase": "result", "tool_call_id": "c1", "tool_name": "terminal", "command": "tail", "content": "after", "exit_code": 0, "timed_out": false, "truncated_bytes": 0, "duration_ms": 7});
+            let progress = json!({"t": 3, "seq": 3, "turn": 4, "type": "progress", "turns_used": 4, "tool_calls_count": 1, "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120, "served_model": "drained-model"});
+            let mut file = std::fs::OpenOptions::new().append(true).open(events_file).unwrap();
+            file.write_all(format!("{tail}\n{progress}\n").as_bytes()).unwrap();
+            file.flush().unwrap();
+            let _ = std::fs::write(
+                result_file,
+                json!({"ok": true, "completed": true, "apiCalls": 4, "finalResponse": "Done"}).to_string(),
+            );
+            ProcResult {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                exited_due_to_timeout: false,
+            }
+        })),
+        ..Default::default()
+    });
+
+    let res = client.post("drain test", PostOptions::default()).await;
+    assert!(res.ok, "unexpected error: {}", res.snippet);
+
+    let steps = sink.inner.steps.lock().unwrap();
+    assert_eq!(
+        steps.len(),
+        2,
+        "events appended during the last tailer read must still flush"
+    );
+    assert_eq!(steps[0].command.as_deref(), Some("early"));
+    assert_eq!(steps[1].command.as_deref(), Some("tail"));
+    assert_eq!(steps[1].content.as_deref(), Some("after"));
+
+    let progress = sink.inner.progress.lock().unwrap();
+    assert_eq!(progress.last().unwrap().served_model.as_deref(), Some("drained-model"));
+    assert_eq!(progress.last().unwrap().total_tokens, 120);
+
+    let finishes = sink.inner.finishes.lock().unwrap();
+    assert_eq!(finishes.len(), 1);
+    assert_eq!(finishes[0].status, "success");
+    assert_eq!(finishes[0].total_tokens, 120);
+    assert_eq!(finishes[0].served_model.as_deref(), Some("drained-model"));
+}
+
+#[laravel::test]
+async fn agent_client_records_trace_when_driver_missing_result_or_crashes(_app: Application) {
+    for (code, stderr, expected) in [
+        (0, "", "wrote no result"),
+        (1, "Traceback: RuntimeError: driver crashed", "exited 1"),
+    ] {
+        let sink = Arc::new(RecordingSink::default());
+        let stderr_text = stderr.to_string();
+        let client = AgentClient::new(AgentClientOptions {
+            python: Some("/bin/fake-python".to_string()),
+            root: Some("/fake/hermes".to_string()),
+            driver: Some("/fake/driver.py".to_string()),
+            api_key: Some("k".to_string()),
+            is_root: Some(Arc::new(|| false)),
+            trace: Some(sink.clone()),
+            spawn: Some(Arc::new(move |argv, _opts| {
+                let spec: Value = serde_json::from_str(&std::fs::read_to_string(&argv[2]).unwrap()).unwrap();
+                let events_file = spec["eventsFile"].as_str().unwrap();
+                let events = [
+                    json!({"t": 1, "seq": 1, "turn": 1, "type": "tool", "phase": "result", "tool_call_id": "c1", "tool_name": "terminal", "command": "failing-cmd", "content": "partial output", "exit_code": 1, "timed_out": false, "truncated_bytes": 0, "duration_ms": 15}),
+                    json!({"t": 2, "seq": 2, "turn": 1, "type": "progress", "turns_used": 1, "tool_calls_count": 1, "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}),
+                ];
+                let body: String = events.iter().map(|e| format!("{e}\n")).collect();
+                std::fs::write(events_file, body).unwrap();
+                ProcResult {
+                    code,
+                    stdout: String::new(),
+                    stderr: stderr_text.clone(),
+                    exited_due_to_timeout: false,
+                }
+            })),
+            ..Default::default()
+        });
+
+        let res = client.post("failure trace test", PostOptions::default()).await;
+        assert!(!res.ok);
+        assert!(res.snippet.contains(expected), "unexpected snippet: {}", res.snippet);
+        if code == 1 {
+            assert!(res.snippet.contains("Traceback"));
+        }
+
+        let steps = sink.steps.lock().unwrap();
+        assert_eq!(steps.len(), 1, "trace steps must flush on failure paths");
+        assert_eq!(steps[0].command.as_deref(), Some("failing-cmd"));
+        assert_eq!(steps[0].content.as_deref(), Some("partial output"));
+
+        let finishes = sink.finishes.lock().unwrap();
+        assert_eq!(finishes.len(), 1);
+        assert_eq!(finishes[0].status, "failed");
+        assert_eq!(finishes[0].total_tokens, 30);
+    }
+}
+
+#[laravel::test]
 async fn agent_client_emits_timed_out_when_driver_times_out(_app: Application) {
     let sink = Arc::new(RecordingSink::default());
     let client = AgentClient::new(AgentClientOptions {
@@ -460,4 +778,222 @@ async fn agent_client_emits_timed_out_when_driver_times_out(_app: Application) {
     let finishes = sink.finishes.lock().unwrap();
     assert_eq!(finishes.len(), 1);
     assert_eq!(finishes[0].status, "timed_out");
+}
+
+fn run_hermes_driver_case(
+    base: &std::path::Path,
+    name: &str,
+    install_script: Option<&str>,
+    api_key: Option<&str>,
+) -> (Value, Vec<Value>) {
+    let driver = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/hermes-driver.py");
+    let case_dir = base.join(name);
+    let workdir = case_dir.join("wd");
+    let install_root = case_dir.join("install");
+    std::fs::create_dir_all(&workdir).unwrap();
+    std::fs::create_dir_all(&install_root).unwrap();
+    if let Some(script) = install_script {
+        std::fs::write(install_root.join("run_agent.py"), script).unwrap();
+    }
+    let result_file = case_dir.join("result.json");
+    let events_file = case_dir.join("events.jsonl");
+    let spec_file = case_dir.join("spec.json");
+    let spec = json!({
+        "workdir": workdir.to_string_lossy(),
+        "prompt": "do it",
+        "systemMessage": "system",
+        "maxTurns": 5,
+        "model": "test-model",
+        "baseUrl": "https://example.test/v1",
+        "resultFile": result_file.to_string_lossy(),
+        "eventsFile": events_file.to_string_lossy(),
+        "toolsets": ["all"],
+        "installRoot": install_root.to_string_lossy(),
+    });
+    std::fs::write(&spec_file, spec.to_string()).unwrap();
+    let mut command = Command::new("python3");
+    command.arg(&driver).arg(&spec_file);
+    match api_key {
+        Some(key) => {
+            command.env("PR_AGENT_HERMES_API_KEY", key);
+        }
+        None => {
+            command.env_remove("PR_AGENT_HERMES_API_KEY");
+        }
+    }
+    let output = command.output().expect("run hermes-driver.py");
+    assert!(
+        output.status.success(),
+        "driver failed for {name}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_str(&std::fs::read_to_string(&result_file).unwrap()).unwrap();
+    let events: Vec<Value> = std::fs::read_to_string(&events_file)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (result, events)
+}
+
+#[test]
+fn hermes_driver_failure_paths_emit_progress_and_final_events() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::temp_dir().join(format!("pr-agent-hermes-driver-{}-{stamp}", std::process::id()));
+    let crash_script = "class AIAgent:\n    def __init__(self, **kwargs):\n        raise RuntimeError('boom https://user:pass@example.com/x')\n";
+
+    for (name, script, key, result_expected, final_expected) in [
+        (
+            "no-key",
+            None,
+            None,
+            "no PR_AGENT_HERMES_API_KEY in the environment",
+            "no PR_AGENT_HERMES_API_KEY in the environment",
+        ),
+        (
+            "import-failure",
+            Some("raise ImportError('simulated deploy fault')\n"),
+            Some("k"),
+            "cannot import AIAgent",
+            "cannot import AIAgent",
+        ),
+        (
+            "run-exception",
+            Some(crash_script),
+            Some("k"),
+            "RuntimeError: boom",
+            "RuntimeError: boom https://[REDACTED]@example.com/x",
+        ),
+    ] {
+        let (result, events) = run_hermes_driver_case(&base, name, script, key);
+        assert_eq!(result["ok"], false, "{name}: result should be a failure");
+        let result_error = result["error"].as_str().unwrap();
+        assert!(result_error.contains(result_expected), "{name}: {result_error}");
+
+        let progress = events.iter().find(|e| e["type"] == "progress").expect("progress event");
+        assert_eq!(progress["served_model"], "test-model");
+        assert_eq!(progress["turns_used"], 0);
+        assert_eq!(progress["tool_calls_count"], 0);
+        assert_eq!(progress["prompt_tokens"], 0);
+        assert_eq!(progress["completion_tokens"], 0);
+        assert_eq!(progress["total_tokens"], 0);
+
+        let final_index = events.iter().position(|e| e["type"] == "final").expect("final event");
+        let progress_index = events.iter().position(|e| e["type"] == "progress").unwrap();
+        assert!(progress_index < final_index, "{name}: progress must precede final");
+        let final_event = &events[final_index];
+        assert_eq!(final_event["ok"], false);
+        assert_eq!(final_event["completed"], false);
+        let final_error = final_event["error"].as_str().unwrap();
+        assert!(
+            final_error.contains(final_expected),
+            "{name}: final error {final_error}"
+        );
+        assert!(
+            !final_error.contains("user:pass"),
+            "{name}: final error leaked credentials"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hermes_driver_enables_full_hermes_toolsets_and_features_by_default() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::temp_dir().join(format!("pr-agent-hermes-driver-full-{}-{stamp}", std::process::id()));
+    let capture = base.join("kwargs.json");
+    let script = format!(
+        r#"
+import json
+class AIAgent:
+    def __init__(self, **kwargs):
+        safe = {{
+            k: kwargs.get(k)
+            for k in (
+                "enabled_toolsets",
+                "disabled_toolsets",
+                "skip_context_files",
+                "skip_memory",
+                "load_soul_identity",
+                "skip_background_review",
+            )
+        }}
+        with open({:?}, "w", encoding="utf-8") as fh:
+            json.dump(safe, fh)
+    def run_conversation(self, prompt, system_message=None):
+        return {{"completed": True, "api_calls": 1, "final_response": "ok"}}
+"#,
+        capture.to_string_lossy()
+    );
+    let (result, _events) = run_hermes_driver_case(&base, "full-features", Some(&script), Some("k"));
+    assert_eq!(result["ok"], true);
+    let kwargs: Value = serde_json::from_str(&std::fs::read_to_string(&capture).unwrap()).unwrap();
+    assert_eq!(kwargs["enabled_toolsets"], json!(["all"]));
+    assert_eq!(kwargs["disabled_toolsets"], json!(["clarify"]));
+    assert_eq!(kwargs["skip_context_files"], json!(false));
+    assert_eq!(kwargs["skip_memory"], json!(false));
+    assert_eq!(kwargs["load_soul_identity"], json!(true));
+    assert_eq!(kwargs["skip_background_review"], json!(false));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hermes_driver_redacts_credentials_in_trace_events() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::temp_dir().join(format!("pr-agent-hermes-driver-redact-{}-{stamp}", std::process::id()));
+    let script = r#"
+class AIAgent:
+    def __init__(self, **kwargs):
+        self.tool_progress_callback = kwargs["tool_progress_callback"]
+        self.step_callback = kwargs["step_callback"]
+        self.interim_assistant_callback = kwargs["interim_assistant_callback"]
+        self.session_prompt_tokens = 10
+        self.session_completion_tokens = 5
+        self.session_total_tokens = 15
+        self.last_served_model = "served-model"
+        self.model = "test-model"
+
+    def run_conversation(self, prompt, system_message=None):
+        self.tool_progress_callback(
+            "tool.started",
+            tool_name="terminal",
+            display_args={"command": "git clone https://user:pass@github.com/acme/private.git"},
+            tool_call_id="c1",
+        )
+        self.tool_progress_callback(
+            "tool.completed",
+            tool_name="terminal",
+            result="fetch https://user:pass@github.com/acme/private.git",
+            tool_call_id="c1",
+            duration=0.5,
+        )
+        self.interim_assistant_callback("working on https://user:pass@github.com/acme/private.git")
+        return {
+            "completed": True,
+            "api_calls": 1,
+            "final_response": "done https://user:pass@github.com/acme/private.git",
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "total_tokens": 15,
+            "served_model": "served-model",
+        }
+"#;
+    let (result, events) = run_hermes_driver_case(&base, "redaction", Some(script), Some("k"));
+    assert_eq!(result["ok"], true);
+    assert_eq!(events.last().unwrap()["type"], "final");
+    let body = events
+        .iter()
+        .map(|event| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!body.contains("user:pass"), "trace events leaked credentials: {body}");
+    assert!(body.contains("https://[REDACTED]@github.com"));
+    for expected in ["tool", "assistant", "progress", "final"] {
+        assert!(
+            events.iter().any(|event| event["type"] == expected),
+            "missing {expected} event in {body}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

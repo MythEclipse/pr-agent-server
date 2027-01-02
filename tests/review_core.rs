@@ -12,7 +12,7 @@ use app::review::tools::agent_review::{
     stage_patches,
 };
 use app::review::tools::review::large_pr_notice;
-use app::review::yaml::load_yaml;
+use app::review::yaml::{load_yaml, looks_like_tool_call_leak};
 use app::worker::agent::{AgentClient, AgentClientOptions, PostOptions};
 use app::worker::proc::ProcResult;
 use laravel::config::Env;
@@ -465,6 +465,115 @@ fn render_review_response_parses_yaml_and_rejects_garbage() {
     assert!(md.contains("## PR Reviewer Guide 🔍"));
     assert!(render_review_response("still not yaml: [", &cfg).is_none());
     assert!(render_review_response("foo: bar", &cfg).is_none());
+}
+
+#[test]
+fn load_yaml_strips_unopened_thinking_prose_with_suffixed_close_tag() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let raw = "I'll analyze the PR diff carefully.\nLet me produce the final YAML output.</think:6124c78e>```yaml\nreview:\n  ticket_compliance_check: []\n  estimated_effort_to_review_[1-5]: 1\n  score: 95\n  relevant_tests: |\n    Yes\n  key_issues_to_review: []\n  security_concerns: |\n    No\n```";
+    let (md, data) = render_review_response(raw, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 95);
+    assert!(md.contains("## PR Reviewer Guide 🔍"));
+}
+
+#[test]
+fn load_yaml_prefers_last_yaml_fence_and_repairs_extracted_block() {
+    let raw = [
+        "<think>",
+        "```rust",
+        "fn helper() {}",
+        "```",
+        "</think>",
+        "```yaml",
+        "review:",
+        "  estimated_effort_to_review_[1-5]: 2",
+        "  key_issues_to_review:",
+        "    - relevant_file: |",
+        " src/main.rs",
+        "      issue_header: Possible Bug",
+        "      issue_content: Check error path: timeout handling",
+        "      start_line: 10",
+        "      end_line: 12",
+        "  security_concerns: |",
+        "    No",
+        "```",
+    ]
+    .join("\n");
+    let data = load_yaml(&raw, &["issue_content:"], "review", "security_concerns").unwrap();
+    assert_eq!(data["review"]["estimated_effort_to_review_[1-5]"], 2);
+    assert_eq!(data["review"]["key_issues_to_review"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn load_yaml_extracts_unfenced_review_without_security_concerns() {
+    let raw =
+        "Here is my analysis:\n\nreview:\n  score: 91\n  relevant_tests: |\n    Yes\n  key_issues_to_review: []\n";
+    let data = load_yaml(raw, &[], "review", "security_concerns").unwrap();
+    assert_eq!(data["review"]["score"], 91);
+}
+
+#[test]
+fn render_review_response_rejects_raw_tool_call_leak() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let leaked = "I'll analyze this PR diff.<tool_calls:6124c78e><tool_call:6124c78e>execute.call>{\"tool\":\"bash\",\"args\":{\"command\":\"ls\"}}</tool_call:6124c78e></tool_calls:6124c78e>";
+    assert!(looks_like_tool_call_leak(leaked));
+    assert!(render_review_response(leaked, &cfg).is_none());
+}
+
+#[test]
+fn render_review_response_emits_pure_markdown_without_html_tables() {
+    let cfg = PrAgentConfig::load(&Env::default());
+    let yaml = "```yaml\nreview:\n  ticket_compliance_check:\n    - ticket_url: https://github.com/MythEclipse/repo/security/dependabot/22 (GHSA-p9q2-3w37-w9wr)\n      overall_compliance_level: Partially\n  estimated_effort_to_review_[1-5]: 1\n  score: 85\n  relevant_tests: Yes\n  key_issues_to_review: []\n  security_concerns: No\n```";
+    let (md, data) = render_review_response(yaml, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 85);
+    assert!(md.starts_with("## PR Reviewer Guide 🔍"));
+    assert!(!md.contains("<table>"));
+    assert!(!md.contains("<tr>"));
+    assert!(!md.contains("<td>"));
+    assert!(md.contains("[22 (GHSA-p9q2-3w37-w9wr)](https://github.com/MythEclipse/repo/security/dependabot/22)"));
+
+    let safety = app::worker::pr::safety::analyze_review_safety(&md);
+    assert!(
+        safety.safe,
+        "expected pure-markdown clean review to be safe: {safety:?}"
+    );
+}
+
+#[test]
+fn render_review_response_accepts_flat_yaml_json_and_direct_markdown() {
+    let cfg = PrAgentConfig::load(&Env::default());
+
+    let flat_yaml = "estimated_effort_to_review_[1-5]: 2\nscore: 90\nrelevant_tests: No\nkey_issues_to_review: []\nsecurity_concerns: No\n";
+    let (md, data) = render_review_response(flat_yaml, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 90);
+    assert!(md.contains("## PR Reviewer Guide 🔍"));
+    assert!(!md.contains("<table>"));
+
+    let json_body = r#"{"review":{"score":77,"estimated_effort_to_review_[1-5]":1,"key_issues_to_review":[],"security_concerns":"No"}}"#;
+    let (md, data) = render_review_response(json_body, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 77);
+    assert!(md.contains("### 🏅 Score: 77"));
+
+    let direct_md = "### Summary\n\nLooks clean overall and fixes the null check.\n\n**Score**: 88\n\n### 🔒 No security concerns identified\n";
+    let (md, data) = render_review_response(direct_md, &cfg).unwrap();
+    assert_eq!(data["review"]["score"], 88);
+    assert!(md.starts_with("## PR Reviewer Guide 🔍"));
+    assert!(md.contains("Looks clean overall"));
+}
+
+#[test]
+fn convert_to_markdown_v2_splits_ticket_url_annotation_in_gfm_mode() {
+    let data = json!({
+        "review": {
+            "ticket_compliance_check": [{
+                "ticket_url": "https://github.com/MythEclipse/repo/security/dependabot/22 (GHSA-p9q2-3w37-w9wr)",
+                "overall_compliance_level": "Partially"
+            }]
+        }
+    });
+    let md = convert_to_markdown_v2(&data, true, false);
+    assert!(md.contains("<table>"));
+    assert!(md.contains("[22 (GHSA-p9q2-3w37-w9wr)](https://github.com/MythEclipse/repo/security/dependabot/22)"));
 }
 
 #[tokio::test]

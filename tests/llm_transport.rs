@@ -437,3 +437,33 @@ async fn chat_completion_with_tools_sends_single_tool_and_parses_tool_calls(_app
     assert_eq!(seen["tools"][0]["function"]["name"], "terminal");
     assert!(seen.get("temperature").is_none());
 }
+
+#[laravel::test]
+async fn rejected_body_appends_corrective_reminder_on_retry(_app: Application) {
+    let stub = Stub::start(vec![
+        (200, ok_json("bad", None)),
+        (200, ok_json("review:\n  score: 1\n", None)),
+    ]);
+    let cfg = cfg_for(&stub.base_url);
+    let models = vec!["m1".to_string()];
+    let validate = |content: &str, _model: &str| {
+        if content == "bad" {
+            Some("model emitted a tool call instead of review YAML".to_string())
+        } else {
+            None
+        }
+    };
+    let r = call_with_fallback(&models, "s", "orig-user", None, &cfg, 1, Some(&validate))
+        .await
+        .unwrap();
+    assert_eq!(r.model, "m1");
+    let bodies = stub.bodies();
+    assert_eq!(bodies.len(), 2);
+    let first: Value = serde_json::from_str(&bodies[0]).unwrap();
+    let second: Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(first["messages"][1]["content"], "orig-user");
+    let retry_content = second["messages"][1]["content"].as_str().unwrap();
+    assert!(retry_content.contains("orig-user"));
+    assert!(retry_content.contains("model emitted a tool call instead of review YAML"));
+    assert!(retry_content.contains("Do NOT emit tool calls"));
+}

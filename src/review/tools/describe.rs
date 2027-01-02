@@ -10,7 +10,7 @@ use crate::review::diff::{FilePatchInfo, get_pr_diff};
 use crate::review::prompts::describe::{DESCRIPTION_SYSTEM_TEMPLATE, DESCRIPTION_USER_TEMPLATE};
 use crate::review::template::render_template;
 use crate::review::token::count_prompt_tokens;
-use crate::review::yaml::load_yaml;
+use crate::review::yaml::{load_yaml, looks_like_tool_call_leak};
 use crate::services::github::GitHubProvider;
 use crate::services::llm::call_with_fallback;
 
@@ -105,12 +105,20 @@ pub async fn run_describe(
     let mut vars = base_value.as_object().cloned().unwrap_or_default();
     vars.insert("diff".to_string(), json!(diff_result.diff));
     let vars_value = Value::Object(vars);
-    let system_prompt = render_template(DESCRIPTION_SYSTEM_TEMPLATE, &vars_value)?;
+    let system_prompt = format!(
+        "{}\n\nIMPORTANT (one-shot mode): You have NO tools, NO shell, and NO workspace access in this call. \
+Do NOT emit `<tool_calls>`, `<tool_call>`, or `execute.call` blocks. Output ONLY the required YAML object directly.",
+        render_template(DESCRIPTION_SYSTEM_TEMPLATE, &vars_value)?
+    );
     let user_prompt = render_template(DESCRIPTION_USER_TEMPLATE, &vars_value)?;
 
     let validate = |content: &str, _model: &str| -> Option<String> {
         if parse_description_yaml(content).is_none() {
-            Some("failed to parse description YAML".to_string())
+            if looks_like_tool_call_leak(content) {
+                Some("model emitted a tool call instead of description YAML".to_string())
+            } else {
+                Some("failed to parse description YAML".to_string())
+            }
         } else {
             None
         }
