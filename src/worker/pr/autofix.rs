@@ -40,9 +40,6 @@ pub const TRACKING_DIR: &str = "/tmp/pr-queue-pids";
 /** Python `AI_FIX_TIMEOUT = 1800` (line 76) — seconds per PR. */
 pub const AI_FIX_TIMEOUT: u64 = 1800;
 
-/** Python `AI_FIX_MAX_TURNS` (line 75) — reported, never enforced here. */
-const AI_FIX_MAX_TURNS: u64 = 100;
-
 // ── Timeout budgets, one per Python `subprocess.run(..., timeout=N)` ─────────
 const FETCH_TIMEOUT_SEC: u64 = 30;
 const CHECKOUT_TIMEOUT_SEC: u64 = 30;
@@ -589,7 +586,7 @@ async fn run_ai_fix_inner(
     );
 
     deps.report
-        .push(format!("   🤖 Running AI repair (max {AI_FIX_MAX_TURNS} turns)..."));
+        .push("   🤖 Running AI repair (Hermes, unlimited turns)...".to_string());
     let label = format!("agent_pr_{pr}");
     deps.run(
         &[

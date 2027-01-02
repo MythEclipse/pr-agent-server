@@ -261,8 +261,9 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                             <span className="inline-flex items-center gap-1.5">
                                 <span className="font-medium text-slate-500 uppercase">Limits</span>
                                 <span className="tabular-nums text-slate-800">
-                                    {runtime.max_turns} turns · {runtime.ai_fix_timeout_sec}s fix ·{' '}
-                                    {runtime.sync_timeout_sec}s sync · ×{runtime.max_concurrency}
+                                    {runtime.max_turns > 0 ? `${runtime.max_turns} turns` : 'unlimited turns'} ·{' '}
+                                    {runtime.ai_fix_timeout_sec}s fix · {runtime.sync_timeout_sec}s sync · ×
+                                    {runtime.max_concurrency}
                                 </span>
                             </span>
                             <span className="inline-flex items-center gap-1.5">
@@ -387,7 +388,10 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                                                         </Badge>
                                                     </td>
                                                     <td className="px-5 py-3 text-slate-600 tabular-nums">
-                                                        {row.turns_used}/{row.max_turns} · {row.tool_calls_count} cmd
+                                                        {row.max_turns > 0
+                                                            ? `${row.turns_used}/${row.max_turns}`
+                                                            : `${row.turns_used} turns`}{' '}
+                                                        · {row.tool_calls_count} cmd
                                                     </td>
                                                     <td className="px-5 py-3 text-slate-600 tabular-nums">
                                                         {formatTokens(row.total_tokens)}
@@ -445,7 +449,10 @@ export default function AgentIndex({ rows, total, counts, runtime, filters }: Pr
                                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
                                                 <span>{AGENT_KIND_LABEL[row.kind] ?? row.kind}</span>
                                                 <span className="tabular-nums">
-                                                    {row.turns_used}/{row.max_turns} turns · {row.tool_calls_count} cmd
+                                                    {row.max_turns > 0
+                                                        ? `${row.turns_used}/${row.max_turns}`
+                                                        : row.turns_used}{' '}
+                                                    turns · {row.tool_calls_count} cmd
                                                 </span>
                                                 <span>{formatWhen(row.started_at)}</span>
                                             </div>

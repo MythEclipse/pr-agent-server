@@ -310,11 +310,10 @@ def main() -> int:
     try:
         enabled_toolsets = list(spec.get("toolsets") or ["all"])
         disabled_toolsets = list(spec.get("disabledToolsets") if "disabledToolsets" in spec else ["clarify"])
-        agent = AIAgent(
+        agent_kwargs = dict(
             base_url=spec["baseUrl"],
             api_key=api_key,
             model=spec["model"],
-            max_iterations=int(spec["maxTurns"]),
             enabled_toolsets=enabled_toolsets,
             disabled_toolsets=disabled_toolsets or None,
             cwd=workdir,
@@ -332,6 +331,10 @@ def main() -> int:
             step_callback=events.on_step,
             interim_assistant_callback=events.on_interim,
         )
+        raw_max_turns = spec.get("maxTurns")
+        if isinstance(raw_max_turns, int) and not isinstance(raw_max_turns, bool) and raw_max_turns > 0:
+            agent_kwargs["max_iterations"] = raw_max_turns
+        agent = AIAgent(**agent_kwargs)
         events.attach(agent)
         result = agent.run_conversation(spec["prompt"], system_message=spec.get("systemMessage"))
     except Exception as exc:  # noqa: BLE001 - a crashed turn is a failed run, not a crash

@@ -31,7 +31,7 @@ pub const DEFAULT_HERMES_BASE_URL: &str = "https://9router.asepharyana.my.id/v1"
 pub const DEFAULT_HERMES_MODEL: &str = "claude-sonnet-5-5";
 pub const DEFAULT_AGENT_BASE_URL: &str = DEFAULT_HERMES_BASE_URL;
 pub const DEFAULT_AGENT_MODEL: &str = DEFAULT_HERMES_MODEL;
-pub const AI_FIX_MAX_TURNS: u64 = 100;
+pub const AI_FIX_MAX_TURNS: u64 = 0;
 pub const SYNC_AGENT_TIMEOUT: u64 = 3600;
 pub const AI_FIX_TIMEOUT: u64 = 1800;
 pub const DEFAULT_HERMES_CONCURRENCY: usize = 4;
@@ -555,7 +555,7 @@ pub struct AgentClient {
     driver: Option<String>,
     spawn: Option<Arc<Spawner>>,
     timeout_sec: u64,
-    max_turns: u64,
+    max_turns: Option<u64>,
     model: String,
     base_url: String,
     api_key: Option<String>,
@@ -632,6 +632,13 @@ fn resolve_hermes_home(scratch: &Path, stem: &str, isolated: bool) -> (PathBuf, 
     (PathBuf::from(home).join(".hermes"), false)
 }
 
+fn resolved_max_turns() -> Option<u64> {
+    std::env::var("PR_AGENT_HERMES_MAX_TURNS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+}
+
 fn env_concurrency(keys: &[&str], default: usize) -> usize {
     keys.iter()
         .find_map(|key| {
@@ -668,7 +675,7 @@ pub fn runtime_summary() -> AgentRuntimeSummary {
         tools: resolved_toolsets(),
         model,
         base_url: redact_credentials(&base_url),
-        max_turns: AI_FIX_MAX_TURNS,
+        max_turns: resolved_max_turns().unwrap_or(0),
         ai_fix_timeout_sec: AI_FIX_TIMEOUT,
         sync_timeout_sec: SYNC_AGENT_TIMEOUT,
         cmd_timeout_sec: 0,
@@ -701,7 +708,7 @@ impl AgentClient {
             driver: opts.driver,
             spawn: opts.spawn,
             timeout_sec: opts.timeout_sec.unwrap_or(SYNC_AGENT_TIMEOUT),
-            max_turns: opts.max_turns.unwrap_or(AI_FIX_MAX_TURNS),
+            max_turns: opts.max_turns.filter(|&n| n > 0).or_else(resolved_max_turns),
             model: opts
                 .model
                 .or_else(|| env_nonempty(&["PR_AGENT_HERMES_MODEL", "PR_AGENT_AGENT_MODEL", "PR_AGENT_MODEL"]))
@@ -777,7 +784,7 @@ impl AgentClient {
                         repo: opts.repo.clone(),
                         pr: opts.pr,
                         model: self.model.clone(),
-                        max_turns: self.max_turns,
+                        max_turns: self.max_turns.unwrap_or(0),
                         prompt: prompt.to_string(),
                     })
                     .await
@@ -1046,12 +1053,13 @@ impl AgentClient {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let detail: String = collapse_ws(raw).chars().take(DETAIL_HEAD).collect();
+            let budget_label = match self.max_turns {
+                Some(limit) => format!("its {limit}-turn budget"),
+                None => "its turn budget".to_string(),
+            };
             let (res, tf) = finish_err(
                 "budget_exhausted",
-                format!(
-                    "[INFRA] Hermes Agent reached its {}-turn budget: {detail}",
-                    self.max_turns
-                ),
+                format!("[INFRA] Hermes Agent reached {budget_label}: {detail}"),
                 turns_used,
             );
             self.trace_finish(run_id, tf).await;
