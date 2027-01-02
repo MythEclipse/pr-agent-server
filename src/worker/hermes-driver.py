@@ -78,6 +78,7 @@ class EventLog:
         self._turn = 0
         self._tool_calls = 0
         self._tools: dict[str, dict] = {}
+        self._pending_by_tool: dict[str, list[dict]] = {}
         self._assistant_events = 0
         self._agent: object | None = None
 
@@ -135,16 +136,20 @@ class EventLog:
             call_id = str(kwargs.get("tool_call_id") or "")
             if event_type == "tool.started":
                 command = _tool_command(tool_name, display_args, preview)
+                tool_key = str(tool_name or "")
                 with self._state_lock:
                     turn = self._turn
+                    entry = {"command": command, "turn": turn}
                     if call_id:
-                        self._tools[call_id] = {"command": command, "turn": turn}
+                        self._tools[call_id] = entry
+                    else:
+                        self._pending_by_tool.setdefault(tool_key, []).append(entry)
                     self._tool_calls += 1
                 self.emit(
                     "tool",
                     phase="start",
                     tool_call_id=call_id or None,
-                    tool_name=str(tool_name or ""),
+                    tool_name=tool_key,
                     command=command,
                     turn=turn,
                 )
@@ -152,14 +157,19 @@ class EventLog:
                 raw = kwargs.get("result")
                 text, exit_code, timed_out = _tool_result(raw, kwargs.get("is_error"))
                 duration = kwargs.get("duration")
+                tool_key = str(tool_name or "")
                 with self._state_lock:
-                    known = self._tools.pop(call_id, {})
+                    if call_id and call_id in self._tools:
+                        known = self._tools.pop(call_id, {})
+                    else:
+                        pending = self._pending_by_tool.get(tool_key)
+                        known = pending.pop(0) if pending else {}
                     turn = known.get("turn", self._turn)
                 self.emit(
                     "tool",
                     phase="result",
                     tool_call_id=call_id or None,
-                    tool_name=str(tool_name or ""),
+                    tool_name=tool_key,
                     command=known.get("command"),
                     turn=turn,
                     content=text,

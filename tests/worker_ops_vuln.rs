@@ -792,6 +792,67 @@ fn write_forced_version_replaces_existing_entry() {
     assert_eq!(out.text, "overrides:\n  minimatch: 11.0.1\n  undici: 7.30.1\n");
 }
 
+#[test]
+fn write_forced_version_refuses_downgrade_in_package_json_and_pnpm_workspace() {
+    let npm_manifest = r#"{"name": "r", "overrides": {"minimatch": "11.0.31"}}"#;
+    assert!(
+        write_forced_version(
+            npm_manifest,
+            "package-lock.json",
+            "minimatch",
+            "11.0.25",
+            ForcedOpts {
+                scope_to_range: None,
+                workspace_yaml: "",
+                package_manager: "",
+            },
+        )
+        .is_none()
+    );
+    let upgrade_npm = write_forced_version(
+        r#"{"name": "r", "overrides": {"minimatch": "11.0.25"}}"#,
+        "package-lock.json",
+        "minimatch",
+        "11.0.31",
+        ForcedOpts {
+            scope_to_range: None,
+            workspace_yaml: "",
+            package_manager: "",
+        },
+    )
+    .unwrap();
+    assert!(upgrade_npm.text.contains("\"minimatch\": \"11.0.31\""));
+
+    let ws_yaml = "overrides:\n  minimatch: 11.0.31\n";
+    assert!(
+        write_forced_version(
+            r#"{"name": "r"}"#,
+            "pnpm-lock.yaml",
+            "minimatch",
+            "11.0.25",
+            ForcedOpts {
+                scope_to_range: None,
+                workspace_yaml: ws_yaml,
+                package_manager: "pnpm@12.0.0",
+            },
+        )
+        .is_none()
+    );
+    let upgrade_ws = write_forced_version(
+        r#"{"name": "r"}"#,
+        "pnpm-lock.yaml",
+        "minimatch",
+        "11.0.31",
+        ForcedOpts {
+            scope_to_range: None,
+            workspace_yaml: "overrides:\n  minimatch: 11.0.25\n",
+            package_manager: "pnpm@12.0.0",
+        },
+    )
+    .unwrap();
+    assert_eq!(upgrade_ws.text, "overrides:\n  minimatch: 11.0.31\n");
+}
+
 /// writeForcedVersion: scopes the key to the advisory range, quoting it in YAML.
 #[test]
 fn write_forced_version_scopes_key_to_range() {

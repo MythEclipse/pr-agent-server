@@ -8,8 +8,8 @@ use app::review::prompts::review::{REVIEW_SYSTEM_TEMPLATE, REVIEW_USER_TEMPLATE}
 use app::review::template::render_template;
 use app::review::token::count_tokens;
 use app::review::tools::agent_review::{
-    build_agent_prompt, cleanup_review_workdir, fresh_review_workdir, patch_filename, render_review_response,
-    stage_patches,
+    build_agent_prompt, build_agent_prompt_with_facts, cleanup_review_workdir, fresh_review_workdir, patch_filename,
+    render_review_response, stage_patches,
 };
 use app::review::tools::review::large_pr_notice;
 use app::review::yaml::{load_yaml, looks_like_tool_call_leak};
@@ -574,6 +574,43 @@ fn convert_to_markdown_v2_splits_ticket_url_annotation_in_gfm_mode() {
     let md = convert_to_markdown_v2(&data, true, false);
     assert!(md.contains("<table>"));
     assert!(md.contains("[22 (GHSA-p9q2-3w37-w9wr)](https://github.com/MythEclipse/repo/security/dependabot/22)"));
+}
+
+#[test]
+fn build_agent_prompt_with_facts_includes_dep_facts_and_lockfile_note() {
+    let vars = json!({
+        "title": "fix(deps): bump minimatch",
+        "branch": "fix/vuln-minimatch",
+        "description": "",
+        "language": "JavaScript",
+        "diff": "",
+        "num_pr_files": 1,
+        "num_max_findings": 3,
+        "require_score": true,
+        "require_tests": true,
+        "require_estimate_effort_to_review": true,
+        "require_security_review": true,
+        "require_estimate_contribution_time_cost": false,
+        "require_can_be_split_review": false,
+        "require_todo_scan": false,
+        "question_str": "",
+        "answer_str": "",
+        "extra_instructions": "",
+        "skills_context": "",
+        "repo_context": "",
+        "commit_messages_str": "",
+        "custom_labels": "",
+        "enable_custom_labels": false,
+        "is_ai_metadata": false,
+        "related_tickets": [],
+        "duplicate_prompt_examples": false,
+        "date": "2027-01-02"
+    });
+    let facts = "### Dependency changes\n\nLockfile updated alongside the manifests.";
+    let prompt = build_agent_prompt_with_facts(vars.as_object().unwrap(), 1, facts).unwrap();
+    assert!(prompt.contains("Dependency & lockfile facts (from raw PR diff)"));
+    assert!(prompt.contains("intentionally filtered out of `./diff/`"));
+    assert!(prompt.contains("Lockfile updated alongside the manifests."));
 }
 
 #[tokio::test]

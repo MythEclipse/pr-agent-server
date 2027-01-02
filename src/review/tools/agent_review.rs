@@ -213,16 +213,41 @@ pub fn stage_patches(workdir: &Path, files: &[FilePatchInfo], cfg: &PrAgentConfi
     Ok(index)
 }
 
+pub struct AgentReviewOutcome {
+    pub markdown: String,
+    pub data: Value,
+    pub served_model: Option<String>,
+    pub prompt_tokens: usize,
+    pub completion_tokens: usize,
+}
+
 /// System prompt (with `diff=""` so the schema and rules are exact), PR info,
 /// and explicit instructions to read every staged patch via agent tools.
 pub fn build_agent_prompt(vars: &Map<String, Value>, file_count: usize) -> Result<String, String> {
+    build_agent_prompt_with_facts(vars, file_count, "")
+}
+
+pub fn build_agent_prompt_with_facts(
+    vars: &Map<String, Value>,
+    file_count: usize,
+    dep_facts: &str,
+) -> Result<String, String> {
     let mut vars = vars.clone();
     vars.insert("diff".to_string(), json!(""));
     let vars_value = Value::Object(vars);
     let system = render_template(REVIEW_SYSTEM_TEMPLATE, &vars_value)?;
     let user = render_template(REVIEW_USER_TEMPLATE, &vars_value)?;
+    let facts_section = if dep_facts.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\n#### Dependency & lockfile facts (from raw PR diff)\n\
+Note: lockfiles (e.g. `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`) are intentionally filtered out of `./diff/`. \
+Use the verified facts below instead of assuming a lockfile is missing or out of sync:\n\n{dep_facts}"
+        )
+    };
     Ok(format!(
-        "{system}\n\n{user}\n\n\
+        "{system}\n\n{user}{facts_section}\n\n\
 #### Complete PR diff (agent workflow)\n\
 The complete diff of all {file_count} changed file(s) is staged as numbered `.patch` files in `./diff/`.\n\
 `./diff/DIFF_INDEX.txt` maps each patch filename back to its real repository path.\n\
@@ -251,17 +276,22 @@ pub async fn run_agent_review(
     pr_number: i32,
     files: &[FilePatchInfo],
     vars: &Map<String, Value>,
-) -> Result<(String, Value), String> {
+    dep_facts: &str,
+) -> Result<AgentReviewOutcome, String> {
     let workdir = fresh_review_workdir(repo_owner, repo_name, pr_number);
     let label = workdir
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "agent-review".to_string());
-    let result = run_agent_review_in(&workdir, &label, cfg, repo_owner, repo_name, pr_number, files, vars).await;
+    let result = run_agent_review_in(
+        &workdir, &label, cfg, repo_owner, repo_name, pr_number, files, vars, dep_facts,
+    )
+    .await;
     cleanup_review_workdir(&workdir, &label);
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_agent_review_in(
     workdir: &Path,
     label: &str,
@@ -271,9 +301,10 @@ async fn run_agent_review_in(
     pr_number: i32,
     files: &[FilePatchInfo],
     vars: &Map<String, Value>,
-) -> Result<(String, Value), String> {
+    dep_facts: &str,
+) -> Result<AgentReviewOutcome, String> {
     stage_patches(workdir, files, cfg)?;
-    let prompt = build_agent_prompt(vars, files.len())?;
+    let prompt = build_agent_prompt_with_facts(vars, files.len(), dep_facts)?;
     let timeout_sec = (cfg.ai_timeout_ms / 1000).max(600);
     let env_opt = |keys: &[&str]| {
         keys.iter()
@@ -306,8 +337,14 @@ async fn run_agent_review_in(
     if !post.ok {
         return Err(format!("Hermes agent review failed: {}", post.snippet));
     }
-    if let Some(rendered) = render_review_response(&post.final_response, cfg) {
-        return Ok(rendered);
+    if let Some((markdown, data)) = render_review_response(&post.final_response, cfg) {
+        return Ok(AgentReviewOutcome {
+            markdown,
+            data,
+            served_model: post.served_model,
+            prompt_tokens: post.prompt_tokens,
+            completion_tokens: post.completion_tokens,
+        });
     }
     let preview: String = post
         .final_response

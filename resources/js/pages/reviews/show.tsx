@@ -37,9 +37,9 @@ function ScoreChip({ score }: { score: number | string | null | undefined }) {
     const known = score !== null && score !== undefined && Number.isFinite(value);
     const tone = !known
         ? 'bg-slate-100 text-slate-500 ring-slate-200'
-        : value >= 8
+        : value >= 70
           ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-          : value >= 5
+          : value >= 50
             ? 'bg-amber-50 text-amber-800 ring-amber-200'
             : 'bg-red-50 text-red-700 ring-red-200';
     return (
