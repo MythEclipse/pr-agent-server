@@ -759,7 +759,7 @@ async fn check_ci_readiness_awaiting_start_when_pr_workflow_exists(_app: laravel
         if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
             return StubResponse::json(200, json!({ "state": "pending", "total_count": 0 }));
         }
-        if req.path.starts_with("/repos/o/r/contents/.github/workflows/ci.yml") {
+        if req.path.contains("ci.yml") || req.path.contains("ci%2Eyml") {
             let yaml = base64::engine::general_purpose::STANDARD.encode("name: CI\non: [pull_request]\njobs: {}\n");
             return StubResponse::json(200, json!({ "content": yaml, "encoding": "base64" }));
         }
@@ -794,10 +794,7 @@ async fn check_ci_readiness_ready_when_only_self_or_non_pr_workflows_exist(_app:
         if req.path == format!("/repos/o/r/commits/{HEAD}/status") {
             return StubResponse::json(200, json!({ "state": "pending", "total_count": 0 }));
         }
-        if req
-            .path
-            .starts_with("/repos/o/r/contents/.github/workflows/release.yml")
-        {
+        if req.path.contains("release.yml") || req.path.contains("release%2Eyml") {
             let yaml = base64::engine::general_purpose::STANDARD.encode("name: Release\non: [release]\njobs: {}\n");
             return StubResponse::json(200, json!({ "content": yaml, "encoding": "base64" }));
         }
