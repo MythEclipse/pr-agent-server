@@ -136,6 +136,10 @@ pub fn configure() -> ApplicationBuilder {
                 .every(Duration::from_secs(60), tick_reconcile_queued)
                 .name("review-queue-reconcile")
                 .when(|host| host.is_server());
+            ticks
+                .every(Duration::from_secs(60), tick_embedded_worker)
+                .name("embedded-worker-scheduler")
+                .when(|host| host.is_server() && crate::services::worker_scheduler::enabled());
             let _ = &cfg;
         })
         .booted(|app| async move {
@@ -144,6 +148,7 @@ pub fn configure() -> ApplicationBuilder {
             if !is_server {
                 return Ok(());
             }
+            crate::services::worker_scheduler::mark_boot();
             if let Ok(requeued) = queue::requeue_interrupted().await
                 && requeued > 0 {
                     tracing::info!(requeued, "re-queued jobs interrupted by the previous process");
@@ -239,6 +244,11 @@ async fn tick_reconcile_queued() -> laravel::Result<()> {
     if reconciled > 0 {
         tracing::info!(reconciled, "closed orphaned queued review row(s)");
     }
+    Ok(())
+}
+
+async fn tick_embedded_worker(state: Inject<QueuePumpState>) -> laravel::Result<()> {
+    crate::services::worker_scheduler::run_due_task(&state.cfg.app_dir).await;
     Ok(())
 }
 

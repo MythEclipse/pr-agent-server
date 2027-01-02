@@ -236,17 +236,7 @@ jobs:
             - name: Stage the units
               run: |
                   mkdir -p /tmp/pkg-units
-                  cp deploy/pr-agent-server.service      /tmp/pkg-units/
-                  cp deploy/pr-agent-worker.service      /tmp/pkg-units/
-                  cp deploy/pr-agent-worker.timer        /tmp/pkg-units/
-                  cp deploy/pr-agent-sync-hooks.service  /tmp/pkg-units/
-                  cp deploy/pr-agent-sync-hooks.timer    /tmp/pkg-units/
-                  cp deploy/pr-agent-vuln-fix.service    /tmp/pkg-units/
-                  cp deploy/pr-agent-vuln-fix.timer      /tmp/pkg-units/
-                  cp deploy/pr-agent-maintenance.service /tmp/pkg-units/
-                  cp deploy/pr-agent-maintenance.timer   /tmp/pkg-units/
-                  cp deploy/pr-agent-alert@.service      /tmp/pkg-units/
-                  cp deploy/pr-agent-alert.sh            /tmp/pkg-units/
+                  cp deploy/pr-agent-server.service /tmp/pkg-units/
                   tar -czf /tmp/pkg-units.tar.gz -C /tmp/pkg-units .
                   ls -l /tmp/pkg-units
 
@@ -317,38 +307,30 @@ jobs:
                   sudo -n -u pr-agent /usr/local/bin/bws-exec pr-agent \
                     /opt/pr-agent-server/pr-agent-server migrate --force
 
-                  # --- the units -----------------------------------------------------
+                  # --- the single unified unit --------------------------------------
                   if [ -f /tmp/pkg-units.tar.gz ]; then
                     mkdir -p /tmp/pkg-units.new
                     tar -xzf /tmp/pkg-units.tar.gz -C /tmp/pkg-units.new
-                    for u in pr-agent-server.service pr-agent-worker.service pr-agent-worker.timer \
-                             pr-agent-sync-hooks.service pr-agent-sync-hooks.timer \
-                             pr-agent-vuln-fix.service pr-agent-vuln-fix.timer \
-                             pr-agent-maintenance.service pr-agent-maintenance.timer \
-                             'pr-agent-alert@.service'; do
-                      if [ -f "/tmp/pkg-units.new/$u" ]; then
-                        sudo -n install -m 644 "/tmp/pkg-units.new/$u" "/etc/systemd/system/$u"
-                        echo "installed $u"
-                      fi
-                    done
-                    if [ -f /tmp/pkg-units.new/pr-agent-alert.sh ]; then
-                      sudo -n install -m 755 /tmp/pkg-units.new/pr-agent-alert.sh /usr/local/bin/pr-agent-alert.sh
-                      echo "installed /usr/local/bin/pr-agent-alert.sh"
+                    if [ -f /tmp/pkg-units.new/pr-agent-server.service ]; then
+                      sudo -n install -m 644 /tmp/pkg-units.new/pr-agent-server.service /etc/systemd/system/pr-agent-server.service
+                      echo "installed pr-agent-server.service"
                     fi
+                    for legacy in pr-agent-worker.timer pr-agent-worker.service \
+                                  pr-agent-sync-hooks.timer pr-agent-sync-hooks.service \
+                                  pr-agent-vuln-fix.timer pr-agent-vuln-fix.service \
+                                  pr-agent-maintenance.timer pr-agent-maintenance.service \
+                                  'pr-agent-alert@.service' pr-agent-bun.service; do
+                      sudo -n systemctl stop "$legacy" 2>/dev/null || true
+                      sudo -n systemctl disable "$legacy" 2>/dev/null || true
+                      sudo -n rm -f "/etc/systemd/system/$legacy"
+                    done
+                    sudo -n rm -f /etc/systemd/system/pr-agent-worker.service.bak.* /usr/local/bin/pr-agent-alert.sh
                     sudo -n systemctl daemon-reload
-                    sudo -n systemctl enable pr-agent-server.service \
-                      pr-agent-worker.timer pr-agent-sync-hooks.timer \
-                      pr-agent-vuln-fix.timer pr-agent-maintenance.timer
+                    sudo -n systemctl reset-failed 'pr-agent*' 2>/dev/null || true
+                    sudo -n systemctl enable pr-agent-server.service
                     rm -rf /tmp/pkg-units.new /tmp/pkg-units.tar.gz
                   else
-                    echo "::warning::no /tmp/pkg-units.tar.gz; the units were NOT updated on this box"
-                  fi
-
-                  # Stop the legacy Bun server so it cannot hold :4023.
-                  if sudo -n systemctl cat pr-agent-bun.service >/dev/null 2>&1; then
-                    sudo -n systemctl stop pr-agent-bun.service
-                    sudo -n systemctl disable pr-agent-bun.service
-                    echo "stopped and disabled the legacy pr-agent-bun.service"
+                    echo "::warning::no /tmp/pkg-units.tar.gz; the unit was NOT updated on this box"
                   fi
 
                   if sudo -n systemctl cat pr-agent-server.service >/dev/null 2>&1; then
@@ -356,17 +338,6 @@ jobs:
                   else
                     echo "::warning::pr-agent-server.service is not installed on this box; the server half was NOT restarted."
                   fi
-
-                  # Stop the in-flight worker tick so it cannot keep running the old
-                  # binary; running queue rows are re-queued on boot (at-least-once).
-                  if sudo -n systemctl cat pr-agent-worker.service >/dev/null 2>&1; then
-                    sudo -n systemctl stop pr-agent-worker.timer
-                    sudo -n systemctl stop pr-agent-worker.service || true
-                  fi
-                  sudo -n systemctl restart pr-agent-worker.timer
-                  sudo -n systemctl restart pr-agent-sync-hooks.timer
-                  sudo -n systemctl restart pr-agent-vuln-fix.timer
-                  sudo -n systemctl restart pr-agent-maintenance.timer
                   REMOTE
 
             - name: Wait for health
