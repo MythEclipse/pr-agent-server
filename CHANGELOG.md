@@ -1,3 +1,10 @@
+## [1.29.2](https://github.com/MythEclipse/pr-agent-server/compare/v1.29.1...v1.29.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **prod:** prevent vuln-fix downgrades, pass lockfile facts, and polish FE ([#78](https://github.com/MythEclipse/pr-agent-server/issues/78)) ([c68bf6c](https://github.com/MythEclipse/pr-agent-server/commit/c68bf6c430eeed5f0ef6f8453e4d86e1b7e76eb3))
+
 ## [1.29.1](https://github.com/MythEclipse/pr-agent-server/compare/v1.29.0...v1.29.1) (2027-01-02)
 
 
